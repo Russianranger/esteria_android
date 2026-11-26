@@ -1,0 +1,154 @@
+name: multi-profile fresh-install test APK
+# Signs the verified unsigned multi-profile package with a one-time key made in this job,
+# for a fresh install (uninstall the existing Esteria first). The key never leaves the
+# runner and is never stored or uploaded, and the persistent project key is never read
+# here. The result is a test install, not a release: it can neither update the published
+# stock APK nor be updated by it, and each run of this workflow signs with a new key.
+on:
+  push:
+    branches: [multi-profile]
+    paths:
+      - '.github/workflows/multi-profile-fresh-test-signing.yml'
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Successful multi-profile package run id (blank selects the latest)
+        required: false
+        default: ''
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: multi-profile-fresh-test-signing
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/multi-profile'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/locked-java-gradle
+        with:
+          read_token: ${{ github.token }}
+      - name: Select the verified unsigned multi-profile package
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.package_run }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PACKAGE_RUN:-}" ]; then
+            run="$PACKAGE_RUN"
+          else
+            run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow android-local-game-profile.yml --branch multi-profile \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          fi
+          [[ "$run" =~ ^[0-9]+$ ]]
+          read -r branch sha conclusion < <(gh run view "$run" -R "$GITHUB_REPOSITORY" \
+            --json headBranch,headSha,conclusion --jq '[.headBranch,.headSha,.conclusion]|@tsv')
+          test "$branch" = multi-profile
+          test "$conclusion" = success
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-local-game-profile-release-arm64-${{ steps.source.outputs.sha }}
+          path: ${{ runner.temp }}/unsigned
+          run-id: ${{ steps.source.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Install Android command-line tools explicitly
+        run: |
+          export ANDROID_HOME="$RUNNER_TEMP/esteria-android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl --fail --location --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-commandline.zip"
+          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  '"$RUNNER_TEMP/android-commandline.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/android-commandline.zip" -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/12.0"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/12.0/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Android build tools
+        run: |
+          (set +o pipefail; yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null)
+          sdkmanager --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+      - name: Sign the exact verified bytes with a one-time key for a fresh install
+        id: signed
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_RUN: ${{ steps.source.outputs.run }}
+        run: |
+          set -euo pipefail
+          umask 077
+          unsigned="$RUNNER_TEMP/unsigned/app/build/outputs/apk/release/app-release-unsigned.apk"
+          proof="$RUNNER_TEMP/unsigned/out/coherent-release-evidence/unsigned-release-package.json"
+          # The unsigned input must be the package run's own verified bytes.
+          version=$(python3 - "$unsigned" "$proof" <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          from tools import sign_android_apk as signing
+          apk=Path(sys.argv[1]); proof=json.loads(Path(sys.argv[2]).read_bytes())
+          assert proof['integrationRevision']==os.environ['SOURCE_SHA'], 'package-revision-differs'
+          assert proof['apk']=={'bytes':apk.stat().st_size,'sha256':signing.digest(apk)}, 'unsigned-apk-differs-from-proof'
+          tools=signing.sdk_tools(Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0')
+          manifest=signing.manifest(apk,tools,signing.version(proof['manifest']['versionCode']),signing.STOCK_PACKAGE)
+          assert manifest['debuggable'] is False, 'release-apk-must-not-be-debuggable'
+          print(manifest['versionCode'])
+          PY
+          )
+          key="$(mktemp -d "$RUNNER_TEMP/one-time-key.XXXXXXXX")"
+          trap 'rm -rf "$key"' EXIT
+          # Random passwords in private files; nothing secret is printed or kept.
+          head -c 48 /dev/urandom | base64 -w0 > "$key/store.pass"
+          head -c 48 /dev/urandom | base64 -w0 > "$key/key.pass"
+          keytool -genkeypair -noprompt -keystore "$key/one-time.jks" -storetype JKS -alias esteria-fresh-test \
+            -storepass:file "$key/store.pass" -keypass:file "$key/key.pass" \
+            -dname 'CN=Esteria multi-profile fresh-install test' -keyalg RSA -keysize 3072 -sigalg SHA256withRSA -validity 10000
+          keytool -exportcert -keystore "$key/one-time.jks" -alias esteria-fresh-test \
+            -storepass:file "$key/store.pass" -file "$key/certificate.der"
+          certificate=$(sha256sum "$key/certificate.der" | cut -d' ' -f1)
+          out="$RUNNER_TEMP/fresh-test"
+          mkdir -p "$out"
+          # A test-only public pin for this key, so the repository tool checks the signature.
+          python3 - "$out/one-time-signing.lock.json" "$certificate" <<'PY'
+          import json,sys
+          lock={'formatVersion':1,'purpose':'qualification-only','packageId':'io.github.russianranger.esteria.stock',
+                'certificateSha256':sys.argv[2],'lastPublished':None}
+          open(sys.argv[1],'w').write(json.dumps(lock,indent=2,sort_keys=True)+'\n')
+          PY
+          python3 tools/sign_android_apk.py sign --apk "$unsigned" --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --lock "$out/one-time-signing.lock.json" --version-code "$version" --qualification-only --initial-baseline \
+            --keystore "$key/one-time.jks" --store-password-file "$key/store.pass" --key-password-file "$key/key.pass" \
+            --alias esteria-fresh-test --output "$out/signed"
+          rm -rf "$key"
+          name="Esteria-multi-profile-fresh-test-v$version-arm64.apk"
+          mv "$out/signed/esteria-development.apk" "$out/signed/$name"
+          cp "$out/one-time-signing.lock.json" "$out/signed/"
+          apk_sha=$(sha256sum "$out/signed/$name" | cut -d' ' -f1)
+          cat > "$out/signed/README.txt" <<EOF
+          Esteria multi-profile fresh-install test APK
+          Built from multi-profile $SOURCE_SHA (package run $SOURCE_RUN), versionCode $version.
+          Signed with a one-time key that was discarded after signing. It is not the published
+          stock signing identity, so it cannot update v29 or be updated by a release.
+
+          Install: uninstall the existing Esteria first (this deletes its saves and imported
+          client), then install $name.
+
+          APK SHA-256:         $apk_sha
+          Certificate SHA-256: $certificate
+          EOF
+          {
+            echo "### Fresh-install test APK"
+            echo "- Source: multi-profile \`$SOURCE_SHA\`, package run $SOURCE_RUN, versionCode $version"
+            echo "- APK SHA-256: \`$apk_sha\`"
+            echo "- One-time certificate SHA-256: \`$certificate\` (key discarded)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fresh-install-test-signed-arm64-${{ steps.signed.outputs.sha }}
+          path: ${{ runner.temp }}/fresh-test/signed/
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error

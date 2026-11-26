@@ -49,25 +49,17 @@ Not yet established: SD-card access through PRoot and Wine on the Thor, preparat
 
 ## Testing on the Thor
 
-1. **Build.** Push builds of `multi-profile` run **Complete non-custom local-game ARM64 package**. For `f21e9bd`, download [`unsigned-local-game-profile-release-arm64-f21e9bd…`](https://github.com/Russianranger/esteria_android/actions/runs/45778761620/artifacts/15097703881) (337 MB, until 2026-12-26). It holds `app-release-unsigned.apk`, versionCode 30.
-2. **Sign with your persistent key so it installs over v29 and keeps your data.** Use the published v29 APK as the previous APK:
+1. **Get the fresh-install APK.** The **multi-profile fresh-install test APK** workflow signs the verified unsigned package (for `f21e9bd`: versionCode 30, from [package run 45778761620](https://github.com/Russianranger/esteria_android/actions/runs/45778761620)) with a one-time key that is discarded after signing. Download its artifact `fresh-install-test-signed-arm64-<commit>`, which holds `Esteria-multi-profile-fresh-test-v30-arm64.apk`, a `README.txt` with the APK and certificate SHA-256, and the signing receipt.
+2. **Install from scratch.** Uninstall the existing Esteria first. This deletes its saves, imported client and prepared world; the SD card is not touched. Then install the APK. Because the one-time key is not the published signing identity, this install cannot update v29, and later releases cannot update it. Each run of the workflow signs with a new key, so a later test build also needs an uninstall first.
 
-   ```
-   python3 tools/sign_android_apk.py sign --apk app-release-unsigned.apk \
-     --build-tools "$ANDROID_HOME/build-tools/35.0.0" --version-code 30 \
-     --previous-apk Esteria-Stock-3.3.5a-arm64.apk \
-     --keystore <your keystore> --store-password-file <file> --key-password-file <file> \
-     --output multi-profile-signed
-   ```
-
-   Install `multi-profile-signed/esteria-development.apk`. Do not uninstall first: that deletes your saves.
+   To update in place and keep data instead, sign the unsigned artifact `unsigned-local-game-profile-release-arm64-<commit>` with your persistent key: `python3 tools/sign_android_apk.py sign` with `--version-code 30` and the published v29 APK as `--previous-apk`, then install over v29.
 3. **Link.** Setup → **Link client folder** → Choose folder → allow **All files access** for Esteria → pick the client folder on the SD card. Expect "Checking N / M files" and then "Client folder linked on <card>: N files checked in place, nothing copied". Note how long the check took.
-4. **Prepare.** **Prepare / fully verify local runtime and world** with your client language. Expect the world data and shaders to be rebuilt.
+4. **Prepare.** **Prepare / fully verify local runtime and world** with your client language. On a fresh install this is the full first preparation: runtimes, database, world data and shaders.
 5. **Play.** **Start local game**, enter the world, move around, log out normally and wait for **Local session stopped**. Export a support bundle. It should show `import.client.source=linked-folder` and `import.client.linkedAvailable=true`.
 6. **Optional checks:**
    - start the same folder in Winlator, then start Esteria again without linking;
    - remove the card while Prepare runs (expect a stop at a safe point and the removal message), then reinsert and prepare again;
-   - **Tools → Check reclaimable storage**: expect one unused client copy of about your old import's size. Trim only after step 5 worked.
+   - storage trim: import the client folder once, then link the folder again. **Tools → Check reclaimable storage** should list the import as one unused client copy, and **Trim obsolete files** should remove it.
 7. **Report.** Send the support bundle and any message text that looked wrong.
 
-To go back to the copied client at any time, use **Import client folder** or **Import client ZIP**. v29 itself is unchanged on `non-custom`.
+To go back to the copied client at any time, use **Import client folder** or **Import client ZIP**. To return to the published app, uninstall the test APK and install v29; v29 itself is unchanged on `non-custom`.
