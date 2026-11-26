@@ -22,6 +22,7 @@ public final class StockClientSelection {
         if(!source.equals(importer.resolveCurrent())||!source.getParent().getFileName().toString().equals(generation))
             throw new IOException("Stock audit no longer selects the current imported client");
         SortedMap<String,String> exclusions=new TreeMap<>();
+        LinkedClient linked=LinkedClient.forData(source);
         for(Map.Entry<String,String> entry:confirmedExclusions.entrySet()) {
             String name=entry.getKey();String folded=name.toLowerCase(Locale.ROOT);
             if(!safe(name)||(!ContentPackageLayout.isAncillaryClientPath(name)&&
@@ -29,9 +30,17 @@ public final class StockClientSelection {
                     entry.getValue()==null||!entry.getValue().matches("[0-9a-f]{64}")||
                     ordinaryArchivePath(name)||exclusions.put(name,entry.getValue())!=null)
                 throw new IOException("Stock selection cannot exclude an essential or unaudited archive: "+name);
-            Path archive=source.resolve(name);
+            Path archive=linked==null?source.resolve(name):linked.host(name);
             plain(archive);
             if(!entry.getValue().equals(hash(archive,cancellation)))throw new IOException("Optional overlay changed after stock audit: "+name);
+        }
+        if(linked!=null) {
+            // A linked folder is never copied or edited: the selection becomes a filtered view of it.
+            linked.verifyAvailable(cancellation);
+            Set<String> kept=new TreeSet<>();
+            for(String name:linked.fileNames())if(retained(name,exclusions))kept.add(name);
+            if(kept.size()==linked.fileNames().size())return source;
+            return importer.linkSelection(linked,kept,"stock-3.3.5a-selection-v1\n"+generation+"\n"+reportSha256,progress,cancellation).gameDirectory;
         }
         SelectionSource input=new SelectionSource(importer,source,generation,exclusions,reportSha256);
         List<GameDataImporter.InputEntry> files=input.snapshot(cancellation);

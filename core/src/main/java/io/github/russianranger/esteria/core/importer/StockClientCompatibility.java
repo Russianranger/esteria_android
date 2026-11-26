@@ -65,11 +65,17 @@ public final class StockClientCompatibility {
 
     /** Call only at explicit import/preparation, while retaining the import lease. No whole-client hashing. */
     public static Report inspect(Path importedRoot, String requestedLocale) throws IOException {
+        return inspect(importedRoot, requestedLocale, relative -> true);
+    }
+
+    /** As {@link #inspect(Path, String)}, seeing only paths that {@code visible} accepts (a linked client's selection). */
+    public static Report inspect(Path importedRoot, String requestedLocale, java.util.function.Predicate<String> visible) throws IOException {
+        if (visible == null) throw new IOException("Compatibility inspection requires a visibility rule");
         if (!LOCALES.contains(requestedLocale)) throw new IOException("Unsupported requested client locale: " + requestedLocale);
         Path root = importedRoot.toAbsolutePath().normalize();
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !root.toRealPath().equals(root)) throw new IOException("Compatibility inspection requires the canonical imported client directory");
         List<String> errors = new ArrayList<>(), warnings = new ArrayList<>(), locales = new ArrayList<>(), overlays = new ArrayList<>(), archives = new ArrayList<>();
-        Map<String, Path> rootEntries = children(root);
+        Map<String, Path> rootEntries = children(root, "", visible);
         Path exe = rootEntries.get("wow.exe");
         if (exe == null) errors.add("Missing Wow.exe version evidence (required 3.3.5.12340)");
         else {
@@ -81,12 +87,12 @@ public final class StockClientCompatibility {
             errors.add("Missing Data directory");
             return new Report(requestedLocale, null, locales, errors, warnings, overlays, archives);
         }
-        Map<String, Path> dataEntries = children(data);
+        Map<String, Path> dataEntries = children(data, data.getFileName().toString(), visible);
         for (String name : ROOT_ARCHIVES) inspectArchive(dataEntries.get(name.toLowerCase(Locale.ROOT)), "Data/" + name, true, errors, archives);
         for (String locale : LOCALES) {
             Path folder = dataEntries.get(locale.toLowerCase(Locale.ROOT));
             if (folder != null && Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
-                Map<String, Path> members = children(folder);
+                Map<String, Path> members = children(folder, data.getFileName() + "/" + folder.getFileName(), visible);
                 Path local = members.get(("locale-" + locale + ".MPQ").toLowerCase(Locale.ROOT));
                 if (local != null && Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS)) locales.add(locale);
                 for (Map.Entry<String, Path> item : members.entrySet()) {
@@ -106,7 +112,7 @@ public final class StockClientCompatibility {
         if (effective == null) errors.add("Missing Data/<locale>/locale-<locale>.MPQ for every supported installed locale");
         else {
             Path folder = dataEntries.get(effective.toLowerCase(Locale.ROOT));
-            Map<String, Path> members = children(folder);
+            Map<String, Path> members = children(folder, data.getFileName() + "/" + folder.getFileName(), visible);
             for (String stem : Arrays.asList("locale-", "speech-")) {
                 String name = stem + effective + ".MPQ";
                 inspectArchive(members.get(name.toLowerCase(Locale.ROOT)), "Data/" + effective + "/" + name, true, errors, archives);
@@ -151,13 +157,15 @@ public final class StockClientCompatibility {
             archives.add(relative + "; bytes=" + Files.size(file) + "; header=passed");
         } catch (IOException failure) { errors.add(relative + ": " + failure.getMessage()); }
     }
-    private static Map<String, Path> children(Path parent) throws IOException {
+    private static Map<String, Path> children(Path parent, String relative, java.util.function.Predicate<String> visible) throws IOException {
         Map<String, Path> result = new HashMap<>();
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(parent)) {
             for (Path child : entries) {
+                String actual = child.getFileName().toString();
+                if (!visible.test(relative.isEmpty() ? actual : relative + "/" + actual)) continue;
                 if (result.size() >= MAX_ENTRIES) throw new IOException("Compatibility inventory exceeds bounded directory entries");
                 if (Files.isSymbolicLink(child)) throw new IOException("Linked client input refused: " + child.getFileName());
-                String name = child.getFileName().toString().toLowerCase(Locale.ROOT);
+                String name = actual.toLowerCase(Locale.ROOT);
                 if (result.put(name, child) != null) throw new IOException("Case-colliding client path: " + child.getFileName());
             }
         }

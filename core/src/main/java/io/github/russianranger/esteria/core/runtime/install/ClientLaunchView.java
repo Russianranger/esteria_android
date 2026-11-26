@@ -1,5 +1,6 @@
 package io.github.russianranger.esteria.core.runtime.install;
 
+import io.github.russianranger.esteria.core.importer.ImportedClientView;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -51,6 +52,14 @@ public final class ClientLaunchView {
                      ClientUiStore.Selection ui, boolean stockArchiveUi) throws IOException {
             this.ui=ui;
             this.clientRoot=existingDirectory(clientRoot);this.importedRoot=existingDirectory(importedRoot);
+            // A linked client's files stay in its folder; list them there, filtered to its selection.
+            // Guest paths below are where PRoot binds those same files over the generation's mount points.
+            ImportedClientView view=ImportedClientView.of(this.importedRoot);
+            if(view.isLinked()) {
+                RuntimeFiles.require(ui==null,"A linked client folder supports the stock profile; import the client to use a custom UI");
+                view.requireAvailable(null);
+            }
+            Path listed=view.isLinked()?existingDirectory(view.root):this.importedRoot;
             RuntimeFiles.require(client.packageId.equals("client-arm64"),"Expected reconstructed ARM64 client provider");
             RuntimeFiles.hashPin(importedGeneration);this.importedGeneration=importedGeneration;clientGeneration=client.generation;
             for(String name:BINARIES) {
@@ -59,9 +68,10 @@ public final class ClientLaunchView {
                 binaries.put(name,pin);RuntimeFiles.plain(this.clientRoot.resolve("bin/"+name));
             }
             Map<String,Path> rootEntries=new TreeMap<>();
-            try(DirectoryStream<Path> entries=Files.newDirectoryStream(this.importedRoot)) {
+            try(DirectoryStream<Path> entries=Files.newDirectoryStream(listed)) {
                 int count=0;
                 for(Path path:entries) {
+                    if(!view.visible(path.getFileName().toString()))continue;
                     RuntimeFiles.require(++count<=MAX_ENTRIES,"Imported root inventory exceeds launch-view bound");
                     String name=path.getFileName().toString();safeRelative(name);
                     BasicFileAttributes attributes=Files.readAttributes(path,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
@@ -91,9 +101,15 @@ public final class ClientLaunchView {
                     return name;
                 }
                 public FileVisitResult preVisitDirectory(Path path,BasicFileAttributes attrs)throws IOException {
+                    if(!visible(path))return FileVisitResult.SKIP_SUBTREE;
                     String name=checked(path,attrs);directories.add(name);return FileVisitResult.CONTINUE;
                 }
+                private boolean visible(Path path) {
+                    if(path.equals(data))return true;
+                    return view.visible(data.getFileName()+"/"+data.relativize(path).toString().replace('\\','/'));
+                }
                 public FileVisitResult visitFile(Path path,BasicFileAttributes attrs)throws IOException {
+                    if(!visible(path))return FileVisitResult.CONTINUE;
                     String name=checked(path,attrs);
                     RuntimeFiles.require(attrs.isRegularFile(),"Imported data depth exceeds launch-view bound");
                     if(!tree.equals("Data")||!realmFile(path.getFileName().toString()))links.put(name,"/esteria-data/"+data.getFileName()+"/"+data.relativize(path));

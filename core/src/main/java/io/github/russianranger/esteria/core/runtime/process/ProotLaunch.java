@@ -12,6 +12,7 @@ import java.util.TreeMap;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import io.github.russianranger.esteria.core.importer.LinkedClient;
 
 /** Explicit PRoot argv; callers provide verified payloads and private directories.
  * PRoot is a compatibility layer, not a security or network sandbox.
@@ -24,12 +25,41 @@ public final class ProotLaunch {
     public static final class Mount {
         public final Path source;
         public final String destination;
+        /** A linked-client file or folder bound over its mount point below a provider mount. */
+        public final boolean linked;
+        private Mount(Path source, String destination, boolean linked) { this.source = source; this.destination = destination; this.linked = linked; }
+        /** Use {@link ProotLaunch#linkedMounts}; destinations stay below a provider's /esteria-data mount. */
+        public static Mount linked(Path source, String destination) {
+            if (source == null || destination == null || !source.isAbsolute() || !source.normalize().equals(source) ||
+                    source.toString().indexOf(':') >= 0 || !destination.startsWith("/esteria-data/") || destination.length() > 4096 ||
+                    destination.indexOf('\\') >= 0 || destination.indexOf(':') >= 0 || destination.endsWith("!"))
+                throw new IllegalArgumentException("Unsupported linked client mount");
+            for (String part : destination.substring(1).split("/", -1))
+                if (part.isEmpty() || part.equals(".") || part.equals("..")) throw new IllegalArgumentException("Unsupported linked client mount");
+            return new Mount(source, destination, true);
+        }
         public Mount(Path source, String destination) {
+            this.linked = false;
             if (source == null || destination == null || !Arrays.asList("/esteria-client", "/esteria-data",
                     "/esteria-data-admission", "/esteria-content", "/esteria-server", "/esteria-server-programs", "/esteria-server-content", "/esteria-server-extractors", "/esteria-bridges", "/esteria-shaders", "/esteria-shader-tools", "/esteria-stock-client", "/esteria-shader-repair", "/esteria-turnip").contains(destination))
                 throw new IllegalArgumentException("Unsupported runtime provider mount");
             this.source = source; this.destination = destination;
         }
+    }
+    /** At most this many linked-client binds in one process, beside the eight provider mounts. */
+    public static final int MAX_LINKED_MOUNTS = 512;
+    /**
+     * Binds a linked client's selected files over the mount points in its generation's
+     * data directory, after a fast availability check. Empty for an ordinary import.
+     * {@code guestData} is where that data directory appears in the guest.
+     */
+    public static List<Mount> linkedMounts(Path data, String guestData) throws IOException {
+        LinkedClient linked = LinkedClient.forData(data);
+        if (linked == null) return Collections.emptyList();
+        linked.verifyAvailable(null);
+        List<Mount> mounts = new ArrayList<>();
+        for (LinkedClient.Bind bind : linked.binds()) mounts.add(Mount.linked(linked.host(bind.path), guestData + "/" + bind.path));
+        return mounts;
     }
     /** Mutable private IPC only; each process still has separate /tmp and logs. */
     public static final class PresentationBindings {
@@ -76,10 +106,14 @@ public final class ProotLaunch {
                 throw new IOException("Runtime, persistent work, temporary files and logs must be separate");
         List<String> args=new ArrayList<>(Arrays.asList("--kill-on-exit","--sysvipc","-0","-r",rootfs.toString(),
             "-b","/dev","-b","/proc","-b",work+":/work","-b",temporary+":/tmp"));
-        if (mounts == null || mounts.size() > 8) throw new IOException("Too many runtime provider mounts");
+        if (mounts == null) throw new IOException("Too many runtime provider mounts");
+        List<Mount> providers=new ArrayList<>(), linkedViews=new ArrayList<>();
+        for (Mount mount : mounts) { if (mount == null) throw new IOException("Duplicate runtime provider mount"); (mount.linked ? linkedViews : providers).add(mount); }
+        if (providers.size() > 8) throw new IOException("Too many runtime provider mounts");
+        if (linkedViews.size() > MAX_LINKED_MOUNTS) throw new IOException("Too many linked client mounts");
         Set<String> destinations=new HashSet<>();
         List<Path> sources=new ArrayList<>();
-        for (Mount mount : mounts) {
+        for (Mount mount : providers) {
             if (mount == null || !destinations.add(mount.destination)) throw new IOException("Duplicate runtime provider mount");
             directory(mount.source);
             for (Path other : Arrays.asList(rootfs,work,temporary,logs))
@@ -89,6 +123,19 @@ public final class ProotLaunch {
             sources.add(mount.source);
             // Pinned PRoot binding.c interprets terminal ! as no dereference of
             // the guest destination. Never redirect a provider via a guest link.
+            args.add("-b"); args.add(mount.source+":"+mount.destination+"!");
+        }
+        // PRoot substitutes nested bindings deterministically: the most specific guest path wins.
+        for (Mount mount : linkedViews) {
+            if (!destinations.add(mount.destination)) throw new IOException("Duplicate linked client mount");
+            boolean underProvider=false;
+            for (Mount provider : providers) if (mount.destination.startsWith(provider.destination+"/")) underProvider=true;
+            if (!underProvider) throw new IOException("Linked client mount requires its data mount");
+            linkedSource(mount.source);
+            for (Path other : Arrays.asList(rootfs,work,temporary,logs))
+                if (overlap(mount.source,other)) throw new IOException("Linked client mount overlaps runtime or mutable process state");
+            for (Path other : sources)
+                if (overlap(mount.source,other)) throw new IOException("Linked client mount overlaps a runtime provider");
             args.add("-b"); args.add(mount.source+":"+mount.destination+"!");
         }
         if (presentation != null) {
@@ -124,6 +171,11 @@ public final class ProotLaunch {
             work,logs.resolve("stdout.log"),logs.resolve("stderr.log"));
     }
     private static boolean overlap(Path first,Path second) { return first.startsWith(second) || second.startsWith(first); }
+    private static void linkedSource(Path path) throws IOException {
+        if (!path.isAbsolute() || !path.normalize().equals(path) || path.toString().indexOf(':')>=0 || Files.isSymbolicLink(path) ||
+                !(Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)) || !path.toRealPath().equals(path))
+            throw new IOException("Linked client paths must be existing canonical files or folders");
+    }
     private static void directory(Path path) throws IOException {
         if (!path.isAbsolute() || !path.normalize().equals(path) || path.toString().indexOf(':')>=0 ||
                 Files.isSymbolicLink(path) || !Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS) || !path.toRealPath().equals(path))

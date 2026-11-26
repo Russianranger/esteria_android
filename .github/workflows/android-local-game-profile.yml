@@ -13,7 +13,8 @@ on:
         default: false
         type: boolean
   push:
-    branches: [non-custom]
+    # multi-profile builds the same unsigned, unpublished candidate for linked-folder testing.
+    branches: [non-custom, multi-profile]
     paths:
       - 'STATUS.md'
       - 'HANDOFF.md'
@@ -129,7 +130,7 @@ jobs:
           PY
   native-shader-translation:
     needs: selection
-    if: needs.selection.outputs.selected == 'true' && github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/non-custom'
+    if: needs.selection.outputs.selected == 'true' && github.repository == 'Russianranger/esteria_android' && (github.ref == 'refs/heads/non-custom' || github.ref == 'refs/heads/multi-profile')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -168,14 +169,15 @@ jobs:
           python3 -m unittest -v tests.test_shader_memory_adapter.ShaderMemoryAdapter.test_patch_delete_resolves_each_profile_and_translates_only_live_winners
   package:
     needs: selection
-    if: needs.selection.outputs.selected == 'true' && github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/non-custom' && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[publish detached non-custom]'))
+    if: needs.selection.outputs.selected == 'true' && github.repository == 'Russianranger/esteria_android' && (github.ref == 'refs/heads/non-custom' || github.ref == 'refs/heads/multi-profile') && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[publish detached non-custom]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: write
       actions: read
     env:
-      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || '29' }}
+      # multi-profile test candidates advance over the published v29 so they can be signed as an in-place update.
+      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/multi-profile' && '30') || '29' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -655,7 +657,7 @@ jobs:
           if-no-files-found: error
       - name: Sign only with the configured persistent identity and preserve the unsigned input
         id: stock_signed
-        if: steps.release_verified.outcome == 'success' && (inputs.publish_non_custom == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish non-custom]')))
+        if: steps.release_verified.outcome == 'success' && github.ref == 'refs/heads/non-custom' && (inputs.publish_non_custom == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish non-custom]')))
         env:
           ESTERIA_KEYSTORE_BASE64: ${{ secrets.ESTERIA_KEYSTORE_BASE64 }}
           ESTERIA_KEYSTORE_PASSWORD: ${{ secrets.ESTERIA_KEYSTORE_PASSWORD }}

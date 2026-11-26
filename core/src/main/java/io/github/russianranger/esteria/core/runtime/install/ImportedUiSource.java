@@ -35,6 +35,9 @@ public final class ImportedUiSource {
         while(id!=null) {
             RuntimeWork.check(cancelled);RuntimeFiles.require(chain.size()<32&&seen.add(id),"Import overlay ancestry cycle/depth bound exceeded");
             Path at=UiFiles.directory(generations.resolve(id));UiFiles.directory(at.resolve("data"));
+            // A linked folder's data directory holds empty mount points, never UI bytes to copy.
+            RuntimeFiles.require(!io.github.russianranger.esteria.core.importer.LinkedClient.isLinked(at),
+                "A linked client folder supports the stock profile; import the client to use a custom UI");
             Path complete=at.resolve("complete");String text=RuntimeFiles.smallText(complete,2048);Map<String,String> values=properties(text);
             RuntimeFiles.require("1".equals(values.get("format"))&&"12340".equals(values.get("clientBuild"))&&id.equals(values.get("request")),"Import completion does not bind this build/generation");
             RuntimeFiles.hashPin(values.get("source"));identities.put(complete,RuntimeFiles.hashText(text));chain.add(at);

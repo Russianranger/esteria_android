@@ -6,7 +6,10 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.Binder;
@@ -38,6 +41,8 @@ import io.github.russianranger.esteria.core.diagnostics.SupportBundle;
 import io.github.russianranger.esteria.core.diagnostics.SupportLogSelection;
 import io.github.russianranger.esteria.core.runtime.process.ProcessUsageSnapshot;
 import io.github.russianranger.esteria.core.importer.GameDataImporter;
+import io.github.russianranger.esteria.core.importer.ImportedClientView;
+import io.github.russianranger.esteria.core.importer.LinkedClient;
 import io.github.russianranger.esteria.core.importer.StockClientCompatibility;
 import io.github.russianranger.esteria.core.content.ContentProfile;
 import io.github.russianranger.esteria.core.importer.ContentPackageLayout;
@@ -72,6 +77,8 @@ import java.time.Duration;
 /** Foreground owner of large import jobs. Runtime launch remains gated until qualified binaries exist. */
 public final class SessionService extends Service {
     static final String IMPORT = "io.github.russianranger.esteria.IMPORT";
+    /** Reads a client folder in place (for example on an SD card) instead of copying it. */
+    static final String LINK_CLIENT = "io.github.russianranger.esteria.LINK_CLIENT";
     static final String CANCEL = "io.github.russianranger.esteria.CANCEL";
     static final String EXPORT = "io.github.russianranger.esteria.EXPORT";
     static final String START = "io.github.russianranger.esteria.START";
@@ -100,7 +107,7 @@ public final class SessionService extends Service {
     private int latestStartId;
     private volatile String status = "Open Setup to import your build 12340 client folder or ZIP.";
     private volatile String supportStatus="";
-    private volatile String storageStatus="No storage scan has run. Imported client, saves and resumable world work are retained.";
+    private volatile String storageStatus="No storage scan has run. The client in use, saves and resumable world work are retained.";
     private volatile boolean storageCanTrim;
     private volatile String operationIdForLog="none";
     private volatile long operationBeganNanos;
@@ -137,6 +144,13 @@ public final class SessionService extends Service {
         if(busy.get()){keepAwake();main.postDelayed(this,60*1000L);}
     }};
     private Path root;
+    // Real folder of the current linked client, or null for an imported copy. Kept for the
+    // media receiver so an SD card removal never needs a disk read on the main thread.
+    private volatile Path linkedClientRoot;
+    private final BroadcastReceiver mediaRemoval = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { linkedStorageRemoved(intent); }
+    };
+    private boolean mediaReceiverRegistered;
     String status() {
         ImportIoController io = activeImportIo == null ? activePreparationIo : activeImportIo;
         String current = io == null ? status : status + "\n" + io.statusHint();
@@ -167,14 +181,17 @@ public final class SessionService extends Service {
                 recordLogRecovery(recovery);
                 if(!saved.equals(SupportLogSelection.encodePreference(root,recovery.logs)))persistLogSelection(recovery.logs);
             }catch(IOException|RuntimeException invalid){log("Retained support-log selection is invalid; private files were excluded");}
+            Path currentClient;
             if (getSharedPreferences("session", MODE_PRIVATE).getBoolean("interrupted", false)) {
                 String action = getSharedPreferences("session", MODE_PRIVATE).getString("operationAction", "");
                 status = START.equals(action)?"The previous local session was interrupted. Startup will check the retained database and files; export a support bundle if it fails."
                         :isRuntimeSetup(action) ? setupPaused(action, true)
                         : "Previous operation was interrupted. Select the same folder or archive to resume where source metadata permits. Existing game data remains active.";
             }
-            else if (new GameDataImporter(root.resolve("game")).resolveCurrent() != null)
-                status = "Client imported. Start your local realm, or open Setup for preparation.";
+            else if ((currentClient = new GameDataImporter(root.resolve("game")).resolveCurrent()) != null)
+                status = LinkedClient.forData(currentClient) != null ? "Client folder linked in place. Start your local realm, or open Setup for preparation."
+                        : "Client imported. Start your local realm, or open Setup for preparation.";
+            refreshLinkedClient();
             lastRecoveryRequired=getSharedPreferences("session",MODE_PRIVATE).getBoolean("lastRecoveryRequired",false);
             lastClientExitAcknowledged=getSharedPreferences("session",MODE_PRIVATE).getBoolean("lastClientExitAcknowledged",false);
         } catch (IOException e) { status = "Storage unavailable: " + e.getMessage(); }
@@ -182,6 +199,40 @@ public final class SessionService extends Service {
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Local game and imports", NotificationManager.IMPORTANCE_LOW));
         PowerManager power=getSystemService(PowerManager.class);
         if(power!=null){operationWake=power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,BuildConfig.APPLICATION_ID+":local-operation");operationWake.setReferenceCounted(false);}
+        registerMediaRemoval();
+    }
+    /** System media broadcasts; a removed card stops work that reads a linked client folder. */
+    private void registerMediaRemoval() {
+        IntentFilter filter=new IntentFilter();
+        filter.addAction(Intent.ACTION_MEDIA_EJECT);filter.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+        filter.addAction(Intent.ACTION_MEDIA_BAD_REMOVAL);filter.addAction(Intent.ACTION_MEDIA_REMOVED);
+        filter.addDataScheme("file");
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(mediaRemoval,filter,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(mediaRemoval,filter);
+        mediaReceiverRegistered=true;
+    }
+    private void linkedStorageRemoved(Intent intent) {
+        Path linked=linkedClientRoot;
+        if(linked==null||!LinkedClientFolders.onVolume(linked,intent.getData()))return;
+        String action=activeAction;
+        log("Linked client storage removed action="+intent.getAction()+" busy="+busy.get()+" activeAction="+action);
+        // Only work that reads the client stops; exports and storage checks finish normally.
+        if(busy.get()&&(LINK_CLIENT.equals(action)||START.equals(action)||PREPARE_WORLD.equals(action))) {
+            log("Operation cancellation requested id="+operationIdForLog+" reason=linked-storage-removed action="+activeAction);
+            requestCancellation();
+            status="The storage that holds your linked client folder was removed. Stopping at a safe point; your saves are kept. Insert it again before you continue.";
+        } else status="The storage that holds your linked client folder was removed. Insert it again before you start or prepare.";
+    }
+    /** Re-reads the current client generation; returns it (null when nothing is imported or linked). */
+    private Path refreshLinkedClient() {
+        try {
+            Path current=new GameDataImporter(root.resolve("game")).resolveCurrent();
+            LinkedClient linked=current==null?null:LinkedClient.forData(current);
+            linkedClientRoot=linked==null?null:linked.root;
+            return current;
+        } catch(IOException|RuntimeException unreadable) {
+            linkedClientRoot=null;log("Current client record unreadable: "+unreadable.getMessage());return null;
+        }
     }
     @SuppressLint("ApplySharedPref") // The recovery marker must be durable before touching imported data.
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -223,7 +274,8 @@ public final class SessionService extends Service {
             boolean fatalFailure = false;
             try {
                 if (root == null) throw new IOException("App storage is unavailable");
-                runOperation(intent);
+                refreshLinkedClient();
+                try { runOperation(intent); } finally { refreshLinkedClient(); }
             } catch (ClientLaunchSetup.ReviewRequired review) {
                 pendingUiReview=review.review;
                 status="Review the imported UI changes below. Your current UI and saved variables are retained.";
@@ -237,7 +289,9 @@ public final class SessionService extends Service {
                 status = setupPaused(intent.getAction(), false);
                 log("Runtime setup paused");
             } catch (GameDataImporter.ImportCancelledException e) {
-                status = e instanceof GameDataImporter.ImportMemoryPressureException ? (IMPORT.equals(intent.getAction()) ? e.getMessage() : "World preparation paused because Android memory is low. Completed work and saves are retained; retry after memory recovers.")
+                boolean importing=IMPORT.equals(intent.getAction())||LINK_CLIENT.equals(intent.getAction());
+                status = e instanceof GameDataImporter.ImportMemoryPressureException ? (importing ? e.getMessage() : "World preparation paused because Android memory is low. Completed work and saves are retained; retry after memory recovers.")
+                        : LINK_CLIENT.equals(intent.getAction()) ? "Folder check paused. Link the same folder again to continue; files already checked are not read again and existing game data is unchanged."
                         : IMPORT.equals(intent.getAction()) ? "Import paused. Select the same folder or archive to resume where source metadata permits; existing game data is unchanged." : setupPaused(intent.getAction(),false);
                 log("Import paused");
             } catch (Exception e) {
@@ -245,6 +299,7 @@ public final class SessionService extends Service {
                 status = START.equals(intent.getAction())?(lastRecoveryRequired?"The local session stopped with recovery checks required. Export the support bundle for details."
                         :"Local startup or shutdown did not complete normally: "+e.getMessage()+". Export the support bundle for details.")
                         :cancelled.get() ? "Operation cancelled. Existing game data remains active."
+                        : e instanceof LinkedClient.Unavailable ? e.getMessage()
                         : e.getClass().getSimpleName() + ": " + e.getMessage();
                 log(status + ImportDiagnostics.failure(e));
             } catch (Error fatal) {
@@ -300,6 +355,7 @@ public final class SessionService extends Service {
     }
     private void dispatchOperation(Intent intent)throws Exception {
                 if (IMPORT.equals(intent.getAction())) importData(intent);
+                else if (LINK_CLIENT.equals(intent.getAction())) linkClient(intent);
                 else if (EXPORT.equals(intent.getAction())) exportBundle(intent.getData());
                 else if (START.equals(intent.getAction())) startLocalGame(intent.getStringExtra(WORLD_LOCALE));
                 else if (PREPARE_RUNTIME.equals(intent.getAction())) prepareRuntime();
@@ -403,15 +459,25 @@ public final class SessionService extends Service {
                 keepAwake();status="Removing obsolete runtime files…\n"+mib(completed)+" MiB removed";
             })
             :RuntimeStorageMaintenance.scan(root,expected,this::requireMaintenanceIdle,cancelled::get);
-        storageCanTrim=!trim&&report.reclaimableBytes>0;
-        storageStatus=trim?"Removed "+storageSize(report.removedBytes)+" of obsolete runtime files."
-            :"Reclaimable runtime files: "+storageSize(report.reclaimableBytes)+". Select Trim obsolete files to remove them.";
-        storageStatus+=" Imported client, saves, current runtime and resumable world work are retained. Sizes count file bytes; allocated space may differ.";
+        // Earlier client copies: an import replaced by a linked folder, a newer import, or the
+        // unselected source of a stock selection. The client in use and its overlay bases stay.
+        if(trim)status="Removing unused client copies…";
+        GameDataImporter clients=new GameDataImporter(root.resolve("game"));
+        GameDataImporter.Unused copies=trim?clients.removeUnusedGenerations(cancelled::get):clients.unusedGenerations(cancelled::get);
+        refreshLinkedClient();
+        storageCanTrim=!trim&&(report.reclaimableBytes>0||!copies.generations.isEmpty());
+        storageStatus=trim?"Removed "+storageSize(report.removedBytes)+" of obsolete runtime files and "+storageSize(copies.reclaimableBytes)
+                +" from "+copies.generations.size()+" unused client "+(copies.generations.size()==1?"copy.":"copies.")
+            :"Reclaimable runtime files: "+storageSize(report.reclaimableBytes)+". Unused client copies: "+copies.generations.size()
+                +" ("+storageSize(copies.reclaimableBytes)+"). Select Trim obsolete files to remove them.";
+        storageStatus+=" The client in use (imported or linked), its folder, saves, current runtime and resumable imports and world work are retained."
+            +" A removed client copy can be imported again. Sizes count file bytes; allocated space may differ.";
         getSharedPreferences("storage-maintenance",MODE_PRIVATE).edit().putString("summary",storageStatus).apply();
         status=trim?"Storage cleanup finished.":"Storage check finished.";
         log("Storage maintenance id="+operationIdForLog+" trim="+trim+" reclaimableBytes="+report.reclaimableBytes
             +" removedBytes="+report.removedBytes+" obsoleteGenerations="+report.obsoleteGenerations+" cachedArchives="+report.cachedArchives
-            +" unknownItemsPreserved="+report.unknownItemsPreserved+" removedItems="+report.removedItems);
+            +" unknownItemsPreserved="+report.unknownItemsPreserved+" removedItems="+report.removedItems
+            +" unusedClientCopies="+copies.generations.size()+" unusedClientBytes="+copies.reclaimableBytes);
     }
     private void importData(Intent intent) throws Exception {
         Uri uri = intent.getData();
@@ -466,7 +532,51 @@ public final class SessionService extends Service {
             activeImportIo = null;
         }
     }
+    /**
+     * Links a client folder in place: every file is read once to verify and fingerprint it, nothing
+     * is copied and nothing is written to the folder. The previous client stays current until the
+     * check completes; an interrupted check resumes without re-reading files already checked.
+     */
+    private void linkClient(Intent intent) throws Exception {
+        Uri uri = intent.getData();
+        if (uri == null) throw new IOException("No folder selected");
+        ImportDiagnostics diagnostics = new ImportDiagnostics(root.resolve("state/import-last.properties"));
+        lastImport = diagnostics;
+        diagnostics.begin("linked-folder", GameDataImporter.ImportKind.BASE_CLIENT.name(), uri.getAuthority(), uri.toString(),
+                "linked folder; client root pending inspection");
+        log("Client folder link started " + diagnostics.context());
+        pendingUiReview=null;
+        try {
+            LinkedClientFolders.Location location = LinkedClientFolders.resolve(this, uri);
+            diagnostics.selectedRoot("linked folder on " + location.volume);
+            ImportIoController io = new ImportIoController(this, diagnostics);
+            activeImportIo = io;
+            GameDataImporter importer = new GameDataImporter(root.resolve("game"), io.governor());
+            status = "Checking the client folder on " + location.volume + "…\nNothing is copied. Each file is read once to verify it.";
+            GameDataImporter.Result result = importer.linkFolder(location.folder, location.volume,
+                    progressListener(diagnostics, null, "Checking"), cancelled::get);
+            refreshLinkedClient();
+            diagnostics.phase("stock-compatibility");
+            status = "Client folder linked on " + location.volume + ": " + result.reusedFiles + " files checked in place, nothing copied."
+                + "\nKeep the card inserted while you prepare and play.\n"
+                + inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText();
+            diagnostics.finish("complete", null);
+            log("Client folder linked generation=" + result.generation + " files=" + result.reusedFiles + " volume=" + location.volume);
+        } catch (GameDataImporter.ImportCancelledException paused) {
+            diagnostics.finish(paused instanceof GameDataImporter.ImportMemoryPressureException ? "paused-memory" : "paused", paused);
+            log("Client folder link paused " + diagnostics.context()); throw paused;
+        } catch (Exception failure) {
+            diagnostics.finish("failed", failure); log("Client folder link failed " + diagnostics.context()); throw failure;
+        } finally {
+            ImportIoController io = activeImportIo;
+            if (io != null) io.recordFinal();
+            activeImportIo = null;
+        }
+    }
     private GameDataImporter.ProgressListener importListener(ImportDiagnostics diagnostics, SafTreeSource source) {
+        return progressListener(diagnostics, source, "Importing");
+    }
+    private GameDataImporter.ProgressListener progressListener(ImportDiagnostics diagnostics, SafTreeSource source, String verb) {
         return new GameDataImporter.ProgressListener() {
             private long reportedAt;
             @Override public void onProgress(String path, long bytes, long total, int count, int files) {
@@ -474,7 +584,7 @@ public final class SessionService extends Service {
                 long now = System.nanoTime();
                 if (count != files && now - reportedAt < 200_000_000L) return;
                 reportedAt = now;
-                status = importProgress(path, bytes, total, count, files)
+                status = importProgress(verb, path, bytes, total, count, files)
                     + (source == null || source.hasReliableFileTimes() ? "" : "\nResume is unavailable for this source because some files have no modification time.");
             }
             @Override public void onDiagnostic(String phase, String detectedRoot, String path) {
@@ -485,7 +595,10 @@ public final class SessionService extends Service {
     }
     private void startLocalGame(String locale) throws Exception {
         clearSelectedLogs("game.");
-        if (new GameDataImporter(root.resolve("game")).resolveCurrent() == null) throw new IOException("Import a build 12340 client first");
+        Path currentClient=new GameDataImporter(root.resolve("game")).resolveCurrent();
+        if (currentClient == null) throw new IOException("Import a build 12340 client first");
+        // Before any server starts: a linked folder must be present and unchanged.
+        ImportedClientView.of(currentClient).requireAvailable(cancelled::get);
         if(!BuildConfig.PROOT_PACKAGED||!BuildConfig.CLIENT_RUNTIME_PACKAGED||!BuildConfig.GUEST_BRIDGES_PACKAGED||
                 !BuildConfig.TURNIP_PACKAGED||!BuildConfig.SERVER_RUNTIME_PACKAGED||!BuildConfig.SERVER_PROGRAMS_PACKAGED||
                 !BuildConfig.SERVER_CONTENT_PACKAGED||!BuildConfig.SERVER_DATA_TOOLS_PACKAGED||!BuildConfig.SHADER_TOOLS_PACKAGED)
@@ -549,7 +662,8 @@ public final class SessionService extends Service {
     private StockClientCompatibility.Report inspectStockClient(String locale,boolean required)throws IOException {
         Path imported=new GameDataImporter(root.resolve("game")).resolveCurrent();
         if(imported==null)throw new IOException("Import your complete ChromieCraft 3.3.5a client folder or ZIP first");
-        StockClientCompatibility.Report report=StockClientCompatibility.inspect(imported,locale==null?"enUS":locale);
+        ImportedClientView view=ImportedClientView.of(imported);view.requireAvailable(cancelled::get);
+        StockClientCompatibility.Report report=StockClientCompatibility.inspect(view.root,locale==null?"enUS":locale,view::visible);
         log("Content profile="+ContentProfile.ID+"\n"+report.toText());
         if(required)report.requirePreparationInputs();
         return report;
@@ -1091,7 +1205,18 @@ public final class SessionService extends Service {
         facts.put("game.characterSaveQualified","false");
         try {
             Path imported=new GameDataImporter(root.resolve("game")).resolveCurrent();
-            ContentPackageLayout.ServerManifest supplied=imported==null?null:ContentPackageLayout.inspectServerManifest(imported);
+            ImportedClientView clientView=imported==null?null:ImportedClientView.of(imported);
+            if(clientView!=null) {
+                // Source kind only; the linked folder's path stays out of the bundle.
+                facts.put("import.client.source",clientView.isLinked()?"linked-folder":"imported-copy");
+                if(clientView.isLinked()) {
+                    facts.put("import.client.linkedBinds",String.valueOf(clientView.linked.binds().size()));
+                    facts.put("import.client.linkedFiles",String.valueOf(clientView.linked.fileNames().size()));
+                    try{clientView.requireAvailable(null);facts.put("import.client.linkedAvailable","true");}
+                    catch(IOException unavailable){facts.put("import.client.linkedAvailable","false");}
+                }
+            }
+            ContentPackageLayout.ServerManifest supplied=clientView==null?null:clientView.serverManifest();
             facts.put("import.serverData.supplied",Boolean.toString(supplied!=null));
             if(supplied!=null){facts.put("import.serverData.mode",supplied.mode);
                 facts.put("import.serverData.manifestSha256",supplied.manifestSha256);
@@ -1491,8 +1616,8 @@ public final class SessionService extends Service {
             default: return "Preparing local runtime files…";
         }
     }
-    private static String importProgress(String path, long bytes, long total, int count, int files) {
-        return "Importing " + count + " / " + files + " files · " + mib(bytes) + " / " + mib(total) + " MiB\n" + path;
+    private static String importProgress(String verb, String path, long bytes, long total, int count, int files) {
+        return verb + " " + count + " / " + files + " files · " + mib(bytes) + " / " + mib(total) + " MiB\n" + path;
     }
     private void requestCancellation() {
         cancelled.set(true);
@@ -1514,6 +1639,7 @@ public final class SessionService extends Service {
             try {StockWinePrefixRepair.retryPendingCleanup(root);}
             catch(IOException failure){log("Wine prefix repair cleanup retained: "+failure.getMessage());}
         });
+        if(mediaReceiverRegistered){unregisterReceiver(mediaRemoval);mediaReceiverRegistered=false;}
         worker.shutdown();supportWorker.shutdown();if(!busy.get())releaseWake();super.onDestroy();
     }
     @Override public void onTrimMemory(int level) {

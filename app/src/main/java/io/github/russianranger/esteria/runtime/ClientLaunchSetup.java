@@ -3,6 +3,7 @@ package io.github.russianranger.esteria.runtime;
 import android.content.Context;
 import io.github.russianranger.esteria.core.runtime.ExclusiveFileLease;
 import io.github.russianranger.esteria.core.importer.GameDataImporter;
+import io.github.russianranger.esteria.core.importer.LinkedClient;
 import io.github.russianranger.esteria.core.runtime.install.ClientLaunchView;
 import io.github.russianranger.esteria.core.runtime.install.ClientUiStore;
 import io.github.russianranger.esteria.core.runtime.install.ImportedUiSource;
@@ -178,6 +179,9 @@ public final class ClientLaunchSetup {
             return null;
         }
         String importedGeneration=data.getParent().getFileName().toString();
+        // A linked folder's data directory holds empty mount points, never UI bytes to copy.
+        if(LinkedClient.isLinked(data.getParent()))
+            throw new IOException("A linked client folder supports the stock profile; import the client to use a custom UI");
         ImportedUiSource source=ImportedUiSource.fromImportStore(root.resolve("game"),importedGeneration,stop);
         ClientUiStore ui=new ClientUiStore(work);
         ClientUiStore.Candidate candidate=ui.prepare(source,updates,stop);

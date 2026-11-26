@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import io.github.russianranger.esteria.core.runtime.ExclusiveFileLease;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -171,6 +172,111 @@ public final class GameDataImporter {
         return data;
     }
 
+    /** Earlier complete client copies the current client does not use, and the bytes removing them frees. */
+    public static final class Unused {
+        public final List<String> generations;
+        public final long reclaimableBytes;
+        Unused(List<String> generations, long reclaimableBytes) {
+            this.generations = Collections.unmodifiableList(new ArrayList<>(generations)); this.reclaimableBytes = reclaimableBytes;
+        }
+    }
+    private static final String RETIRING = "generations-removing";
+
+    /**
+     * Lists complete imported copies other than the current client and its overlay ancestors. Unfinished
+     * imports stay for resume, linked folders hold no client bytes, and with no current client nothing
+     * is listed. Bytes count each file once and leave out files the kept generations share by hard link.
+     */
+    public Unused unusedGenerations(Cancellation cancellation) throws IOException {
+        if (cancellation == null) throw new IllegalArgumentException("Cancellation must not be null");
+        try (ImportLock ignored = lock()) { return findUnused(cancellation); }
+    }
+
+    /**
+     * Removes {@link #unusedGenerations}. Each is first renamed out of {@code generations/}, so an
+     * interrupted removal never leaves a usable-looking copy; leftovers are finished on the next call.
+     */
+    public Unused removeUnusedGenerations(Cancellation cancellation) throws IOException {
+        if (cancellation == null) throw new IllegalArgumentException("Cancellation must not be null");
+        try (ImportLock ignored = lock()) {
+            Path retiring = root.resolve(RETIRING);
+            if (Files.exists(retiring, LinkOption.NOFOLLOW_LINKS)) deleteTree(retiring, cancellation);
+            Unused unused = findUnused(cancellation);
+            if (unused.generations.isEmpty()) return unused;
+            createDirectoriesDurably(retiring); rejectSymlinkAncestors(retiring);
+            for (String id : unused.generations) {
+                checkCancelled(cancellation);
+                Files.move(root.resolve("generations").resolve(id), retiring.resolve(id), StandardCopyOption.ATOMIC_MOVE);
+            }
+            syncDirectory(root.resolve("generations")); syncDirectory(retiring);
+            deleteTree(retiring, cancellation);
+            syncDirectory(root);
+            return unused;
+        }
+    }
+
+    private Unused findUnused(Cancellation cancellation) throws IOException {
+        String current = currentId();
+        if (current == null) return new Unused(Collections.emptyList(), 0);
+        resolveCurrent();
+        Path generations = root.resolve("generations");
+        Set<String> keep = new HashSet<>();
+        for (String at = current; at != null; ) {
+            if (!keep.add(at) || keep.size() > 32) throw new IOException("Invalid client generation ancestry");
+            Path parent = generations.resolve(at).resolve("base-ready");
+            if (!Files.exists(parent, LinkOption.NOFOLLOW_LINKS)) break;
+            if (!Files.isRegularFile(parent, LinkOption.NOFOLLOW_LINKS) || Files.size(parent) > 66) throw new IOException("Invalid client generation parent");
+            at = new String(Files.readAllBytes(parent), StandardCharsets.US_ASCII).trim();
+            if (!at.matches("[0-9a-f]{64}")) throw new IOException("Invalid client generation parent");
+        }
+        List<String> unused = new ArrayList<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(generations)) {
+            for (Path entry : entries) {
+                checkCancelled(cancellation);
+                String name = entry.getFileName().toString();
+                if (!name.matches("[0-9a-f]{64}") || keep.contains(name) || !Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!Files.isRegularFile(entry.resolve("complete"), LinkOption.NOFOLLOW_LINKS) || LinkedClient.isLinked(entry)) continue;
+                unused.add(name);
+            }
+        }
+        Collections.sort(unused);
+        Set<Object> kept = new HashSet<>();
+        for (String id : keep) fileKeys(generations.resolve(id), kept, null, cancellation);
+        long[] bytes = {0};
+        Set<Object> counted = new HashSet<>();
+        for (String id : unused) fileKeys(generations.resolve(id), counted, (key, size) -> {
+            if (key == null || !kept.contains(key)) bytes[0] = Math.addExact(bytes[0], size);
+        }, cancellation);
+        return new Unused(unused, bytes[0]);
+    }
+
+    private interface FileBytes { void add(Object key, long size); }
+    /** Walks regular files without following links; reports each new file key (or every file when keys are unavailable). */
+    private static void fileKeys(Path directory, Set<Object> seen, FileBytes bytes, Cancellation cancellation) throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return;
+        Files.walkFileTree(directory, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                checkCancelled(cancellation);
+                if (!attributes.isRegularFile()) return FileVisitResult.CONTINUE;
+                Object key = attributes.fileKey();
+                if ((key == null || seen.add(key)) && bytes != null) bytes.add(key, attributes.size());
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+    private static void deleteTree(Path directory, Cancellation cancellation) throws IOException {
+        rejectSymlinkAncestors(directory);
+        Files.walkFileTree(directory, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                checkCancelled(cancellation); Files.delete(file); return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
+                if (failure != null) throw failure;
+                Files.delete(dir); return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
     public Result importFolder(Path folder, ImportKind kind, ProgressListener listener, Cancellation cancellation) throws IOException {
         Path source = folder.toAbsolutePath().normalize();
         if (root.startsWith(source) || source.startsWith(root)) throw new IOException("Source and destination must not contain each other");
@@ -194,6 +300,201 @@ public final class GameDataImporter {
     public Result importSource(InputSource source, ImportKind kind, ProgressListener listener, Cancellation cancellation) throws IOException {
         if (source == null) throw new IllegalArgumentException("Input source must not be null");
         try (ImportLock ignored = lock()) { return importSource(new ExternalSource(source), kind, listener, cancellation); }
+    }
+
+    /**
+     * Records a base client folder in place instead of copying it (see {@link LinkedClient}).
+     * Inventory, client-root discovery, layout and header checks and the SHA-256 journal are
+     * the same as an import; an interrupted check resumes from the journal. The folder is
+     * only read. {@code volume} is a short label for messages, such as the SD card's name.
+     */
+    public Result linkFolder(Path folder, String volume, ProgressListener listener, Cancellation cancellation) throws IOException {
+        if (folder == null || listener == null || cancellation == null) throw new IllegalArgumentException("Link arguments must not be null");
+        Path source = folder.toAbsolutePath().normalize();
+        if (root.startsWith(source) || source.startsWith(root)) throw new IOException("Source and destination must not contain each other");
+        rejectSymlinkAncestors(source);
+        if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS) || !source.toRealPath().equals(source))
+            throw new IOException("Link the client folder through its real storage path, not a shortcut");
+        String label = volume == null || volume.isEmpty() ? "storage" : volume;
+        if (label.length() > 120) label = label.substring(0, 120);
+        try (ImportLock ignored = lock()) {
+            ImportContext context = new ImportContext(listener);
+            try { return performLink(new FolderSource(source), label, listener, cancellation, context); }
+            catch (ImportCancelledException cancelled) { throw cancelled; }
+            catch (IOException failure) {
+                if (failure instanceof LinkedClient.Unavailable) throw failure;
+                throw new IOException("Linking client folder failed; phase=" + context.phase + "; detectedRoot=" + context.detectedRoot +
+                    "; observedPath=" + (context.entry == null ? "unavailable" : context.entry.original) + ": " + failure.getMessage(), failure);
+            }
+        }
+    }
+
+    private Result performLink(FolderSource source, String volume, ProgressListener listener, Cancellation cancellation, ImportContext context) throws IOException {
+        checkCancelled(cancellation);
+        io.checkpoint(cancellation);
+        context.phase("inventory", null);
+        List<Entry> entries = source.entries(cancellation);
+        if (entries.isEmpty()) throw new IOException("No files to link");
+        context.phase("source-path-validation", null);
+        validateEntries(entries);
+        context.phase("root-discovery", null);
+        context.detectedRoot = stripClientWrapper(entries);
+        context.phase("layout-validation", null);
+        ContentPackageLayout.inspect(() -> entries.stream().map(entry -> {
+            context.entry = entry; listener.onDiagnostic(context.phase, context.detectedRoot, entry.path); return entry.path;
+        }).iterator(), false);
+        context.phase("base-layout-validation", null);
+        GameDataVerifier.verifyBaseLayout(() -> entries.stream().map(entry -> entry.path).iterator());
+        // Settings, caches, logs, screenshots and realm lists are client-written, and Esteria keeps its
+        // own copies in app storage. Leaving them out lets another emulator (for example Winlator)
+        // use the same folder without invalidating the link.
+        entries.removeIf(entry -> LinkedClient.clientWritten(entry.path));
+        if (entries.isEmpty()) throw new IOException("No client files to link");
+        entries.sort(Comparator.comparing(e -> e.path));
+        Path clientRoot = context.detectedRoot.equals(".") ? source.source : source.source.resolve(context.detectedRoot).normalize();
+        rejectSymlinkAncestors(clientRoot);
+        if (!clientRoot.startsWith(source.source) || !clientRoot.toRealPath().equals(clientRoot)) throw new IOException("Linked client root must be an ordinary folder");
+        for (Entry entry : entries) if (!source.source.resolve(entry.original).normalize().equals(clientRoot.resolve(entry.path).normalize()))
+            throw new IOException("This folder layout needs an import; its files do not map directly below the client root");
+        MessageDigest identity = sha256();
+        identity.update(("esteria-link-v1\n" + ImportKind.BASE_CLIENT + "\n" + clientRoot + "\n").getBytes(StandardCharsets.UTF_8));
+        for (Entry entry : entries) identity.update((entry.path + "\0" + entry.size + "\0" + entry.modified + "\n").getBytes(StandardCharsets.UTF_8));
+        String sourceId = hex(identity.digest());
+        Path current = resolveCurrent();
+        if (current != null && LinkedClient.isLinked(current.getParent()) && matchesCompletedSource(current.getParent().resolve("complete"), sourceId)) {
+            LinkedClient.read(current.getParent()).verifyAvailable(cancellation);
+            return new Result(current, currentId(), 0, entries.size(), 0);
+        }
+        identity.update((sourceId + "\nlinked").getBytes(StandardCharsets.UTF_8));
+        String id = hex(identity.digest());
+        Path generation = root.resolve("generations").resolve(id), data = generation.resolve("data");
+        createDirectoriesDurably(generation);
+        rejectSymlinkAncestors(generation);
+        syncDirectory(root.resolve("generations"));
+        Path journal = generation.resolve("journal.tsv");
+        Map<String, Saved> saved = readJournal(journal);
+        // Files unchanged since the current link of this same folder keep their checked fingerprint,
+        // so linking again after a patch reads only the new or changed files.
+        Map<String, LinkedClient.FileState> inherited = Collections.emptyMap();
+        if (current != null && LinkedClient.isLinked(current.getParent())) {
+            LinkedClient previous = LinkedClient.read(current.getParent());
+            if (previous.root.equals(clientRoot)) inherited = previous.files();
+        }
+        long total = 0, completed = 0;
+        for (Entry entry : entries) total += entry.size;
+        int finished = 0;
+        byte[] buffer = new byte[128 * 1024];
+        for (Entry entry : entries) {
+            context.phase("in-place-verification", entry);
+            checkCancelled(cancellation);
+            Path file = safeTarget(clientRoot, entry.path);
+            Saved previous = saved.remove(entry.path);
+            if (previous != null && previous.size == entry.size && previous.modified == entry.modified) {
+                completed += entry.size; finished++;
+                listener.onProgress(entry.path, completed, total, finished, entries.size());
+                continue;
+            }
+            LinkedClient.FileState known = inherited.get(entry.path);
+            if (known != null && known.size == entry.size && known.modified == entry.modified) {
+                appendJournal(journal, entry.path, entry.size, entry.modified, known.sha256);
+                completed += entry.size; finished++;
+                listener.onProgress(entry.path, completed, total, finished, entries.size());
+                continue;
+            }
+            source.verifyUnchanged(entry);
+            MessageDigest digest = sha256(); long bytes = 0, reportAt = 0;
+            try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    checkCancelled(cancellation);
+                    if (bytes > entry.size - read) throw new IOException("Source grew while it was checked: " + entry.path);
+                    digest.update(buffer, 0, read); bytes += read;
+                    io.read(read, cancellation);
+                    long now = System.nanoTime();
+                    if (now - reportAt > 200_000_000L) { listener.onProgress(entry.path, completed + bytes, total, finished, entries.size()); reportAt = now; }
+                }
+            }
+            if (bytes != entry.size) throw new IOException("Truncated or changed source: " + entry.path);
+            context.phase("file-verification", entry);
+            source.verifyUnchanged(entry);
+            GameDataVerifier.verifyKnownFile(file, entry.path);
+            appendJournal(journal, entry.path, entry.size, entry.modified, hex(digest.digest()));
+            completed += bytes; finished++;
+            listener.onProgress(entry.path, completed, total, finished, entries.size());
+        }
+        context.phase("final-validation", null);
+        checkCancelled(cancellation);
+        // Only linked files must stay unchanged; client-written folders beside them may change.
+        for (Entry entry : entries) { checkCancelled(cancellation); source.verifyUnchanged(entry); }
+        GameDataVerifier.verifyBaseClient(clientRoot);
+        ContentPackageLayout.validateFinal(clientRoot);
+        Set<String> names = new HashSet<>();
+        for (Entry entry : entries) names.add(entry.path);
+        context.phase("link-view", null);
+        List<LinkedClient.Bind> binds = LinkedClient.cover(clientRoot, names, cancellation);
+        LinkedClient.writeSkeleton(data, binds);
+        syncDirectory(generation);
+        atomicWrite(generation.resolve(LinkedClient.RECORD), LinkedClient.record(volume, clientRoot, binds));
+        LinkedClient linked = LinkedClient.read(generation);
+        linked.verifyAvailable(cancellation);
+        atomicWrite(generation.resolve(StockClientCompatibility.REPORT_NAME), StockClientCompatibility.inspect(clientRoot, "enUS", linked::visible).toText());
+        context.phase("promotion", null);
+        atomicWrite(generation.resolve("complete"), "format=1\nclientBuild=12340\nrequest=" + id + "\nsource=" + sourceId + "\ndirectorySync=" + directorySyncSupported + "\ncontentCompatibility=unqualified\n");
+        atomicWrite(root.resolve("current"), id + "\n");
+        return new Result(data, id, 0, entries.size(), 0);
+    }
+
+    /**
+     * Activates a filtered view of a linked client, the linked counterpart of re-importing a
+     * stock selection. Hashes come from the base journal after its files are re-checked; no
+     * client bytes are copied.
+     */
+    Result linkSelection(LinkedClient base, Set<String> selected, String selectionIdentity, ProgressListener listener, Cancellation cancellation) throws IOException {
+        if (base == null || selected == null || selectionIdentity == null || listener == null || cancellation == null)
+            throw new IllegalArgumentException("Linked selection arguments must not be null");
+        try (ImportLock ignored = lock()) {
+            Path current = resolveCurrent();
+            if (current == null || !current.equals(base.skeleton)) throw new IOException("Linked client changed before stock selection");
+            base.verifyAvailable(cancellation);
+            java.util.SortedMap<String, LinkedClient.FileState> files = new java.util.TreeMap<>();
+            for (String name : selected) {
+                LinkedClient.FileState state = base.files().get(name);
+                if (state == null) throw new IOException("Stock selection names a file outside the linked client: " + name);
+                files.put(name, state);
+            }
+            GameDataVerifier.verifyBaseLayout(files.keySet());
+            MessageDigest identity = sha256();
+            identity.update(("esteria-link-selection-v1\n" + selectionIdentity + "\n" + base.id + "\n" + base.root + "\n").getBytes(StandardCharsets.UTF_8));
+            long total = 0;
+            for (Map.Entry<String, LinkedClient.FileState> entry : files.entrySet()) {
+                LinkedClient.FileState state = entry.getValue(); total += state.size;
+                identity.update((entry.getKey() + "\0" + state.size + "\0" + state.modified + "\0" + state.sha256 + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+            String sourceId = hex(identity.digest());
+            if (matchesCompletedSource(current.getParent().resolve("complete"), sourceId)) return new Result(current, currentId(), 0, files.size(), 0);
+            identity.update((sourceId + "\nlinked").getBytes(StandardCharsets.UTF_8));
+            String id = hex(identity.digest());
+            if (id.equals(currentId())) return new Result(resolveCurrent(), id, 0, files.size(), 0);
+            Path generation = root.resolve("generations").resolve(id), data = generation.resolve("data");
+            createDirectoriesDurably(generation);
+            rejectSymlinkAncestors(generation);
+            syncDirectory(root.resolve("generations"));
+            StringBuilder journal = new StringBuilder();
+            for (Map.Entry<String, LinkedClient.FileState> entry : files.entrySet()) journal.append(LinkedClient.journalRecord(entry.getKey(), entry.getValue()));
+            atomicWrite(generation.resolve("journal.tsv"), journal.toString());
+            List<LinkedClient.Bind> binds = LinkedClient.cover(base.root, files.keySet(), cancellation);
+            LinkedClient.writeSkeleton(data, binds);
+            syncDirectory(generation);
+            Set<String> directories = LinkedClient.ancestors(files.keySet());
+            atomicWrite(generation.resolve(StockClientCompatibility.REPORT_NAME), StockClientCompatibility.inspect(base.root, "enUS",
+                name -> name.isEmpty() || files.containsKey(name) || directories.contains(name)).toText());
+            atomicWrite(generation.resolve(LinkedClient.RECORD), LinkedClient.record(base.volume, base.root, binds));
+            LinkedClient.read(generation).verifyAvailable(cancellation);
+            listener.onProgress("", total, total, files.size(), files.size());
+            atomicWrite(generation.resolve("complete"), "format=1\nclientBuild=12340\nrequest=" + id + "\nsource=" + sourceId + "\ndirectorySync=" + directorySyncSupported + "\ncontentCompatibility=unqualified\n");
+            atomicWrite(root.resolve("current"), id + "\n");
+            return new Result(data, id, 0, files.size(), 0);
+        }
     }
 
     private Result importSource(Source source, ImportKind kind, ProgressListener listener, Cancellation cancellation) throws IOException {
@@ -232,6 +533,9 @@ public final class GameDataImporter {
         Path current = resolveCurrent();
         String base = kind == ImportKind.CONTENT_OVERLAY ? currentId() : "base";
         if (kind == ImportKind.CONTENT_OVERLAY && current == null) throw new IOException("Import a base client before custom content");
+        // Overlays seed from the base generation's own files; a linked base has only mount points.
+        if (kind == ImportKind.CONTENT_OVERLAY && LinkedClient.isLinked(current.getParent()))
+            throw new IOException("Custom content needs an imported base client; a linked client folder is never modified");
         MessageDigest identity = sha256();
         // Reserved server packages replace their entire namespace. A distinct
         // identity cannot resume legacy staging which inherited an older one.

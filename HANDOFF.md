@@ -1,5 +1,13 @@
 # Current stock handoff
 
+## multi-profile branch: client folders linked in place
+
+**Owner request.** Read and run the client from an SD card instead of importing it, because the imported copy bloats app storage, while keeping today's import as the fallback. The work is on the `multi-profile` branch; `non-custom` and the published v29 are unchanged.
+
+**Implementation.** **Setup → Link client folder** checks a folder in place after Android grants All files access (Android 11+). Each linked file is read once to record its SHA-256, and nothing is copied or written. The link becomes an ordinary import generation with the usual `complete` and `journal.tsv`, a `linked.tsv` record and empty mount points. Every PRoot reader binds the selected files over those mount points; Java readers use `ImportedClientView`. The stock selection becomes a filtered view, and each start or preparation first checks that the folder is present and unchanged. Removing the card stops linking, preparation or play at a safe point. Client-written folders (`WTF`, `Cache`, `Logs`, `Screenshots`, `Errors`, `realmlist.wtf`) stay out of the link, so Winlator can share the folder. Linking again after a patch reads only the changed files. Storage check and trim now include unused client copies, such as the old import after a link. Design, limits and the owner's test procedure: [MULTI-PROFILE.md](MULTI-PROFILE.md).
+
+**Evidence.** Host only: all 32 core host test mains pass, including the new `linkedClientTest` on synthetic headers. App compilation and lint are left to CI on the branch, which builds an unsigned versionCode 30 candidate and never signs or publishes it. No linked folder has been read on an Android device, and no preparation or play from one has run.
+
 ## Stock v29 memory telemetry after a low-memory kill
 
 **Owner v28 report.** The v28 game closed to the Android home screen while entering the world. The support ZIP contains no client or server error, and the server had reached readiness normally. Android's process-exit record for that moment is `LOW_MEMORY` at foreground importance, about 28 s after the client started. Android's low-memory killer stopped the app, and with it every process the app started.

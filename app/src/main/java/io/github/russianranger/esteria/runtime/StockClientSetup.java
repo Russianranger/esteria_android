@@ -3,6 +3,8 @@ package io.github.russianranger.esteria.runtime;
 import android.content.Context;
 import android.os.Looper;
 import io.github.russianranger.esteria.core.importer.GameDataImporter;
+import io.github.russianranger.esteria.core.importer.ImportedClientView;
+import io.github.russianranger.esteria.core.importer.LinkedClient;
 import io.github.russianranger.esteria.core.importer.StockClientCompatibility;
 import io.github.russianranger.esteria.core.importer.StockClientSelection;
 import io.github.russianranger.esteria.core.runtime.ExclusiveFileLease;
@@ -86,7 +88,9 @@ public final class StockClientSetup {
                         importedLease=ExclusiveFileLease.acquire(root.resolve("game/import.lock"),"Imported client data is in use");
                         Path source=importer.resolveCurrent();
                         if(source==null)throw new IOException("Import your complete build12340 client first");
-                        StockClientCompatibility.Report structure=StockClientCompatibility.inspect(source,locale);structure.requirePreparationInputs();
+                        // A linked folder is read in place; its data directory holds only mount points.
+                        ImportedClientView view=ImportedClientView.of(source);view.requireAvailable(stop::isCancelled);
+                        StockClientCompatibility.Report structure=StockClientCompatibility.inspect(view.root,locale,view::visible);structure.requirePreparationInputs();
                         String generation=source.getParent().getFileName().toString();
                         String cacheIdentity=sha256((inspectionHelperIdentity(helper)+"\n"+tools.toolManifestSha256()+"\n"+importMetadata(source)).getBytes(StandardCharsets.US_ASCII));
                         String reportName="report-"+generation+"-"+locale+"-"+cacheIdentity+".json";
@@ -115,7 +119,7 @@ public final class StockClientSetup {
                 "--source","/esteria-data/generations/"+generation+"/data","--tools","/esteria-shader-tools/tools",
                 "--client-revision",tools.revision(),"--locale",locale,"--generation",generation,"--report","/work/"+reportName,"--android-low-memory");
             process=ProotProcess.start(context,wine.installer(),wine.packagePlan(),work,session,args,wine.wineEnvironment(),
-                Arrays.asList(new ProotLaunch.Mount(root.resolve("game"),"/esteria-data"),new ProotLaunch.Mount(tools.current(),"/esteria-shader-tools")),null);
+                inspectionMounts(source,generation),null);
             long deadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(30);
             long nextProgress=0;ServerDataSetup.ProgressLines lines=new ServerDataSetup.ProgressLines();String observedPhase="stock-client-inspecting";
             while(process.isAlive()) {
@@ -125,6 +129,14 @@ public final class StockClientSetup {
             }
             RuntimeWork.checkMemoryPressureExit(process.exitCode());
             if(process.failure()!=null||process.wasForced()||(process.exitCode()!=0&&!Files.isRegularFile(work.resolve(reportName),LinkOption.NOFOLLOW_LINKS)))throw new IOException("Stock content inspection failed (exit "+process.exitCode()+"); export the support bundle for the exact member/codec failure",process.failure());
+        }
+        /** The import store, plus a linked folder's selected files over its generation's mount points. */
+        private List<ProotLaunch.Mount> inspectionMounts(Path source,String generation)throws IOException {
+            List<ProotLaunch.Mount> mounts=new ArrayList<>();
+            mounts.add(new ProotLaunch.Mount(root.resolve("game"),"/esteria-data"));
+            mounts.addAll(ProotLaunch.linkedMounts(source,"/esteria-data/generations/"+generation+"/data"));
+            mounts.add(new ProotLaunch.Mount(tools.current(),"/esteria-shader-tools"));
+            return mounts;
         }
         private JSONObject readReport(Path report,String generation)throws IOException {
             try {
@@ -142,12 +154,14 @@ public final class StockClientSetup {
         private Map<String,String> exclusions(JSONObject proof,Path source)throws IOException {
             try {
                 Map<String,String> result=new TreeMap<>();JSONArray rows=proof.getJSONArray("exclusions");
+                LinkedClient linked=LinkedClient.forData(source);Path base=linked==null?source:linked.root;
                 if(rows.length()>4096)throw new IOException("Stock exclusion inventory exceeds bound");
                 for(int i=0;i<rows.length();i++) {
                     JSONObject row=rows.getJSONObject(i);String path=row.getString("path"),hash=row.getString("sha256"),reason=row.getString("reason");
                     if(reason.isEmpty()||reason.length()>1024||!hash.matches("[0-9a-f]{64}")||result.put(path,hash)!=null)throw new IOException("Invalid content-confirmed stock exclusion");
-                    Path file=source.resolve(path).normalize();
-                    if(!file.startsWith(source)||!file.equals(file.toRealPath())||!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||Files.size(file)!=row.getLong("bytes"))throw new IOException("Optional overlay changed after inspection");
+                    Path file=base.resolve(path).normalize();
+                    if(!file.startsWith(base)||(linked!=null&&!linked.visible(path))||!file.equals(file.toRealPath())||
+                            !Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||Files.size(file)!=row.getLong("bytes"))throw new IOException("Optional overlay changed after inspection");
                 }
                 return result;
             }catch(JSONException error){throw new IOException("Invalid stock exclusion evidence",error);}

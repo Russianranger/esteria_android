@@ -1,5 +1,6 @@
 package io.github.russianranger.esteria.core.runtime.process;
 
+import io.github.russianranger.esteria.core.importer.ImportedClientView;
 import io.github.russianranger.esteria.core.importer.ContentPackageLayout;
 import io.github.russianranger.esteria.core.content.ContentProfile;
 import java.io.IOException;
@@ -44,7 +45,7 @@ public final class ServerDataRunPlan {
         importGeneration=ShaderRunPlan.current(game);
         directory(game.resolve("generations"));directory(game.resolve("generations").resolve(importGeneration));
         directory(game.resolve("generations").resolve(importGeneration).resolve("data"));
-        serverDataPackage=ContentPackageLayout.inspectServerManifest(game.resolve("generations").resolve(importGeneration).resolve("data"));
+        serverDataPackage=ImportedClientView.of(game.resolve("generations").resolve(importGeneration).resolve("data")).serverManifest();
         Path helpers=directory(directory(work.resolve("data-helpers")).resolve(helperGeneration));
         for(String name:Arrays.asList("server_data_generation.py","server_data_preflight.py","shader_generation.py",
                 "extractor_order.py","owned_process_group.py","world_io.py")) {
@@ -64,13 +65,16 @@ public final class ServerDataRunPlan {
             "--selection","/work/data-tools-selection.json","--locale",locale,"--threads",Integer.toString(threads),
             "--content-profile",ContentProfile.ID,"--android-low-memory",
             "--installed-data-reader",helperGeneration,"--data-recipe",recipeGeneration));
-        mounts=Collections.unmodifiableList(Arrays.asList(new ProotLaunch.Mount(game,"/esteria-data"),
+        java.util.List<ProotLaunch.Mount> all=new java.util.ArrayList<>(Arrays.asList(new ProotLaunch.Mount(game,"/esteria-data"),
             new ProotLaunch.Mount(tools,"/esteria-server-extractors")));
+        all.addAll(ProotLaunch.linkedMounts(game.resolve("generations").resolve(importGeneration).resolve("data"),
+            "/esteria-data/generations/"+importGeneration+"/data"));
+        mounts=Collections.unmodifiableList(all);
     }
     public void requireInputsUnchanged()throws IOException {
         if(!importGeneration.equals(ShaderRunPlan.current(game)))throw new IOException("Import changed during data preparation; outputs retained");
-        if(!java.util.Objects.equals(serverDataPackage,ContentPackageLayout.inspectServerManifest(
-                game.resolve("generations").resolve(importGeneration).resolve("data"))))
+        if(!java.util.Objects.equals(serverDataPackage,ImportedClientView.of(
+                game.resolve("generations").resolve(importGeneration).resolve("data")).serverManifest()))
             throw new IOException("Matched server package selection changed during preparation");
         directory(tools);requireSelection();
     }

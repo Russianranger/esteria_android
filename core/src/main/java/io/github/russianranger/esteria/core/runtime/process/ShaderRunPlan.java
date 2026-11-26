@@ -1,5 +1,6 @@
 package io.github.russianranger.esteria.core.runtime.process;
 
+import io.github.russianranger.esteria.core.importer.ImportedClientView;
 import io.github.russianranger.esteria.core.content.ContentProfile;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -35,13 +36,16 @@ public final class ShaderRunPlan {
         this.clientRevision=clientRevision;this.requestedLocale=locale;importGeneration=current(game);
         directory(game.resolve("generations"));directory(game.resolve("generations").resolve(importGeneration));
         Path imported=directory(game.resolve("generations").resolve(importGeneration).resolve("data"));
-        this.locale=effectiveLocale(imported,requestedLocale);
+        // A linked client keeps its files in the folder it was linked from; read names there.
+        this.locale=effectiveLocale(ImportedClientView.of(imported).root,requestedLocale);
         arguments=Collections.unmodifiableList(Arrays.asList("/usr/bin/python3","-B","-s","-E",
             HELPER_MOUNT+"/stock_shader_generation.py","--store","/work/shaders","--game","/esteria-data",
             "--generation",importGeneration,"--tools",TOOL_MOUNT+"/tools","--client-revision",clientRevision,"--locale",this.locale,
             "--content-profile",ContentProfile.ID,"--android-low-memory"));
-        mounts=Collections.unmodifiableList(Arrays.asList(new ProotLaunch.Mount(game,"/esteria-data"),
+        java.util.List<ProotLaunch.Mount> all=new java.util.ArrayList<>(Arrays.asList(new ProotLaunch.Mount(game,"/esteria-data"),
             new ProotLaunch.Mount(tools,TOOL_MOUNT),new ProotLaunch.Mount(helpers,HELPER_MOUNT)));
+        all.addAll(ProotLaunch.linkedMounts(imported,"/esteria-data/generations/"+importGeneration+"/data"));
+        mounts=Collections.unmodifiableList(all);
     }
     /** Same source, providers, locale and output recipe. Only explicit repair uses the independent driver. */
     public List<String> repairArguments() {
@@ -52,7 +56,7 @@ public final class ShaderRunPlan {
     public void requireCurrentImport()throws IOException {
         if(!importGeneration.equals(current(game)))throw new IOException("Import changed during shader setup; prepared outputs are retained");
         Path imported=directory(game.resolve("generations").resolve(importGeneration).resolve("data"));
-        if(!locale.equals(effectiveLocale(imported,requestedLocale)))
+        if(!locale.equals(effectiveLocale(ImportedClientView.of(imported).root,requestedLocale)))
             throw new IOException("Effective client locale changed during shader setup; prepared outputs are retained");
     }
     private static String effectiveLocale(Path imported,String requested)throws IOException {

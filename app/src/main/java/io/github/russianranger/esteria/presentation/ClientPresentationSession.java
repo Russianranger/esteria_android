@@ -359,9 +359,12 @@ public final class ClientPresentationSession implements AutoCloseable {
     /** The Wine process itself opens the selected ALSA configuration/plugin.
      * Bind the verified bridge generation for it as well as the X11 helpers;
      * a bind in another PRoot process is not visible to this client. */
-    private static List<ProotLaunch.Mount> clientMounts(Path importedData,Path shaders,Path bridgeRoot) {
+    private static List<ProotLaunch.Mount> clientMounts(Path importedData,Path shaders,Path bridgeRoot)throws IOException {
         List<ProotLaunch.Mount> mounts=new ArrayList<>();
         mounts.add(new ProotLaunch.Mount(importedData,"/esteria-data"));
+        // A linked client folder's selected files are bound over its empty mount points.
+        // This also refuses to start when the card or folder is missing or has changed.
+        mounts.addAll(ProotLaunch.linkedMounts(importedData,"/esteria-data"));
         mounts.add(new ProotLaunch.Mount(shaders,"/esteria-shaders"));
         mounts.add(new ProotLaunch.Mount(bridgeRoot,GuestBridgeSetup.guestMount()));
         return mounts;

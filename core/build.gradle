@@ -250,3 +250,13 @@ tasks.register('serverConfigTest', JavaExec) {
     maxHeapSize = '32m'
 }
 check.dependsOn serverConfigTest
+
+// Client folders linked in place (SD card): no copy, filtered views, availability checks,
+// PRoot binds and launch views over synthetic headers; no device storage or gameplay.
+tasks.register('linkedClientTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.runtime.install.LinkedClientTests'
+    maxHeapSize = '32m'
+}
+check.dependsOn linkedClientTest

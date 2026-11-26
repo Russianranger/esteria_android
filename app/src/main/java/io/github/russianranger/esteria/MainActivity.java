@@ -33,7 +33,9 @@ import java.util.List;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
-    private static final int BASE = 10, OVERLAY = 11, EXPORT = 12, BASE_FOLDER = 13, OVERLAY_FOLDER = 14;
+    private static final int BASE = 10, OVERLAY = 11, EXPORT = 12, BASE_FOLDER = 13, OVERLAY_FOLDER = 14, LINK_FOLDER = 15;
+    // Set while the person is in Android's All files access screen for a folder link.
+    private boolean linkAfterAccess;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<Button> actions = new ArrayList<>();
     private SessionService service;
@@ -98,10 +100,13 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         launcher = new RealmLauncher(this,savedState==null?0:savedState.getInt("realmPage",0));
+        linkAfterAccess = savedState != null && savedState.getBoolean("linkAfterAccess", false);
         LinearLayout layout = launcher.setup;
-        layout.addView(text("Import your build 12340 client folder or ZIP, then prepare the local world.",15,RealmLauncher.PAPER));
+        layout.addView(text("Import your build 12340 client folder or ZIP, or link a client folder on an SD card to use it where it is. Then prepare the local world.",15,RealmLauncher.PAPER));
         button(layout, "Import client folder", () -> chooseFolder(BASE_FOLDER));
         button(layout, "Import client ZIP", () -> chooseArchive(BASE));
+        button(layout, "Link client folder · SD card, no copy", this::explainLinkedFolder);
+        layout.addView(text("A linked folder is read in place: it saves app storage, and the card must stay inserted while you prepare and play.",13,Color.rgb(145,163,177)));
         layout.addView(text("World preparation speed",14,Color.rgb(184,199,211)));
         preparationSpeed=new Spinner(this);preparationSpeed.setId(R.id.preparation_speed);
         PreparationSpeed[] speeds=PreparationSpeed.values();
@@ -166,7 +171,7 @@ public final class MainActivity extends Activity {
         scanStorage=button(layout,"Check reclaimable storage",()->operation(new Intent(this,SessionService.class).setAction(SessionService.SCAN_STORAGE)));
         trimStorage=button(layout,"Trim obsolete files",()->operation(new Intent(this,SessionService.class).setAction(SessionService.TRIM_STORAGE)));
         trimStorage.setEnabled(false);
-        storageSummary=text("Check how much space can be reclaimed from obsolete runtime files.",13,Color.rgb(145,163,177));layout.addView(storageSummary);
+        storageSummary=text("Check how much space can be reclaimed from obsolete runtime files and unused client copies.",13,Color.rgb(145,163,177));layout.addView(storageSummary);
         layout=launcher.footer;
         cancel = new Button(this); cancel.setText(R.string.stop_session); cancel.setEnabled(false); cancel.setVisibility(View.GONE);
         cancel.setOnClickListener(v -> startService(new Intent(this, SessionService.class).setAction(SessionService.CANCEL))); layout.addView(cancel);launcher.style(cancel,false);
@@ -275,7 +280,7 @@ public final class MainActivity extends Activity {
         if(focus && gamePanel!=null)immersive(true);
     }
     @Override protected void onSaveInstanceState(Bundle out){
-        super.onSaveInstanceState(out);out.putInt("realmPage",launcher.selectedPage());
+        super.onSaveInstanceState(out);out.putInt("realmPage",launcher.selectedPage());out.putBoolean("linkAfterAccess",linkAfterAccess);
     }
     @Override public void onBackPressed(){
         if(gamePanel!=null){showGameSettings();return;}
@@ -359,6 +364,34 @@ public final class MainActivity extends Activity {
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(intent, request);
     }
+    /** Explains a linked folder before Android's permission screen, so the request has context. */
+    private void explainLinkedFolder() {
+        if (!LinkedClientFolders.supported()) {
+            new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Link client folder")
+                .setMessage("Linking a folder needs Android 11 or newer. Import the client folder or ZIP instead.")
+                .setPositiveButton("OK",null).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Link client folder")
+            .setMessage("Esteria will use your build 12340 client where it is, for example on an SD card, instead of copying it into app storage.\n\n"
+                +"Android asks you to allow All files access so Esteria can read the folder directly. Esteria only reads it and never changes it.\n\n"
+                +"Every file is read once to check it, which can take a few minutes on an SD card. Keep the card inserted while you prepare and play. "
+                +"Your current client stays in use until the check finishes, and your saves are not affected.")
+            .setPositiveButton("Choose folder",(dialog,which)->linkFolderWithAccess())
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void linkFolderWithAccess() {
+        if (LinkedClientFolders.hasAccess()) { chooseFolder(LINK_FOLDER); return; }
+        linkAfterAccess = true;
+        try { startActivity(LinkedClientFolders.accessSettings(this)); }
+        catch (android.content.ActivityNotFoundException missing) {
+            try { startActivity(LinkedClientFolders.anyAccessSettings()); }
+            catch (android.content.ActivityNotFoundException none) {
+                linkAfterAccess = false;
+                android.widget.Toast.makeText(this,"This device has no All files access setting. Import the client instead.",android.widget.Toast.LENGTH_LONG).show();
+            }
+        }
+    }
     private void chooseExport() {
         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "Esteria-support-" + System.currentTimeMillis() + ".zip"), EXPORT);
@@ -376,6 +409,9 @@ public final class MainActivity extends Activity {
             operation(new Intent(this, SessionService.class).setAction(SessionService.IMPORT).setData(uri)
                     .putExtra("overlay", request == OVERLAY || request == OVERLAY_FOLDER)
                     .putExtra("folder", request == BASE_FOLDER || request == OVERLAY_FOLDER));
+        } else if (request == LINK_FOLDER) {
+            // The folder is read through its storage path under All files access; no document grant is kept.
+            operation(new Intent(this, SessionService.class).setAction(SessionService.LINK_CLIENT).setData(uri));
         } else if (request == EXPORT) operation(new Intent(this, SessionService.class).setAction(SessionService.EXPORT).setData(uri));
     }
     private void reviewDecision(String action) {
@@ -390,7 +426,14 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         ui.removeCallbacks(refresh);detachGameView();if (bound) { unbindService(connection); bound = false; } service = null; super.onStop();
     }
-    @Override protected void onResume(){super.onResume();resumed=true;if(gamePanel!=null)gamePanel.resume();}
+    @Override protected void onResume(){
+        super.onResume();resumed=true;if(gamePanel!=null)gamePanel.resume();
+        if(linkAfterAccess) {
+            linkAfterAccess=false;
+            if(LinkedClientFolders.hasAccess())chooseFolder(LINK_FOLDER);
+            else android.widget.Toast.makeText(this,"All files access was not allowed. You can still import the client.",android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
     @Override protected void onPause(){resumed=false;if(gamePanel!=null)gamePanel.pause();super.onPause();}
     @Override public boolean onKeyDown(int code, KeyEvent event) {
         if(gamePanel!=null&&code!=KeyEvent.KEYCODE_BUTTON_B)return super.onKeyDown(code,event);

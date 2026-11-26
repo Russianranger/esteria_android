@@ -1,0 +1,440 @@
+package io.github.russianranger.esteria.core.runtime.install;
+
+import io.github.russianranger.esteria.core.importer.GameDataImporter;
+import io.github.russianranger.esteria.core.importer.ImportedClientView;
+import io.github.russianranger.esteria.core.importer.LinkedClient;
+import io.github.russianranger.esteria.core.importer.StockClientCompatibility;
+import io.github.russianranger.esteria.core.importer.StockClientSelection;
+import io.github.russianranger.esteria.core.runtime.process.OwnedProcess;
+import io.github.russianranger.esteria.core.runtime.process.ProotLaunch;
+import io.github.russianranger.esteria.core.runtime.process.ShaderRunPlan;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * Host checks for client folders linked in place (for example on an SD card): the
+ * link never writes to the folder or copies its bytes, a stock selection becomes a
+ * filtered view rather than a second copy, availability checks catch removed or changed
+ * folders, PRoot binds and the launch view expose only selected files, and ordinary
+ * imports are unchanged. Synthetic headers only; this is not device or gameplay evidence.
+ */
+public final class LinkedClientTests {
+    public static void main(String[] args) throws Exception {
+        linksInPlaceWithoutCopying();
+        sharedFolderAndRelinks();
+        selectionIsAViewNotACopy();
+        availabilityChecks();
+        prootBindsOnlySelectedFiles();
+        launchViewListsOnlySelectedFiles();
+        shaderPlanBindsLinkedFiles();
+        importsAndOverlaysUnchanged();
+        unusedCopiesAreReclaimable();
+        overlayAncestorsAndSharedFilesAreKept();
+        System.out.println("Linked client host tests passed: in-place link without copy, shared-folder settings, re-link reuse, filtered stock view, "
+            + "availability, PRoot binds, launch view, helper mounts, unchanged imports and unused-copy removal; synthetic headers only, no device storage or gameplay");
+    }
+
+    private static void linksInPlaceWithoutCopying() throws Exception {
+        Path temp = temp(), selectedFolder = temp.resolve("card/Games"), clientRoot = selectedFolder.resolve("World of Warcraft");
+        client(clientRoot);
+        write(clientRoot.resolve("WTF/Config.wtf"), "SET locale \"enUS\"\n".getBytes(StandardCharsets.UTF_8));
+        Map<String, String> before = snapshot(temp.resolve("card"));
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        GameDataImporter.Result linked = importer.linkFolder(selectedFolder, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(snapshot(temp.resolve("card")).equals(before), "linking must not write to the linked folder");
+        check(linked.copiedFiles == 0 && linked.copiedBytes == 0 && linked.reusedFiles == before.size() - 1, "linking copies nothing and skips client settings");
+        Path generation = linked.gameDirectory.getParent();
+        for (String name : new String[]{"complete", "journal.tsv", LinkedClient.RECORD, StockClientCompatibility.REPORT_NAME})
+            check(Files.isRegularFile(generation.resolve(name)), "linked generation keeps " + name);
+        check(bytesBelow(linked.gameDirectory) == 0, "data/ holds only empty mount points");
+        LinkedClient record = LinkedClient.read(generation);
+        check(record.root.equals(clientRoot.toRealPath()) && record.volume.equals("SD card"), "wrapper folder resolves to the client root");
+        check(record.fileNames().equals(before.keySet().stream().map(name -> name.substring("Games/World of Warcraft/".length()))
+            .filter(name -> !name.startsWith("WTF/")).collect(java.util.stream.Collectors.toCollection(TreeSet::new))), "journal lists every client file but settings");
+        check(describe(record.binds()).equals(new TreeSet<>(List.of("d:Data", "d:Interface", "f:Wow.exe"))), "fully selected folders bind whole");
+        check(journalSha(generation, "Data/common.MPQ").equals(sha(clientRoot.resolve("Data/common.MPQ"))), "journal hashes the folder's own bytes");
+        check(importer.resolveCurrent().equals(linked.gameDirectory), "linked generation becomes current");
+        ImportedClientView view = ImportedClientView.of(linked.gameDirectory);
+        check(view.isLinked() && view.root.equals(record.root) && view.visible("Interface/AddOns/MyAddon/config.txt"), "Java readers see the folder");
+        GameDataImporter.Result again = importer.linkFolder(selectedFolder, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(again.generation.equals(linked.generation), "linking the unchanged folder again reuses its generation");
+        Files.writeString(selectedFolder.resolve("readme.txt"), "outside the client root");
+        check(importer.linkFolder(selectedFolder, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).generation.equals(linked.generation),
+            "a note beside the client root is outside the linked client");
+    }
+
+    /** The same folder can stay in use by another emulator, and linking again after a patch reads only what changed. */
+    private static void sharedFolderAndRelinks() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        write(clientRoot.resolve("WTF/Config.wtf"), "SET locale \"enUS\"\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Cache/WDB/enUS/creaturecache.wdb"), new byte[]{1});
+        write(clientRoot.resolve("Logs/Sound.log"), "log".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Data/enUS/realmlist.wtf"), "set realmlist logon.example.org\n".getBytes(StandardCharsets.UTF_8));
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        GameDataImporter.Result linked = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        LinkedClient record = LinkedClient.forData(linked.gameDirectory);
+        check(record.fileNames().stream().noneMatch(name -> name.startsWith("WTF/") || name.startsWith("Cache/") || name.startsWith("Logs/") || name.endsWith("realmlist.wtf")),
+            "client-written files are not part of the link");
+        Set<String> binds = describe(record.binds());
+        check(binds.contains("f:Data/enUS/locale-enUS.MPQ") && binds.contains("f:Data/common.MPQ") &&
+            binds.stream().noneMatch(bind -> bind.contains("realmlist") || bind.contains("WTF") || bind.contains("Cache") || bind.contains("Logs")),
+            "client-written files are never bound");
+        // Another emulator playing from the same folder writes only client-written files.
+        Files.write(clientRoot.resolve("WTF/Config.wtf"), "SET gxResolution \"1920x1080\"\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Cache/WDB/enUS/itemcache.wdb"), new byte[]{2});
+        Files.write(clientRoot.resolve("Data/enUS/realmlist.wtf"), "set realmlist other.example.org\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Errors/crash.txt"), "crash".getBytes(StandardCharsets.UTF_8));
+        record.verifyAvailable(null);
+        check(importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).generation.equals(linked.generation),
+            "client-written changes keep the same link");
+        // A patch adds an archive. Bytes changed without a size or time change prove the unchanged file is not read again.
+        Path unchanged = clientRoot.resolve("Interface/AddOns/MyAddon/config.txt");
+        String original = sha(unchanged); FileTime time = Files.getLastModifiedTime(unchanged);
+        Files.write(unchanged, "OLD CONFIG".getBytes(StandardCharsets.UTF_8)); Files.setLastModifiedTime(unchanged, time);
+        write(clientRoot.resolve("Data/patch-4.MPQ"), mpq());
+        GameDataImporter.Result patched = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(!patched.generation.equals(linked.generation) && importer.resolveCurrent().equals(patched.gameDirectory), "a new archive makes a new current link");
+        check(journalSha(patched.gameDirectory.getParent(), "Interface/AddOns/MyAddon/config.txt").equals(original), "unchanged files keep their checked fingerprint");
+        check(journalSha(patched.gameDirectory.getParent(), "Data/patch-4.MPQ").equals(sha(clientRoot.resolve("Data/patch-4.MPQ"))), "the new archive is read and checked");
+        // A different folder with the same names is read in full.
+        Path copy = temp.resolve("card/WoW-copy");
+        client(copy); write(copy.resolve("Data/patch-4.MPQ"), mpq());
+        Files.write(copy.resolve("Interface/AddOns/MyAddon/config.txt"), "OLD CONFIG".getBytes(StandardCharsets.UTF_8));
+        GameDataImporter.Result other = importer.linkFolder(copy, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(journalSha(other.gameDirectory.getParent(), "Interface/AddOns/MyAddon/config.txt").equals(sha(copy.resolve("Interface/AddOns/MyAddon/config.txt"))),
+            "fingerprints are only inherited from the same folder");
+    }
+
+    private static void selectionIsAViewNotACopy() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        write(clientRoot.resolve("Data/patch-extra.MPQ"), mpq());
+        write(clientRoot.resolve("Fonts/ARIALN.TTF"), new byte[]{1, 2, 3});
+        Map<String, String> before = snapshot(temp.resolve("card"));
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        GameDataImporter.Result linked = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        fails(() -> StockClientSelection.apply(importer, linked.gameDirectory, linked.generation, Map.of("Data/patch-extra.MPQ", "f".repeat(64)),
+            "a".repeat(64), GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED), "a changed overlay identity is refused");
+        check(importer.resolveCurrent().equals(linked.gameDirectory), "refused selection keeps the linked generation");
+        Path selected = StockClientSelection.apply(importer, linked.gameDirectory, linked.generation,
+            Map.of("Data/patch-extra.MPQ", sha(clientRoot.resolve("Data/patch-extra.MPQ"))), "a".repeat(64),
+            GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(!selected.equals(linked.gameDirectory) && importer.resolveCurrent().equals(selected), "selection activates a new generation");
+        check(bytesBelow(selected) == 0 && snapshot(temp.resolve("card")).equals(before), "selection copies and changes nothing");
+        LinkedClient view = LinkedClient.forData(selected);
+        check(view != null && view.root.equals(clientRoot.toRealPath()), "selection stays linked to the same folder");
+        check(!view.visible("Data/patch-extra.MPQ") && !view.visible("Interface") && !view.visible("Fonts/ARIALN.TTF"), "excluded content is hidden");
+        check(view.visible("Data/common.MPQ") && view.visible("Data/enUS/locale-enUS.MPQ") && view.visible("Wow.exe"), "stock content stays visible");
+        Set<String> binds = describe(view.binds());
+        check(binds.contains("d:Data/enUS") && binds.contains("f:Data/common.MPQ") && binds.contains("f:Wow.exe") && !binds.contains("d:Data"), "Data binds per file around the excluded archive");
+        check(binds.stream().noneMatch(bind -> bind.contains("patch-extra") || bind.contains("Interface") || bind.contains("Fonts")), "excluded paths are never bound");
+        String report = Files.readString(selected.getParent().resolve(StockClientCompatibility.REPORT_NAME));
+        check(!report.contains("patch-extra") && !report.contains("Loose Interface"), "selection report describes only the selection");
+        String selectedGeneration = selected.getParent().getFileName().toString();
+        check(StockClientSelection.apply(importer, selected, selectedGeneration, Map.of(), "b".repeat(64), GameDataImporter.NO_PROGRESS,
+            GameDataImporter.NEVER_CANCELLED).equals(selected), "an exact stock selection is kept as it is");
+    }
+
+    private static void availabilityChecks() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        Path data = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        LinkedClient linked = LinkedClient.forData(data);
+        linked.verifyAvailable(null);
+        Path common = clientRoot.resolve("Data/common.MPQ");
+        FileTime time = Files.getLastModifiedTime(common);
+        Files.setLastModifiedTime(common, FileTime.fromMillis(time.toMillis() + 5000));
+        unavailable(() -> linked.verifyAvailable(null), "was modified");
+        Files.setLastModifiedTime(common, time);
+        linked.verifyAvailable(null);
+        write(clientRoot.resolve("Data/patch-4.MPQ"), mpq());
+        unavailable(() -> linked.verifyAvailable(null), "new or unexpected files appeared in Data");
+        unavailable(() -> ProotLaunch.linkedMounts(data, "/esteria-data"), "new or unexpected files appeared in Data");
+        Files.delete(clientRoot.resolve("Data/patch-4.MPQ"));
+        linked.verifyAvailable(null);
+        Path moved = clientRoot.resolveSibling("WoW-elsewhere");
+        Files.move(clientRoot, moved);
+        unavailable(() -> linked.verifyAvailable(null), "Insert the SD card");
+        unavailable(() -> ProotLaunch.linkedMounts(data, "/esteria-data"), "not available");
+        Files.move(moved, clientRoot);
+        check(!ProotLaunch.linkedMounts(data, "/esteria-data").isEmpty(), "a returned card is usable again");
+    }
+
+    private static void prootBindsOnlySelectedFiles() throws Exception {
+        Path temp = temp();
+        Selected setup = selectedClient(temp);
+        Path tracer = executable(temp.resolve("runtime/libproot.so")), loader = executable(temp.resolve("runtime/libproot-loader.so"));
+        Path rootfs = dir(temp.resolve("rootfs")), work = dir(temp.resolve("work")), tmp = dir(temp.resolve("tmp")), logs = dir(temp.resolve("logs"));
+        List<ProotLaunch.Mount> mounts = new ArrayList<>();
+        mounts.add(new ProotLaunch.Mount(setup.data, "/esteria-data"));
+        mounts.addAll(ProotLaunch.linkedMounts(setup.data, "/esteria-data"));
+        OwnedProcess.Specification specification = ProotLaunch.create(tracer, loader, rootfs, work, tmp, logs, List.of("/usr/bin/true"), Map.of(), mounts, null, true);
+        List<String> arguments = specification.arguments;
+        Path root = setup.clientRoot.toRealPath();
+        String provider = setup.data + ":/esteria-data!", common = root.resolve("Data/common.MPQ") + ":/esteria-data/Data/common.MPQ!";
+        check(arguments.contains(provider) && arguments.contains(common) && arguments.contains(root.resolve("Data/enUS") + ":/esteria-data/Data/enUS!"), "PRoot binds selected files over mount points");
+        check(arguments.indexOf(provider) < arguments.indexOf(common), "linked binds follow their data mount");
+        check(arguments.stream().noneMatch(argument -> argument.contains("patch-extra") || argument.contains("Interface") || argument.contains("Fonts")), "excluded paths are never bound");
+        fails(() -> ProotLaunch.create(tracer, loader, rootfs, work, tmp, logs, List.of("/usr/bin/true"), Map.of(),
+            ProotLaunch.linkedMounts(setup.data, "/esteria-data"), null, true), "a linked bind needs its data mount");
+        try { ProotLaunch.Mount.linked(root.resolve("Wow.exe"), "/etc/passwd"); throw new AssertionError("linked mounts stay below /esteria-data"); }
+        catch (IllegalArgumentException expected) { }
+        try { ProotLaunch.Mount.linked(root.resolve("Wow.exe"), "/esteria-data/../etc"); throw new AssertionError("linked mounts cannot climb out"); }
+        catch (IllegalArgumentException expected) { }
+    }
+
+    private static void launchViewListsOnlySelectedFiles() throws Exception {
+        Path temp = temp();
+        Selected setup = selectedClient(temp);
+        Path provider = temp.resolve("provider"), work = dir(temp.resolve("client-work"));
+        RuntimePackagePlan client = clientProvider(provider, "client-a");
+        ClientLaunchView.Plan plan = ClientLaunchView.Plan.stock(provider, client, setup.data, setup.generation);
+        new ClientLaunchView(work).prepare(plan, RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED);
+        Path view = work.resolve("launch").resolve(plan.generation);
+        check(Files.readSymbolicLink(view.resolve("Data/common.MPQ")).toString().equals("/esteria-data/Data/common.MPQ"), "launch view links into the bound data");
+        check(Files.readSymbolicLink(view.resolve("Data/enUS/locale-enUS.MPQ")).toString().equals("/esteria-data/Data/enUS/locale-enUS.MPQ"), "locale archives are linked");
+        check(!Files.exists(view.resolve("Data/patch-extra.MPQ"), LinkOption.NOFOLLOW_LINKS) && !Files.exists(view.resolve("Fonts"), LinkOption.NOFOLLOW_LINKS),
+            "excluded archives and fonts stay out of the launch view");
+        check(Files.isSymbolicLink(view.resolve("WTF")) && Files.readSymbolicLink(view.resolve("WTF")).toString().equals("/work/client-state/WTF"), "client state stays in app storage");
+    }
+
+    private static void shaderPlanBindsLinkedFiles() throws Exception {
+        Path temp = temp();
+        Selected setup = selectedClient(temp);
+        Path game = setup.data.getParent().getParent().getParent();
+        ShaderRunPlan plan = new ShaderRunPlan(game, dir(temp.resolve("shader-tools")), dir(temp.resolve("shader-work")), dir(temp.resolve("shader-helpers")), "a".repeat(40), "enUS");
+        check(plan.locale.equals("enUS"), "effective locale is read from the linked folder");
+        String base = "/esteria-data/generations/" + setup.generation + "/data/";
+        check(plan.mounts.stream().anyMatch(mount -> !mount.linked && mount.destination.equals("/esteria-data")), "the store stays mounted");
+        check(plan.mounts.stream().anyMatch(mount -> mount.linked && mount.destination.equals(base + "Data/common.MPQ")), "helpers see linked files at the usual path");
+        check(plan.mounts.stream().noneMatch(mount -> mount.destination.contains("patch-extra")), "helpers never see excluded archives");
+    }
+
+    private static void importsAndOverlaysUnchanged() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        GameDataImporter.Result linked = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        try { ImportedUiSource.fromImportStore(temp.resolve("store/game"), linked.generation, RuntimeWork.NEVER_CANCELLED); throw new AssertionError("custom UI must not read mount points"); }
+        catch (IOException expected) { check(expected.getMessage().contains("linked client folder"), "custom UI refusal explains the linked folder"); }
+        Path overlay = temp.resolve("overlay");
+        write(overlay.resolve("interface/addons/myaddon/config.txt"), "new config".getBytes(StandardCharsets.UTF_8));
+        try { importer.importFolder(overlay, GameDataImporter.ImportKind.CONTENT_OVERLAY, GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED); throw new AssertionError("overlay on a linked base must be refused"); }
+        catch (IOException expected) { check(expected.getMessage().contains("linked client folder"), "overlay refusal explains the linked base"); }
+        Path copySource = temp.resolve("copy/WoW");
+        client(copySource);
+        GameDataImporter.Result imported = importer.importFolder(copySource, GameDataImporter.ImportKind.BASE_CLIENT, GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(bytesBelow(imported.gameDirectory) > 0 && LinkedClient.forData(imported.gameDirectory) == null, "ordinary imports still copy");
+        check(ImportedClientView.of(imported.gameDirectory).root.equals(imported.gameDirectory) && importer.resolveCurrent().equals(imported.gameDirectory),
+            "an import replaces the link as the current client");
+        check(ProotLaunch.linkedMounts(imported.gameDirectory, "/esteria-data").isEmpty(), "imports need no linked binds");
+    }
+
+    private static void unusedCopiesAreReclaimable() throws Exception {
+        Path temp = temp(), copySource = temp.resolve("copy/WoW"), clientRoot = temp.resolve("card/WoW");
+        client(copySource); client(clientRoot);
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        check(importer.unusedGenerations(GameDataImporter.NEVER_CANCELLED).generations.isEmpty(), "with no current client nothing is unused");
+        GameDataImporter.Result imported = importer.importFolder(copySource, GameDataImporter.ImportKind.BASE_CLIENT, GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(importer.unusedGenerations(GameDataImporter.NEVER_CANCELLED).generations.isEmpty(), "the current import is kept");
+        Path unfinished = temp.resolve("store/game/generations/" + "e".repeat(64));
+        write(unfinished.resolve("data/Data/common.MPQ"), new byte[100]);
+        Map<String, String> card = snapshot(temp.resolve("card"));
+        GameDataImporter.Result linked = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        GameDataImporter.Unused unused = importer.unusedGenerations(GameDataImporter.NEVER_CANCELLED);
+        check(unused.generations.equals(List.of(imported.generation)), "only the earlier complete import is unused");
+        check(unused.reclaimableBytes == bytesBelow(imported.gameDirectory.getParent()) && unused.reclaimableBytes > bytesBelow(imported.gameDirectory) - 1,
+            "reclaimable bytes are the earlier copy's own files");
+        check(Files.isDirectory(imported.gameDirectory), "scanning removes nothing");
+        GameDataImporter.Unused removed = importer.removeUnusedGenerations(GameDataImporter.NEVER_CANCELLED);
+        check(removed.generations.equals(unused.generations) && !Files.exists(imported.gameDirectory.getParent(), LinkOption.NOFOLLOW_LINKS), "the earlier copy is removed");
+        check(Files.isRegularFile(unfinished.resolve("data/Data/common.MPQ")), "unfinished imports stay for resume");
+        check(importer.resolveCurrent().equals(linked.gameDirectory) && snapshot(temp.resolve("card")).equals(card), "the linked client and its folder are untouched");
+        check(!Files.exists(temp.resolve("store/game/generations-removing"), LinkOption.NOFOLLOW_LINKS), "no removal leftovers remain");
+        check(importer.unusedGenerations(GameDataImporter.NEVER_CANCELLED).generations.isEmpty(), "nothing further is unused");
+        // A selection of a linked folder keeps its base generation: it holds no client bytes and saves a re-check.
+        write(clientRoot.resolve("Data/patch-extra.MPQ"), mpq());
+        GameDataImporter.Result relinked = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        StockClientSelection.apply(importer, relinked.gameDirectory, relinked.generation,
+            Map.of("Data/patch-extra.MPQ", sha(clientRoot.resolve("Data/patch-extra.MPQ"))), "c".repeat(64), GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(importer.unusedGenerations(GameDataImporter.NEVER_CANCELLED).generations.isEmpty(), "linked generations are never listed as unused copies");
+    }
+
+    private static void overlayAncestorsAndSharedFilesAreKept() throws Exception {
+        Path temp = temp(), first = temp.resolve("first/WoW"), second = temp.resolve("second/WoW"), overlay = temp.resolve("overlay");
+        client(first); client(second); write(second.resolve("Data/patch-extra.MPQ"), mpq());
+        write(overlay.resolve("interface/addons/myaddon/config.txt"), "new config".getBytes(StandardCharsets.UTF_8));
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        GameDataImporter.Result a = importer.importFolder(first, GameDataImporter.ImportKind.BASE_CLIENT, GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        GameDataImporter.Result b = importer.importFolder(second, GameDataImporter.ImportKind.BASE_CLIENT, GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        GameDataImporter.Result o = importer.importFolder(overlay, GameDataImporter.ImportKind.CONTENT_OVERLAY, GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(Files.isRegularFile(o.gameDirectory.getParent().resolve("base-ready")), "fixture overlay records its base");
+        GameDataImporter.Unused unused = importer.unusedGenerations(GameDataImporter.NEVER_CANCELLED);
+        check(unused.generations.equals(List.of(a.generation)), "an overlay's base stays; only the unrelated earlier import is unused");
+        importer.removeUnusedGenerations(GameDataImporter.NEVER_CANCELLED);
+        check(!Files.exists(a.gameDirectory.getParent(), LinkOption.NOFOLLOW_LINKS) && Files.isDirectory(b.gameDirectory) && importer.resolveCurrent().equals(o.gameDirectory),
+            "removal keeps the overlay and its base");
+        // A stock selection of an imported copy is a second full copy; afterwards the unselected source is unused.
+        Path temp2 = temp(), source = temp2.resolve("copy/WoW");
+        client(source); write(source.resolve("Data/patch-extra.MPQ"), mpq());
+        GameDataImporter second2 = new GameDataImporter(temp2.resolve("store/game"));
+        GameDataImporter.Result full = second2.importFolder(source, GameDataImporter.ImportKind.BASE_CLIENT, GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        Path selected = StockClientSelection.apply(second2, full.gameDirectory, full.generation,
+            Map.of("Data/patch-extra.MPQ", sha(source.resolve("Data/patch-extra.MPQ"))), "d".repeat(64), GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        check(!selected.equals(full.gameDirectory), "fixture selection is a new generation");
+        GameDataImporter.Unused shared = second2.unusedGenerations(GameDataImporter.NEVER_CANCELLED);
+        check(shared.generations.equals(List.of(full.generation)), "the unselected source is unused");
+        check(shared.reclaimableBytes == bytesBelow(full.gameDirectory.getParent()), "the whole unselected copy is reclaimable");
+        // Files a kept generation shares by hard link are not counted as reclaimable.
+        Path keptCopy = selected.resolve("Data/common.MPQ"), duplicate = full.gameDirectory.resolve("Data/common.MPQ");
+        long before = shared.reclaimableBytes, size = Files.size(duplicate);
+        Files.delete(duplicate); Files.createLink(duplicate, keptCopy);
+        check(second2.unusedGenerations(GameDataImporter.NEVER_CANCELLED).reclaimableBytes == before - size, "hard-linked files stay out of the reclaimable bytes");
+        second2.removeUnusedGenerations(GameDataImporter.NEVER_CANCELLED);
+        check(Files.isRegularFile(keptCopy) && Files.size(keptCopy) == size && second2.resolveCurrent().equals(selected), "the kept selection keeps its shared file");
+    }
+
+    // ---- fixtures ----
+
+    private static final class Selected {
+        final Path clientRoot, data; final String generation;
+        Selected(Path clientRoot, Path data) { this.clientRoot = clientRoot; this.data = data; generation = data.getParent().getFileName().toString(); }
+    }
+    /** A linked folder with an excluded overlay, fonts and loose UI, after stock selection. */
+    private static Selected selectedClient(Path temp) throws Exception {
+        Path clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        write(clientRoot.resolve("Data/patch-extra.MPQ"), mpq());
+        write(clientRoot.resolve("Fonts/ARIALN.TTF"), new byte[]{1, 2, 3});
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        GameDataImporter.Result linked = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        Path selected = StockClientSelection.apply(importer, linked.gameDirectory, linked.generation,
+            Map.of("Data/patch-extra.MPQ", sha(clientRoot.resolve("Data/patch-extra.MPQ"))), "a".repeat(64), GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        return new Selected(clientRoot, selected);
+    }
+    private static void client(Path client) throws IOException {
+        write(client.resolve("Wow.exe"), pe(12340));
+        for (String name : new String[]{"common", "common-2", "expansion", "lichking", "patch", "patch-2", "patch-3"}) write(client.resolve("Data/" + name + ".MPQ"), mpq());
+        for (String name : new String[]{"locale-enUS", "speech-enUS", "patch-enUS-2", "patch-enUS-3"}) write(client.resolve("Data/enUS/" + name + ".MPQ"), mpq());
+        write(client.resolve("Interface/AddOns/MyAddon/config.txt"), "old config".getBytes(StandardCharsets.UTF_8));
+    }
+    private static RuntimePackagePlan clientProvider(Path source, String identity) throws Exception {
+        Files.createDirectories(source.resolve("bin")); Map<String, RuntimePackagePlan.RequiredFile> pins = new TreeMap<>();
+        for (String name : new String[]{"WowClient64.exe", "XvidDecoder.dll"}) {
+            byte[] data = arm64Pe(name.endsWith("dll")); Files.write(source.resolve("bin/" + name), data);
+            pins.put("bin/" + name, new RuntimePackagePlan.RequiredFile(data.length, RuntimeFiles.hex(RuntimeFiles.digest().digest(data)), 0, 0xaa64));
+        }
+        return new RuntimePackagePlan("client-arm64", RuntimeFiles.hashText(identity), "client.tar.gz", 128, "f".repeat(64), 2, 2L << 20,
+            new RuntimePackagePlan.Limits(10, 2L << 20, 4L << 20, 4096, 1 << 20), pins);
+    }
+    private static byte[] arm64Pe(boolean dll) {
+        byte[] bytes = new byte[1024 * 1024]; ByteBuffer b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        b.putShort(0, (short) 0x5a4d); b.putInt(60, 64); b.putInt(64, 0x4550); b.putShort(68, (short) 0xaa64); b.putShort(86, (short) (dll ? 0x2002 : 2)); b.putShort(88, (short) 0x20b);
+        for (int i = 128; i < bytes.length; i++) bytes[i] = (byte) (i * 17);
+        return bytes;
+    }
+    private static byte[] pe(int build) {
+        ByteBuffer b = ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN);
+        b.putShort(0, (short) 0x5a4d); b.putInt(0x3c, 0x80); b.putInt(0x80, 0x4550);
+        b.putShort(0x84, (short) 0x14c); b.putShort(0x86, (short) 1); b.putShort(0x94, (short) 224);
+        int optional = 0x98; b.putShort(optional, (short) 0x10b); b.putInt(optional + 92, 16);
+        b.putInt(optional + 112, 0x1000); b.putInt(optional + 116, 512);
+        int section = optional + 224; b.putInt(section + 8, 512); b.putInt(section + 12, 0x1000); b.putInt(section + 16, 512); b.putInt(section + 20, 512);
+        int res = 512;
+        b.putShort(res + 14, (short) 1); b.putInt(res + 16, 16); b.putInt(res + 20, 0x80000020);
+        b.putShort(res + 32 + 14, (short) 1); b.putInt(res + 32 + 16, 1); b.putInt(res + 32 + 20, 0x80000040);
+        b.putShort(res + 64 + 14, (short) 1); b.putInt(res + 64 + 16, 1033); b.putInt(res + 64 + 20, 96);
+        b.putInt(res + 96, 0x1080); b.putInt(res + 100, 92);
+        int data = res + 128; b.putShort(data, (short) 92); b.putShort(data + 2, (short) 52);
+        String key = "VS_VERSION_INFO"; for (int i = 0; i < key.length(); i++) b.putChar(data + 6 + i * 2, key.charAt(i));
+        b.putInt(data + 40, 0xfeef04bd); b.putInt(data + 44, 0x10000); b.putInt(data + 48, 0x30003); b.putInt(data + 52, (5 << 16) | build);
+        return b.array();
+    }
+    private static byte[] mpq() {
+        ByteBuffer b = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0, 0x1a51504d); b.putInt(4, 32); b.putInt(8, 64); b.putShort(14, (short) 3);
+        b.putInt(16, 32); b.putInt(20, 48); b.putInt(24, 1); b.putInt(28, 1); return b.array();
+    }
+
+    // ---- helpers ----
+
+    private interface Checked { void run() throws Exception; }
+    private static void check(boolean value, String reason) { if (!value) throw new AssertionError(reason); }
+    private static void fails(Checked operation, String reason) throws Exception {
+        try { operation.run(); } catch (IOException expected) { return; }
+        throw new AssertionError("Expected failure: " + reason);
+    }
+    private static void unavailable(Checked operation, String message) throws Exception {
+        try { operation.run(); } catch (LinkedClient.Unavailable expected) {
+            check(expected.getMessage().contains(message), "unexpected availability message: " + expected.getMessage()); return;
+        }
+        throw new AssertionError("Expected the linked folder to be reported unavailable: " + message);
+    }
+    private static Path temp() throws IOException { return Files.createTempDirectory("esteria-linked-").toRealPath(); }
+    private static Path dir(Path path) throws IOException { Files.createDirectories(path); return path.toRealPath(); }
+    private static Path executable(Path path) throws IOException {
+        Files.createDirectories(path.getParent()); Files.write(path, new byte[]{0x7f, 'E', 'L', 'F'});
+        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------")); return path.toRealPath();
+    }
+    private static void write(Path file, byte[] content) throws IOException { Files.createDirectories(file.getParent()); Files.write(file, content); }
+    private static Set<String> describe(List<LinkedClient.Bind> binds) {
+        Set<String> result = new TreeSet<>();
+        for (LinkedClient.Bind bind : binds) result.add((bind.directory ? "d:" : "f:") + bind.path);
+        return result;
+    }
+    private static long bytesBelow(Path root) throws IOException {
+        final long[] total = {0};
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) { total[0] += attributes.size(); return FileVisitResult.CONTINUE; }
+        });
+        return total[0];
+    }
+    private static Map<String, String> snapshot(Path root) throws Exception {
+        Map<String, String> result = new TreeMap<>();
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                try { result.put(root.relativize(file).toString().replace('\\', '/'), sha(file) + "@" + attributes.lastModifiedTime().toMillis()); }
+                catch (Exception failure) { throw new IOException(failure); }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        Map<String, String> names = new TreeMap<>();
+        for (Map.Entry<String, String> entry : result.entrySet()) names.put(entry.getKey(), entry.getValue());
+        return names;
+    }
+    private static String journalSha(Path generation, String name) throws IOException {
+        String expected = Base64.getEncoder().encodeToString(name.getBytes(StandardCharsets.UTF_8));
+        String found = null;
+        for (String line : Files.readAllLines(generation.resolve("journal.tsv"))) {
+            String[] parts = line.split("\t");
+            if (parts.length == 4 && parts[0].equals(expected)) found = parts[3];
+        }
+        if (found == null) throw new AssertionError("journal lacks " + name);
+        return found;
+    }
+    private static String sha(Path file) throws Exception {
+        StringBuilder out = new StringBuilder();
+        for (byte value : MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))) out.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
+        return out.toString();
+    }
+}

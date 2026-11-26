@@ -113,7 +113,10 @@ public final class ProotProcess {
         if (mounts == null) throw new IOException("Runtime provider mounts are missing");
         for (ProotLaunch.Mount mount : mounts) {
             if (mount == null) throw new IOException("Runtime provider mount is missing");
-            privatePath(privateRoot,mount.source);
+            // A linked client file or folder lives outside app storage by design (an SD card).
+            // ProotLaunch requires it to be canonical, below its private data mount and clear of
+            // runtime state, and each launch first rechecks its recorded sizes and times.
+            if (!mount.linked) privatePath(privateRoot,mount.source);
         }
         if (presentation!=null) {
             privatePath(privateRoot,presentation.endpoints); privatePath(privateRoot,presentation.x11);

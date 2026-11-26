@@ -1,7 +1,7 @@
 name: Android launcher and host behavior checks
 on:
   push:
-    branches: [non-custom]
+    branches: [non-custom, multi-profile]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -46,6 +46,8 @@ jobs:
             app/build/reports/lint-results-debug.*
           retention-days: 14
       - name: Build signed development package only with the persistent project key
+        # The multi-profile test branch never uses the persistent key.
+        if: github.ref != 'refs/heads/multi-profile'
         env:
           ESTERIA_KEYSTORE_BASE64: ${{ secrets.ESTERIA_KEYSTORE_BASE64 }}
           ESTERIA_KEYSTORE_PASSWORD: ${{ secrets.ESTERIA_KEYSTORE_PASSWORD }}

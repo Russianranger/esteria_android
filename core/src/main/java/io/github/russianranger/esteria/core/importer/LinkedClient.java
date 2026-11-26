@@ -1,0 +1,346 @@
+package io.github.russianranger.esteria.core.importer;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * A build 12340 client whose files stay in a folder the user chose, for example on
+ * an SD card, instead of being copied into app storage.
+ *
+ * <p>The generation in app storage keeps the usual {@code complete} marker and the
+ * SHA-256 {@code journal.tsv}; every file was hashed and header-checked in place.
+ * Its {@code data/} directory holds only mount points. A PRoot launch binds the
+ * journal's files from the folder over those mount points, so guest helpers and the
+ * client see exactly the selected files and nothing else in the folder. Java readers
+ * use {@link ImportedClientView} for the same filtered view. Nothing is ever written
+ * to the linked folder: client state stays in app storage.</p>
+ */
+public final class LinkedClient {
+    public static final String RECORD = "linked.tsv";
+    static final int MAX_BINDS = 512;
+    private static final String HEADER = "esteria-linked-client=1";
+    private static final long MAX_RECORD_BYTES = 1L << 20;
+    private static final int MAX_JOURNAL_FILES = 200_000;
+
+    /** One host path that PRoot binds over its mount point, as a whole directory or one file. */
+    public static final class Bind {
+        public final String path;
+        public final boolean directory;
+        Bind(String path, boolean directory) { this.path = path; this.directory = directory; }
+    }
+
+    /** The folder is missing or no longer matches what was checked. The message is user-facing. */
+    public static final class Unavailable extends IOException {
+        Unavailable(String message) { super(message); }
+    }
+
+    static final class FileState {
+        final long size, modified;
+        final String sha256;
+        FileState(long size, long modified, String sha256) { this.size = size; this.modified = modified; this.sha256 = sha256; }
+    }
+
+    public final Path generation, skeleton, root;
+    public final String id, volume;
+    private final SortedMap<String, FileState> files;
+    private final Set<String> directories;
+    private final List<Bind> binds;
+
+    private LinkedClient(Path generation, Path root, String volume, SortedMap<String, FileState> files, List<Bind> binds) {
+        this.generation = generation; this.skeleton = generation.resolve("data"); this.root = root;
+        this.id = generation.getFileName().toString(); this.volume = volume;
+        this.files = Collections.unmodifiableSortedMap(files);
+        this.directories = Collections.unmodifiableSet(ancestors(files.keySet()));
+        this.binds = Collections.unmodifiableList(binds);
+    }
+
+    /**
+     * Client-written paths that are never part of a link: settings, caches, logs, screenshots, crash
+     * reports and realm lists. Esteria keeps its own in app storage, and another emulator may write
+     * them in the same folder without invalidating the link.
+     */
+    public static boolean clientWritten(String path) {
+        String folded = path.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        int slash = folded.indexOf('/');
+        String top = slash < 0 ? folded : folded.substring(0, slash);
+        if (slash >= 0 && (top.equals("wtf") || top.equals("cache") || top.equals("logs") || top.equals("screenshots") || top.equals("errors")))
+            return true;
+        String name = folded.substring(folded.lastIndexOf('/') + 1);
+        return (name.equals("realmlist.wtf") || name.equals("realmlistbn.wtf")) && (slash < 0 || top.equals("data"));
+    }
+
+    public static boolean isLinked(Path generation) {
+        return generation != null && Files.isRegularFile(generation.resolve(RECORD), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** The linked record for a generation's {@code data} directory, or null for an ordinary import. */
+    public static LinkedClient forData(Path data) throws IOException {
+        if (data == null || data.getParent() == null || !data.getFileName().toString().equals("data")) return null;
+        return isLinked(data.getParent()) ? read(data.getParent()) : null;
+    }
+
+    public static LinkedClient read(Path generation) throws IOException {
+        Path record = generation.resolve(RECORD);
+        if (!Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS) || Files.size(record) > MAX_RECORD_BYTES)
+            throw new IOException("Invalid linked client record");
+        if (!generation.getFileName().toString().matches("[0-9a-f]{64}")) throw new IOException("Invalid linked client generation");
+        List<String> lines = Files.readAllLines(record, StandardCharsets.UTF_8);
+        if (lines.isEmpty() || !lines.get(0).equals(HEADER)) throw new IOException("Unsupported linked client record");
+        String volume = null; Path root = null; List<Bind> binds = new ArrayList<>(); Set<String> seen = new TreeSet<>();
+        for (int at = 1; at < lines.size(); at++) {
+            String line = lines.get(at);
+            if (line.isEmpty()) continue;
+            String[] parts = line.split("\t", -1);
+            if (parts.length == 2 && parts[0].equals("volume") && volume == null) volume = decode(parts[1]);
+            else if (parts.length == 2 && parts[0].equals("root") && root == null) {
+                Path value = Paths.get(decode(parts[1]));
+                if (!value.isAbsolute() || !value.normalize().equals(value)) throw new IOException("Linked client root must be absolute");
+                root = value;
+            } else if (parts.length == 3 && parts[0].equals("bind") && (parts[1].equals("d") || parts[1].equals("f"))) {
+                String path = GameDataImporter.validatePath(decode(parts[2]));
+                if (!seen.add(path)) throw new IOException("Duplicate linked client bind");
+                binds.add(new Bind(path, parts[1].equals("d")));
+            } else throw new IOException("Invalid linked client record line");
+        }
+        if (volume == null || root == null || binds.isEmpty() || binds.size() > MAX_BINDS) throw new IOException("Incomplete linked client record");
+        SortedMap<String, FileState> files = readJournal(generation.resolve("journal.tsv"));
+        if (files.isEmpty()) throw new IOException("Linked client journal is empty");
+        LinkedClient linked = new LinkedClient(generation, root, volume, files, binds);
+        linked.requireCovered();
+        return linked;
+    }
+
+    public List<Bind> binds() { return binds; }
+    SortedMap<String, FileState> files() { return files; }
+    public Set<String> fileNames() { return files.keySet(); }
+
+    /** A selected file, or a directory that holds one. Paths are relative to the client root, with '/'. */
+    public boolean visible(String relative) {
+        return relative.isEmpty() || files.containsKey(relative) || directories.contains(relative);
+    }
+
+    public Path host(String relative) throws IOException {
+        Path path = root.resolve(GameDataImporter.validatePath(relative)).normalize();
+        if (!path.startsWith(root) || path.equals(root)) throw new IOException("Linked client path escapes its folder");
+        return path;
+    }
+
+    /**
+     * Fast pre-launch check: the folder is present at its recorded real path, every
+     * journal file has its recorded size and modification time, and no new file has
+     * appeared inside a directory that PRoot binds whole (that would expose it).
+     */
+    public void verifyAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw unavailable();
+        try { if (!root.toRealPath().equals(root)) throw changed("the folder was moved or replaced by a link"); }
+        catch (Unavailable already) { throw already; }
+        catch (IOException missing) { throw unavailable(); }
+        for (Map.Entry<String, FileState> entry : files.entrySet()) {
+            check(cancellation);
+            BasicFileAttributes attributes;
+            try { attributes = Files.readAttributes(host(entry.getKey()), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+            catch (IOException missing) { throw changed(entry.getKey() + " is missing"); }
+            if (!attributes.isRegularFile()) throw changed(entry.getKey() + " is no longer an ordinary file");
+            if (attributes.size() != entry.getValue().size || attributes.lastModifiedTime().toMillis() != entry.getValue().modified)
+                throw changed(entry.getKey() + " was modified");
+        }
+        for (Bind bind : binds) {
+            Path host = host(bind.path);
+            BasicFileAttributes attributes;
+            try { attributes = Files.readAttributes(host, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+            catch (IOException missing) { throw changed(bind.path + " is missing"); }
+            if (bind.directory != attributes.isDirectory() || (!bind.directory && !attributes.isRegularFile()))
+                throw changed(bind.path + " changed type");
+            if (bind.directory && !complete(host, bind.path, files.keySet(), cancellation))
+                throw changed("new or unexpected files appeared in " + bind.path);
+        }
+    }
+
+    private Unavailable unavailable() {
+        return new Unavailable("The linked client folder is not available: " + root + " (" + volume + "). " +
+            "Insert the SD card or storage that holds it, then try again. Your saves and settings are unchanged.");
+    }
+    private Unavailable changed(String reason) {
+        return new Unavailable("The linked client folder changed since it was checked: " + reason + ". " +
+            "Link the folder again so Esteria can check it. Your saves and settings are unchanged.");
+    }
+
+    // ---- Record, cover and skeleton, used by GameDataImporter when it links or selects ----
+
+    static String record(String volume, Path root, List<Bind> binds) {
+        StringBuilder out = new StringBuilder(HEADER).append('\n');
+        out.append("volume\t").append(encode(volume)).append('\n');
+        out.append("root\t").append(encode(root.toString())).append('\n');
+        for (Bind bind : binds) out.append("bind\t").append(bind.directory ? 'd' : 'f').append('\t').append(encode(bind.path)).append('\n');
+        return out.toString();
+    }
+
+    /**
+     * The smallest set of binds that exposes exactly {@code selected}: a directory is
+     * bound whole only when every file below it is selected and it holds no empty
+     * directories; otherwise its selected children are bound one by one. The root
+     * itself is never bound.
+     */
+    static List<Bind> cover(Path root, Set<String> selected, GameDataImporter.Cancellation cancellation) throws IOException {
+        Set<String> directories = ancestors(selected);
+        List<Bind> binds = new ArrayList<>();
+        cover(root, "", selected, directories, binds, cancellation);
+        if (binds.size() > MAX_BINDS) throw new IOException("This folder needs more than " + MAX_BINDS + " separate links; import it instead");
+        new LinkedClient(root, root, "", sortedFiles(selected), binds).requireCovered();
+        return binds;
+    }
+    private static void cover(Path root, String relative, Set<String> selected, Set<String> directories, List<Bind> binds,
+            GameDataImporter.Cancellation cancellation) throws IOException {
+        Path directory = relative.isEmpty() ? root : root.resolve(relative);
+        for (Path child : sortedChildren(directory)) {
+            check(cancellation);
+            String name = child.getFileName().toString(), path = relative.isEmpty() ? name : relative + "/" + name;
+            BasicFileAttributes attributes = Files.readAttributes(child, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            boolean wanted = selected.contains(path) || directories.contains(path);
+            if (!wanted) continue;
+            if (attributes.isSymbolicLink() || attributes.isOther()) throw new IOException("Linked client folder contains a link or special file: " + path);
+            if (attributes.isRegularFile()) {
+                if (!selected.contains(path)) throw new IOException("Linked client path changed type: " + path);
+                binds.add(new Bind(path, false));
+            } else if (attributes.isDirectory()) {
+                if (selected.contains(path)) throw new IOException("Linked client path changed type: " + path);
+                if (complete(child, path, selected, cancellation)) binds.add(new Bind(path, true));
+                else cover(root, path, selected, directories, binds, cancellation);
+            }
+        }
+    }
+
+    /** True when {@code directory} holds exactly the selected files below {@code relative}, and nothing else. */
+    private static boolean complete(Path directory, String relative, Set<String> selected, GameDataImporter.Cancellation cancellation) throws IOException {
+        String prefix = relative + "/";
+        int expected = 0;
+        for (String name : selected) if (name.startsWith(prefix)) expected++;
+        final int[] found = {0};
+        final boolean[] exact = {true};
+        // Files per open directory; an empty one would appear through a whole-directory bind.
+        final java.util.ArrayDeque<int[]> open = new java.util.ArrayDeque<>();
+        Files.walkFileTree(directory, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult preVisitDirectory(Path path, BasicFileAttributes attributes) throws IOException {
+                check(cancellation);
+                if (attributes.isSymbolicLink()) { exact[0] = false; return FileVisitResult.TERMINATE; }
+                open.push(new int[]{0});
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) throws IOException {
+                check(cancellation);
+                String name = prefix + directory.relativize(path).toString().replace('\\', '/');
+                if (!attributes.isRegularFile() || attributes.isSymbolicLink() || !selected.contains(name)) { exact[0] = false; return FileVisitResult.TERMINATE; }
+                found[0]++;
+                if (!open.isEmpty()) open.peek()[0]++;
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult postVisitDirectory(Path path, IOException failure) throws IOException {
+                if (failure != null) throw failure;
+                int count = open.pop()[0];
+                if (count == 0) { exact[0] = false; return FileVisitResult.TERMINATE; }
+                if (!open.isEmpty()) open.peek()[0] += count;
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return exact[0] && found[0] == expected && expected > 0;
+    }
+
+    /** Creates real directories and empty placeholders for every bind under {@code skeleton}. */
+    static void writeSkeleton(Path skeleton, List<Bind> binds) throws IOException {
+        Files.createDirectories(skeleton);
+        if (Files.isSymbolicLink(skeleton) || !Files.isDirectory(skeleton, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid linked client skeleton");
+        for (Bind bind : binds) {
+            Path target = skeleton.resolve(bind.path).normalize();
+            if (!target.startsWith(skeleton) || target.equals(skeleton)) throw new IOException("Linked client bind escapes its skeleton");
+            for (Path at = target.getParent(); at != null && !at.equals(skeleton); at = at.getParent())
+                if (Files.isSymbolicLink(at)) throw new IOException("Symlink in linked client skeleton");
+            Files.createDirectories(target.getParent());
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                boolean directory = Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS);
+                if (Files.isSymbolicLink(target) || directory != bind.directory || (!directory && Files.size(target) != 0))
+                    throw new IOException("Linked client skeleton conflicts with " + bind.path);
+            } else if (bind.directory) Files.createDirectory(target);
+            else Files.createFile(target);
+        }
+    }
+
+    private void requireCovered() throws IOException {
+        for (String name : files.keySet()) {
+            boolean covered = false;
+            for (Bind bind : binds)
+                if (bind.directory ? name.startsWith(bind.path + "/") : name.equals(bind.path)) { covered = true; break; }
+            if (!covered) throw new IOException("Linked client file is not covered by its record: " + name);
+        }
+        for (Bind bind : binds) if (!bind.directory && !files.containsKey(bind.path)) throw new IOException("Linked client bind has no journal entry: " + bind.path);
+    }
+
+    // ---- Journal and helpers ----
+
+    /** Parses the importer journal: base64 path, size, modified, sha256; later records win. */
+    static SortedMap<String, FileState> readJournal(Path journal) throws IOException {
+        if (!Files.isRegularFile(journal, LinkOption.NOFOLLOW_LINKS) || Files.size(journal) > (long) MAX_JOURNAL_FILES * 2048)
+            throw new IOException("Invalid linked client journal");
+        SortedMap<String, FileState> files = new TreeMap<>();
+        try (BufferedReader in = Files.newBufferedReader(journal, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = in.readLine()) != null) {
+                if (line.isEmpty()) continue;
+                String[] parts = line.split("\t", -1);
+                if (parts.length != 4 || !parts[3].matches("[0-9a-f]{64}")) throw new IOException("Invalid linked client journal record");
+                try {
+                    String name = GameDataImporter.validatePath(decode(parts[0]));
+                    files.put(name, new FileState(Long.parseLong(parts[1]), Long.parseLong(parts[2]), parts[3]));
+                } catch (NumberFormatException invalid) { throw new IOException("Invalid linked client journal record", invalid); }
+                if (files.size() > MAX_JOURNAL_FILES) throw new IOException("Excessive linked client journal");
+            }
+        }
+        return files;
+    }
+    static String journalRecord(String name, FileState state) {
+        return "\n" + encode(name) + "\t" + state.size + "\t" + state.modified + "\t" + state.sha256 + "\n";
+    }
+    private static SortedMap<String, FileState> sortedFiles(Set<String> names) {
+        SortedMap<String, FileState> result = new TreeMap<>();
+        for (String name : names) result.put(name, new FileState(0, 0, ""));
+        return result;
+    }
+    static Set<String> ancestors(Set<String> files) {
+        Set<String> result = new TreeSet<>();
+        for (String name : files) for (int slash = name.lastIndexOf('/'); slash > 0; slash = name.lastIndexOf('/', slash - 1)) result.add(name.substring(0, slash));
+        return result;
+    }
+    private static List<Path> sortedChildren(Path directory) throws IOException {
+        List<Path> children = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
+            for (Path child : stream) { children.add(child); if (children.size() > MAX_JOURNAL_FILES) throw new IOException("Linked client directory is too large"); }
+        }
+        children.sort((a, b) -> a.getFileName().toString().compareTo(b.getFileName().toString()));
+        return children;
+    }
+    private static void check(GameDataImporter.Cancellation cancellation) throws IOException {
+        if ((cancellation != null && cancellation.isCancelled()) || Thread.currentThread().isInterrupted()) throw new GameDataImporter.ImportCancelledException();
+    }
+    private static String encode(String value) { return Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8)); }
+    private static String decode(String value) throws IOException {
+        try { return new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8); }
+        catch (IllegalArgumentException invalid) { throw new IOException("Invalid linked client record encoding", invalid); }
+    }
+}
