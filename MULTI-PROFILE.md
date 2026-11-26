@@ -2,7 +2,7 @@
 
 This branch adds a second way to supply the build 12340 client. **Link client folder** reads the client where it already is, for example on an SD card, instead of copying it into app storage. **Import client folder** and **Import client ZIP** work as before and remain the fallback. It is the first step of the multi-profile plan (one launcher, several server profiles); the profile registry itself comes after this has been tested.
 
-Status: implemented, with host tests. Nothing on this branch has run on an Android device yet. The ARM64 package workflow builds an unsigned candidate at versionCode 30 and does not sign or publish anything.
+Status: implemented, with host tests and green CI. No linked folder has been read on an Android device yet. The ARM64 package workflow builds an unsigned candidate at versionCode 30 and does not sign or publish anything.
 
 ## What changes for the owner
 
@@ -43,11 +43,13 @@ Host only, at the commit that adds this file. All 32 core host test mains pass, 
 - overlays and custom UI refused on a linked base, and ordinary imports still copying;
 - unused-copy removal keeping the current client, overlay bases, unfinished imports and files shared by hard link.
 
-Not yet established: app compilation and lint (CI on this branch), SD-card access through PRoot and Wine on the Thor, preparation or play from a linked folder, the media-removal stop, and loading speed.
+CI at `f21e9bd`: [launcher, host tests and lint](https://github.com/Russianranger/esteria_android/actions/runs/45778761593) and the [ARM64 package, versionCode 30](https://github.com/Russianranger/esteria_android/actions/runs/45778761620) pass. That covers the core tests above, app compilation, debug and release lint, release verification, and the retained-database job installing the debug APK on Android 13 ARM64. The persistent key signed nothing and nothing was published.
+
+Not yet established: SD-card access through PRoot and Wine on the Thor, preparation or play from a linked folder, the media-removal stop, and loading speed.
 
 ## Testing on the Thor
 
-1. **Build.** Push builds of `multi-profile` run **Complete non-custom local-game ARM64 package**. Download the artifact `unsigned-local-game-profile-release-arm64-<commit>`, which holds `app-release-unsigned.apk`, versionCode 30.
+1. **Build.** Push builds of `multi-profile` run **Complete non-custom local-game ARM64 package**. For `f21e9bd`, download [`unsigned-local-game-profile-release-arm64-f21e9bd…`](https://github.com/Russianranger/esteria_android/actions/runs/45778761620/artifacts/15097703881) (337 MB, until 2026-12-26). It holds `app-release-unsigned.apk`, versionCode 30.
 2. **Sign with your persistent key so it installs over v29 and keeps your data.** Use the published v29 APK as the previous APK:
 
    ```
