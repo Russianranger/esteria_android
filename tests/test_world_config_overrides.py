@@ -32,9 +32,12 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(overrides.env_name('AiPlayerbot.MaxRandomBots'), 'AC_AI_PLAYERBOT_MAX_RANDOM_BOTS')
         self.assertEqual(overrides.env_name('Rate.XP.Kill'), 'AC_RATE_XP_KILL')
 
-    def test_launch_defaults_are_the_session_tick(self):
+    def test_launch_defaults_are_the_session_launch_environment(self):
         self.assertEqual({overrides.env_name(key): value for key, value in self.policy.launch_defaults.items()},
-                         process.WORLDSERVER_TICK_ENVIRONMENT)
+                         process.WORLDSERVER_LAUNCH_ENVIRONMENT)
+        self.assertEqual(overrides.env_name('AiPlayerbot.RandomBotMaps'), 'AC_AI_PLAYERBOT_RANDOM_BOT_MAPS')
+        # An owner choice stays possible and is applied after the launch default.
+        self.assertFalse(self.policy.protected('AiPlayerbot.RandomBotMaps'))
 
     def test_every_key_the_renderer_sets_is_managed_by_esteria(self):
         source = inspect.getsource(server_config._configuration_files)

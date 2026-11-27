@@ -36,6 +36,24 @@ class WorldTickEnvironmentTests(unittest.TestCase):
         self.assertEqual(process.WORLDSERVER_TICK_ENVIRONMENT, {
             pinned_env_name('MinWorldUpdateTime'): '20', pinned_env_name('MapUpdateInterval'): '50'})
 
+    def test_startup_environment_empties_only_the_random_bot_travel_cache(self):
+        self.assertEqual(process.WORLDSERVER_STARTUP_ENVIRONMENT,
+                         {pinned_env_name('AiPlayerbot.RandomBotMaps'): '65535'})
+        self.assertEqual(process.WORLDSERVER_LAUNCH_ENVIRONMENT,
+                         process.WORLDSERVER_TICK_ENVIRONMENT | process.WORLDSERVER_STARTUP_ENVIRONMENT)
+        # One unsigned 16-bit map id: the pinned LoadList parses it with atoi into a
+        # one-element list, and no stock or Esteria creature spawn uses map 65535.
+        maps = process.WORLDSERVER_STARTUP_ENVIRONMENT['AC_AI_PLAYERBOT_RANDOM_BOT_MAPS']
+        self.assertRegex(maps, r'^[0-9]+$')
+        self.assertEqual(int(maps), 0xFFFF)
+
+    def test_owner_settings_follow_the_launch_environment(self):
+        import inspect
+        source = inspect.getsource(process.ServerChild.start)
+        launch = source.index('env.update(WORLDSERVER_LAUNCH_ENVIRONMENT)')
+        owner = source.index('env.update(self.overrides)')
+        self.assertLess(launch, owner, 'owner server settings must win over launch defaults')
+
     def test_tick_values_stay_responsive_and_above_the_pinned_minimum(self):
         values = {key: int(value) for key, value in process.WORLDSERVER_TICK_ENVIRONMENT.items()}
         # TrinityCore 3.3.5 shipped 50 ms world and 100 ms map ticks; stay below both.

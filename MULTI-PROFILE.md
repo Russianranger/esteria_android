@@ -47,6 +47,39 @@ CI at `f21e9bd`: [launcher, host tests and lint](https://github.com/Russianrange
 
 Not yet established: SD-card access through PRoot and Wine on the Thor, preparation or play from a linked folder, the media-removal stop, and loading speed.
 
+## Startup speed
+
+The owner's first session on the persistent-key v30 (`562e085`, support bundle `f44716fa…`, preparation speed Fast) reached the character screen, but took 522 s from **Start local game** to the client. Measured phases:
+
+| Phase | Time |
+| --- | --- |
+| World admission (provider, data, shader and database checks) | 27.8 s |
+| Shader integrity, then client launch checks | 6.1 s + 7.0 s |
+| Database start | 15.8 s |
+| Private world-data integrity index (first start only: 7.3 GB re-read) | 345 s |
+| Server helper: content 10.5 s, world-data stats 9.3 s, schemas 20.3 s, configuration 0.6 s | 40.8 s |
+| World server startup, of which mod-playerbots' destination cache 52.5 s | 63.4 s |
+| Display and client launch | 14.0 s |
+
+Without the first-start index that is about 163 s to a ready server. The 2.4 h preparation before it ran once, after the reinstall that the change of signing key required.
+
+Changes in this build:
+
+- **Playerbots destination cache.** At every start, mod-playerbots looks up the area of every creature spawn on the random-bot maps (`AiPlayerbot.RandomBotMaps`, default `0,1,530,571`). Random bots are disabled here (`MaxRandomBots=0`), so this list has no other use. The session now launches the world server with `AC_AI_PLAYERBOT_RANDOM_BOT_MAPS=65535`, a map id no spawn uses. The cache then builds empty at once, which should save about 52 s. Controlled bots are unaffected. It is a launch default like the world tick: the saved configuration, its generation and the installation stay as they are. **Server settings** shows the default and can override it, for example after enabling random bots.
+- **Session-start reads.** On the app side, the checks of already prepared providers at **Start** now read up to 512 MiB/s instead of the preparation speed. Comparing the Balanced and Fast starts puts the paced part at about 2.2 GB per start, about 34 s at Fast. Android memory pressure still slows these reads to 2 MiB/s or pauses them. Guest helpers keep the selected speed. Imports and preparation are unchanged.
+- **Database first.** The existing database now starts before the shader and client checks, so the engine boots while they run. Readiness is still awaited before the servers start.
+- **Integrity index during preparation.** A full preparation now ends by sealing the private world-data integrity index, with the same sealer, trial, import lease and private anchor that a first session used. This adds about 6 minutes to preparation, and the first start then admits world data by stat comparison, like any later start. If the volume cannot qualify, or the step is stopped, the first start verifies the data in full, as before.
+
+Expected effect, not yet measured on the Thor: roughly 75 s to a ready server and 85 s to the client, for the first start after a preparation as well as later ones. The installed v30 keeps its prepared world, database and index when this build updates it, because no data helper, receipt or installation input changed.
+
+Next, to reach the 60 s target:
+
+- start the server helper's content and world-data checks while the database boots;
+- reuse the content hashes for the updater ledger check instead of hashing the SQL files twice;
+- start the display while the world server loads.
+
+**Prepared world data reuse.** An update signed with the same key keeps the prepared world (`World setup reused … extractionInvocations=0`), so the 2.4 h preparation does not repeat on app updates. It runs again only when the client import, the server revision, the extractor tools, the locale or the data helpers change. Reusing data across server revisions whose map tools are unchanged, and importing data prepared on a PC, are separate steps that are not built yet.
+
 ## Testing on the Thor
 
 1. **Get the signed test APK.** The **multi-profile signed test APK** workflow (`.github/workflows/multi-profile-test-signing.yml`) signs the latest verified unsigned multi-profile package. By default it uses your persistent stock identity from the repository secrets, which you chose after the first fresh install. The signer checks the certificate pin and continuity with the published v29, and nothing is published. Download the artifact `signed-multi-profile-test-arm64-<commit>`. It holds `Esteria-multi-profile-test-v30-arm64.apk`, a `README.txt` with the APK and certificate SHA-256, and the signing receipt. For the fixed build `562e085` that is [run 45936148840](https://github.com/Russianranger/esteria_android/actions/runs/45936148840), [artifact 15170736747](https://github.com/Russianranger/esteria_android/actions/runs/45936148840/artifacts/15170736747) (a ZIP, until 2026-12-27). Its APK is SHA-256 `90630f06624a3ec7b2a3ea2442036b466f898398c45e8785f4ef3b2cc4e49ee5`, with stock certificate `5e6921a036142cf2da217ddd17a3f7bb734706268e4ee913e2037da898b4d9fa`.

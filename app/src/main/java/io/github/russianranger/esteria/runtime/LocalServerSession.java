@@ -95,6 +95,114 @@ public final class LocalServerSession {
             return owner;
         }catch(IOException|RuntimeException|Error error){try{lease.close();}catch(IOException close){error.addSuppressed(close);}throw error;}
     }
+    /** Seal the private prepared-data integrity index right after world preparation.
+     * The first session then admits world data by its stat comparison instead of
+     * reading every prepared byte again. It is the same dedicated sealer, trial,
+     * import ownership and private anchor that a session uses; nothing about the
+     * receipt, generation or later per-session comparison changes. Returns false
+     * when the index is already current or this volume cannot qualify for it; the
+     * first session then performs its normal full verification. */
+    public static boolean sealPreparedDataIndex(Context context,LocalWorldSetup.Result setup,
+            RuntimeWork.Progress progress,RuntimeWork.Cancellation cancellation)throws IOException {
+        background();
+        Path root=setup.applicationRoot;ServerDataBinding data=setup.data;FreshServerInstallations.Active active=setup.installation;
+        if(!root.equals(context.getFilesDir().getCanonicalFile().toPath())||active==null||data==null)
+            throw new IOException("Owned promoted installation and prepared data required");
+        RuntimeWork.Cancellation stop=cancellation==null?RuntimeWork.NEVER_CANCELLED:cancellation;
+        FreshServerInstallations.Active current=ServerInstallationSetup.completed(context,root,setup.server,setup.programs,setup.content);
+        Path work=active.directoryFor(root);
+        if(!current.proofSha256.equals(active.proofSha256)||!current.directoryFor(root).equals(work))
+            throw new IOException("Promoted installation changed before the integrity index");
+        data.requireUnchanged();
+        if(!data.directory.startsWith(root)||data.directory.equals(root)||!data.directory.equals(data.directory.toRealPath()))
+            throw new IOException("Private canonical prepared data required");
+        requireSeparateDataDirectory(data.directory,work,setup.server,setup.programs,setup.content);
+        Path sessionLock=work.resolve(".android-local-server-session.lock");
+        if(Files.exists(sessionLock,LinkOption.NOFOLLOW_LINKS)&&!Files.isRegularFile(sessionLock,LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Invalid server session lock");
+        Path game=root.resolve("game");
+        if(!Files.isDirectory(game,LinkOption.NOFOLLOW_LINKS)||!game.equals(game.toRealPath()))throw new IOException("Canonical imported game store required");
+        try(ExclusiveFileLease session=ExclusiveFileLease.acquire(sessionLock,"Local server session is already owned");
+            ExclusiveFileLease imported=ExclusiveFileLease.acquire(game.resolve("import.lock"),"Import or local setup already owns game data")) {
+            Files.setPosixFilePermissions(sessionLock,PosixFilePermissions.fromString("rw-------"));
+            Path helpers=GuestHelperAssets.directory(work,"session-helpers");
+            String helper=GuestHelperAssets.install(context,"server-session",helpers,HELPERS);
+            PreparedDataCachePin.Selection selected;JSONObject receipt=data.receiptIdentity();
+            try{
+                selected=new PreparedDataCachePin.Selection(data.generation,receipt.getLong("bytes"),receipt.getString("sha256"),
+                    data.dataRecipe(),data.installedDataReader(),identity(helpers.resolve(helper).resolve("prepared_data_cache.py"),131072).getString("sha256"));
+            }catch(JSONException invalid){throw new IOException("Invalid data admission selection",invalid);}
+            if(PreparedDataCachePin.read(root,selected)!=null)return false;
+            String operation=UUID.randomUUID().toString().replace("-","");
+            Path guestSession=directory(GuestHelperAssets.directory(work,"server-sessions").resolve(operation));
+            Path scratch=null;OwnedProcess sealer=null;
+            try {
+                try {
+                    privateFile(guestSession.resolve("selection.json"),(new JSONObject().put("formatVersion",1)
+                        .put("scope","android-owned-prepared-data-index-selection").put("dataInputs",data.inputs())
+                        .put("dataReceipt",receipt).toString()+"\n").getBytes(StandardCharsets.UTF_8));
+                }catch(JSONException error){throw new IOException("Cannot bind prepared data selection",error);}
+                scratch=directory(GuestHelperAssets.directory(root,"server-data-work/server-data/cache-candidates").resolve(operation));
+                Path outer=directory(GuestHelperAssets.directory(root,"state/server-admission-cache-operations").resolve(operation));
+                PreparationSpeed speed;
+                try{speed=PreparationSpeed.fromId(context.getSharedPreferences("preparation",Context.MODE_PRIVATE)
+                    .getString("speed",PreparationSpeed.DEFAULT.id));}catch(IllegalArgumentException invalid){speed=PreparationSpeed.DEFAULT;}
+                try(ExclusiveFileLease owner=ExclusiveFileLease.acquire(scratch.resolve("owner.lock"),"Data admission already owned")) {
+                    if(progress!=null)progress.update("server-data-integrity-index","",0,data.payloadBytes);
+                    sealer=ProotProcess.start(context,setup.server.installer(),setup.server.packagePlan(),work,outer,
+                        List.of("/usr/bin/python3","-B","-s","-E","/work/session-helpers/"+helper+"/prepared_data_cache.py",operation,selected.generation,
+                            selected.receiptSha256,selected.installedReader,selected.helperGeneration),
+                        RuntimeReadPolicy.preparationEnvironment(java.util.Map.of(PreparationSpeed.ENVIRONMENT_KEY,speed.id)),
+                        List.of(new ProotLaunch.Mount(data.directory,"/esteria-data"),new ProotLaunch.Mount(scratch,"/esteria-data-admission")),null);
+                    Path meter=guestSession.resolve("cache-seal-io.json");long reported=-1,nextPoll=System.nanoTime();
+                    try {
+                        while(sealer.isAlive()) {
+                            if(stop.isCancelled())throw new RuntimeWork.CancelledException();
+                            long now=System.nanoTime();
+                            if(now-nextPoll>=0){
+                                nextPoll=now+TimeUnit.SECONDS.toNanos(1);
+                                long read=sealedBytes(meter,operation,receipt.optString("sha256"));
+                                if(read>reported&&progress!=null){reported=read;progress.update("server-data-integrity-index","",Math.min(read,data.payloadBytes),data.payloadBytes);}
+                            }
+                            try{Thread.sleep(100);}catch(InterruptedException error){Thread.currentThread().interrupt();throw new RuntimeWork.CancelledException();}
+                        }
+                    }finally{
+                        boolean interrupted=Thread.interrupted();
+                        while(sealer.isAlive())try{sealer.stop(Duration.ofSeconds(5));}catch(IOException retry){if(sealer.isAlive())try{Thread.sleep(100);}catch(InterruptedException again){interrupted=true;}}
+                        if(interrupted)Thread.currentThread().interrupt();
+                    }
+                    data.requireUnchanged();
+                    if(sealer.exitCode()==65)throw new IOException("Prepared world data differs from its receipt; repair world data");
+                    if(sealer.exitCode()==78)throw new IOException(Handle.lastCacheReason(sealer.logPaths().get("stderr")));
+                    PreparedDataCachePin pin=PreparedDataCachePin.fromCompletedSealer(root,selected,operation,imported,sealer);
+                    pin.publishForLater(root,operation);
+                    if(PreparedDataCachePin.read(root,selected)==null)throw new IOException("Private integrity index publication unavailable");
+                    return true;
+                }
+            } finally {
+                for(String name:List.of("selection.json","cache-seal-io.json"))Files.deleteIfExists(guestSession.resolve(name));
+                try{Files.delete(guestSession);}catch(java.nio.file.DirectoryNotEmptyException retained){ }
+                if(scratch!=null){
+                    for(String name:List.of("cache.jsonl","stale","owner.lock"))Files.deleteIfExists(scratch.resolve(name));
+                    try(var partials=Files.newDirectoryStream(scratch,".cache.jsonl-*")){
+                        for(Path partial:partials)if(partial.getFileName().toString().matches("\\.cache\\.jsonl-[0-9a-f]{32}")&&
+                                Files.isRegularFile(partial,LinkOption.NOFOLLOW_LINKS))Files.deleteIfExists(partial);
+                    }
+                    try{Files.delete(scratch);}catch(java.nio.file.DirectoryNotEmptyException retained){ }
+                }
+            }
+        }
+    }
+    /** Advancing byte counter from this operation's own sealer meter; never integrity evidence. */
+    private static long sealedBytes(Path meter,String operation,String receiptSha)throws IOException {
+        if(!Files.isRegularFile(meter,LinkOption.NOFOLLOW_LINKS))return -1;
+        try {
+            JSONObject value=object(meter);
+            if(!operation.equals(value.optString("operationId"))||!receiptSha.equals(value.optString("receiptSha256"))||
+                    !"cache-seal".equals(value.optString("role")))return -1;
+            long read=value.getLong("readBytes");return read<0?-1:read;
+        }catch(JSONException|IOException unreadable){return -1;}
+    }
     /** Resolve each source-pinned root once for this overlap check. Launch reselects providers for its actual mounts. */
     static void requireSeparateDataDirectory(Path data, Path work, ServerRuntimeSetup runtime,
             ServerProgramsSetup programs, ServerContentSetup content) throws IOException {

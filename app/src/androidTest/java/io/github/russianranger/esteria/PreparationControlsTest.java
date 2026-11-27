@@ -129,6 +129,22 @@ public final class PreparationControlsTest {
                 "actualTrimRecorded",true,"selectedNormalBytesPerSecond",32L<<20,"pressureBytesPerSecond",2L<<20));
         }finally{remove(root);}
     }
+    @Test public void sessionStartReadsAtItsOwnLimitAndKeepsPressurePolicy()throws Exception {
+        Path root=Files.createTempDirectory(context.getCacheDir().getCanonicalFile().toPath(),"session-start-rate-");
+        try {
+            Path receipt=root.resolve("preparation.properties");WorldPreparationDiagnostics diagnostics=new WorldPreparationDiagnostics(receipt);
+            diagnostics.begin(SessionService.START);
+            ImportIoController controller=new ImportIoController(context,diagnostics,"Session start",PreparationSpeed.FAST,
+                SessionService.SESSION_START_BYTES_PER_SECOND);
+            controller.recordFinal();Map<String,String> facts=new WorldPreparationDiagnostics(receipt).facts();
+            assertEquals(Long.toString(512L<<20),facts.get("preparation.last.ioNormalBytesPerSecond"));
+            assertEquals("Memory pressure keeps the same slow path",Long.toString(2L<<20),facts.get("preparation.last.ioPressureBytesPerSecond"));
+            try{new ImportIoController(context,diagnostics,"Session start",PreparationSpeed.FAST,1L<<20);fail("A limit below the pressure rate is invalid");}
+            catch(IllegalArgumentException expected){ }
+            observation("sessionStartReadsAtItsOwnLimitAndKeepsPressurePolicy",Map.of(
+                "sessionStartBytesPerSecond",512L<<20,"pressureBytesPerSecond",2L<<20,"guestSpeed",PreparationSpeed.FAST.id));
+        }finally{remove(root);}
+    }
     @Test public void workerPolicyScopeCarriesOnlySelectedSpeed()throws Exception {
         Map<String,String> input=Map.of("FIXTURE","preserved");AtomicReference<Map<String,String>> other=new AtomicReference<>();
         assertSame(input,RuntimeReadPolicy.preparationEnvironment(input));

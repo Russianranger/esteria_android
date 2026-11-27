@@ -29,11 +29,13 @@
   ],
   "launchDefaults": {
     "MinWorldUpdateTime": "20",
-    "MapUpdateInterval": "50"
+    "MapUpdateInterval": "50",
+    "AiPlayerbot.RandomBotMaps": "65535"
   },
   "heavyKeys": [
     "AiPlayerbot.MinRandomBots", "AiPlayerbot.MaxRandomBots", "AiPlayerbot.RandomBotAutologin",
     "AiPlayerbot.RandomBotAccountCount", "AiPlayerbot.AddClassAccountPoolSize", "AiPlayerbot.MaxAddedBots",
+    "AiPlayerbot.RandomBotMaps",
     "MapUpdate.Threads", "MinWorldUpdateTime", "MapUpdateInterval", "PreloadAllNonInstancedMapGrids",
     "SetAllCreaturesWithWaypointMovementActive", "GridUnload"
   ],

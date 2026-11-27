@@ -199,17 +199,22 @@ public final class GameSession {
                 RuntimeWork.Cancellation stop=()->operations.isStopRequested()||(cancellation!=null&&cancellation.isCancelled());
                 try {
                     check(stop);leases.client.require(root);setup.data.requireUnchanged();
-                    ShaderSetup.Result shaders=ShaderSetup.requireCurrent(context,root,setup.wine,setup.shaderTools,setup.shaders,updates,stop);
-                    ClientLaunchSetup.Prepared view=ClientLaunchSetup.prepareUnderOwnedLease(context,root,client,leases.client,updates,stop);
-                    if(view==null||!view.plan.importedGeneration.equals(shaders.importGeneration))throw new IOException("Current client data and shaders differ; prepare local setup again");
                     var current=ServerInstallationSetup.completed(context,root,setup.server,setup.programs,setup.content);
                     if(!current.proofSha256.equals(setup.installation.proofSha256)||
                             !current.setupReceiptSha256.equals(setup.installation.setupReceiptSha256)||
                             !current.directoryFor(root).equals(setup.installation.directoryFor(root)))
                         throw new IOException("Promoted database selection changed after local setup");
                     check(stop);updates.update("game-database-starting","",0,-1);
+                    // The existing engine boots in its own owned process while the
+                    // client-side checks below run; readiness is still awaited before
+                    // any server use, and close() stops it after any failure.
                     database=ServerDatabaseService.startActive(context,root,setup.server,setup.installation);
-                    try{ServerDatabaseService.awaitReady(database,System.nanoTime()+TimeUnit.MINUTES.toNanos(3),stop);}
+                    long databaseDeadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(3);
+                    ShaderSetup.Result shaders=ShaderSetup.requireCurrent(context,root,setup.wine,setup.shaderTools,setup.shaders,updates,stop);
+                    ClientLaunchSetup.Prepared view=ClientLaunchSetup.prepareUnderOwnedLease(context,root,client,leases.client,updates,stop);
+                    if(view==null||!view.plan.importedGeneration.equals(shaders.importGeneration))throw new IOException("Current client data and shaders differ; prepare local setup again");
+                    check(stop);updates.update("game-database-starting","",0,-1);
+                    try{ServerDatabaseService.awaitReady(database,databaseDeadline,stop);}
                     catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Database startup interrupted; owner retained",error);}
                     check(stop);servers=LocalServerSession.begin(context,root,setup.server,setup.programs,setup.content,setup.installation,database,setup.data,code->notifyFailure(code),leases.imported);
                     StartupCancellation serverStartup=new StartupCancellation(stop);

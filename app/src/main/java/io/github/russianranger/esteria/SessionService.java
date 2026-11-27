@@ -67,6 +67,7 @@ import io.github.russianranger.esteria.runtime.ShaderSetup;
 import io.github.russianranger.esteria.runtime.TurnipSetup;
 import io.github.russianranger.esteria.runtime.TurnipReadinessProbe;
 import io.github.russianranger.esteria.runtime.ServerDataToolsSetup;
+import io.github.russianranger.esteria.runtime.LocalServerSession;
 import io.github.russianranger.esteria.runtime.LocalWorldSetup;
 import io.github.russianranger.esteria.runtime.StockClientSetup;
 import io.github.russianranger.esteria.runtime.GameSession;
@@ -330,6 +331,8 @@ public final class SessionService extends Service {
         if(!isRuntimeSetup(action)){dispatchOperation(intent);return;}
         runPreparation(action,()->dispatchOperation(intent));
     }
+    /** App-side verification read limit while a session starts; see runPreparation. */
+    static final long SESSION_START_BYTES_PER_SECOND=512L<<20;
     private interface PreparationOperation {void run()throws Exception;}
     private void runPreparation(String action,PreparationOperation operation)throws Exception {
         if(activePreparationIo!=null){operation.run();return;}
@@ -338,8 +341,15 @@ public final class SessionService extends Service {
         ImportIoController io=null;
         try{
             PreparationSpeed speed=preparationSpeed();
-            ImportIoController installed=new ImportIoController(this,diagnostics,"Preparation",speed);io=installed;activePreparationIo=installed;
-            log("Preparation policy id="+operationIdForLog+" speed="+speed.id+" bytesPerSecond="+speed.bytesPerSecond+" nativeWorkers=1");
+            // Session start re-verifies bounded, already prepared providers while the
+            // player waits; it reads at the session limit. Android memory pressure
+            // still slows it to 2 MiB/s or pauses it, and guest helpers keep the
+            // selected speed. Long imports and preparation keep the selected limit.
+            boolean sessionStart=START.equals(action);
+            long appBytesPerSecond=sessionStart?Math.max(speed.bytesPerSecond,SESSION_START_BYTES_PER_SECOND):speed.bytesPerSecond;
+            ImportIoController installed=new ImportIoController(this,diagnostics,sessionStart?"Session start":"Preparation",speed,appBytesPerSecond);io=installed;activePreparationIo=installed;
+            log("Preparation policy id="+operationIdForLog+" speed="+speed.id+" bytesPerSecond="+appBytesPerSecond
+                +" guestBytesPerSecond="+speed.bytesPerSecond+" nativeWorkers=1");
             try(RuntimeReadPolicy.Scope scope=RuntimeReadPolicy.install((path,offset,count)->installed.readObserved(path,offset,count,cancelled::get),speed)){operation.run();}
             diagnostics.finish("complete",null);
         }catch(ClientLaunchSetup.ReviewRequired review){diagnostics.finish("review-required",null);throw review;}
@@ -412,6 +422,7 @@ public final class SessionService extends Service {
         if(phase.equals("client-prefix-wineboot"))return "Repairing Wine system files";
         if(phase.equals("client-prefix-services"))return "Waiting for Wine services to finish";
         if(phase.equals("client-prefix-verify"))return "Checking the repaired Wine prefix";
+        if(phase.equals("server-data-integrity-index"))return "World data · sealing the private integrity index so the first start skips a full re-read";
         if(phase.startsWith("server-data")){
             if(phase.contains("resumed-reviewed-v8-work")||phase.contains("resumed-reviewed-v9-work")||phase.contains("migrated-reviewed-v9-generation"))return "Continuing compatible work from the previous version";
             if(phase.contains("output-hashing")||phase.contains("output-verifying")||phase.contains("format-preflight"))return "World data · checking generated files";
@@ -1090,6 +1101,28 @@ public final class SessionService extends Service {
         preparedWorld=result;
         getSharedPreferences("world",MODE_PRIVATE).edit().putString("locale",locale).apply();
         status=selectOnly?"Reusing prepared world data, shaders and saved database; checking integrity at session startup.":"World data, shaders and the local database are prepared. World entry has not yet been validated.";
+        if(!selectOnly)sealWorldDataIndex(result);
+    }
+    /** Preparation already owns the device's time: seal the private world-data
+     * integrity index now so the first start compares file stats instead of
+     * re-reading every prepared byte. Prepared data stays valid without it; the
+     * first session then seals it exactly as before. Stop still stops. */
+    private void sealWorldDataIndex(LocalWorldSetup.Result result)throws IOException {
+        long began=System.nanoTime();
+        try {
+            RuntimeWork.Progress progress=(phase,path,completed,total)->{keepAwake();preparationProgress(phase,path,completed,total);};
+            boolean sealed=LocalServerSession.sealPreparedDataIndex(this,result,progress,cancelled::get);
+            log("World data integrity index "+(sealed?"sealed":"already current")+" dataGeneration="+result.data.generation
+                +" elapsedSeconds="+java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-began));
+            status=sealed?"World data, shaders and the local database are prepared. The first start reuses the sealed integrity index. World entry has not yet been validated."
+                :"World data, shaders and the local database are prepared. World entry has not yet been validated.";
+        }catch(RuntimeWork.CancelledException stopped){
+            log("World data integrity index stopped; the first start will verify world data in full");throw stopped;
+        }catch(IOException|WorldPreparationDiagnostics.MemoryPause deferred){
+            String reason=deferred.getMessage()==null?deferred.getClass().getSimpleName():deferred.getMessage();
+            log("World data integrity index deferred to the first start: "+(reason.length()>160?reason.substring(0,160):reason));
+            status="World data, shaders and the local database are prepared. The first start verifies world data in full. World entry has not yet been validated.";
+        }
     }
     /** Explicit setup checks the installed driver before lengthy extraction or
      * SQL. The Service keeps cleanup ownership and logs through cancellation. */

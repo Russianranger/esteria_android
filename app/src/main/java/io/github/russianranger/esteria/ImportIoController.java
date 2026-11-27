@@ -51,12 +51,22 @@ final class ImportIoController {
     ImportIoController(Context context, Diagnostics diagnostics, String operationLabel, PreparationSpeed speed) {
         this(context, diagnostics, operationLabel, speed, true);
     }
+    /** Preparation pressure policy with an explicit app-side read limit. Guest
+     * helpers keep the selected speed; only this worker's paced reads change. */
+    ImportIoController(Context context, Diagnostics diagnostics, String operationLabel, PreparationSpeed speed, long normalBytesPerSecond) {
+        this(context, diagnostics, operationLabel, normalBytesPerSecond, true);
+        java.util.Objects.requireNonNull(speed);
+    }
     private ImportIoController(Context context, Diagnostics diagnostics, String operationLabel, PreparationSpeed speed, boolean preparation) {
+        this(context, diagnostics, operationLabel, java.util.Objects.requireNonNull(speed).bytesPerSecond, preparation);
+    }
+    private ImportIoController(Context context, Diagnostics diagnostics, String operationLabel, long normalBytesPerSecond, boolean preparation) {
+        if (normalBytesPerSecond < PRESSURE_BYTES_PER_SECOND) throw new IllegalArgumentException("Invalid normal read limit");
         manager = context.getSystemService(ActivityManager.class);
         this.diagnostics = diagnostics;
         this.operationLabel = operationLabel;
         this.preparation = preparation;
-        normalBytesPerSecond = java.util.Objects.requireNonNull(speed).bytesPerSecond;
+        this.normalBytesPerSecond = normalBytesPerSecond;
         governor = new ImportIoGovernor(normalBytesPerSecond, PRESSURE_BYTES_PER_SECOND, this::pressure, this::release);
         diagnostics.io("ioPolicy", (normalBytesPerSecond >> 20) + "MiB-per-second-2MiB-sync-cache-windows");
         diagnostics.io("ioNormalBytesPerSecond", normalBytesPerSecond);

@@ -2,6 +2,17 @@
 
 ## multi-profile branch: client folders linked in place
 
+**Owner Thor report on the persistent-key v30 (`562e085`), and startup speed work.** The owner started a session from the linked SD-card client, created a character and found the client fine, but the server start slow. Support bundle `f44716fa…` (speed Fast): 522 s to the client. Of that, 345 s was the first-start world-data integrity index (a 7.3 GB re-read), 52.5 s mod-playerbots' destination cache, about 41 s the server helper's checks, and about 50 s paced provider checks and the database start. The owner wants under 60 s, and under 150 s on a first start, and asked not to regenerate map data every time.
+
+Changes on `multi-profile` (versionCode 31, details in [MULTI-PROFILE.md](MULTI-PROFILE.md#startup-speed)):
+
+- the world server launches with `AC_AI_PLAYERBOT_RANDOM_BOT_MAPS=65535`, a launch default that owner server settings can override, so the destination cache for the disabled random bots builds empty;
+- the app-side checks at Start read up to 512 MiB/s, still under the memory-pressure policy;
+- the database starts before the shader and client checks;
+- a full preparation seals the private integrity index, so the first start admits world data by stat comparison.
+
+Host: the session-process, settings-policy, configuration, cache-admission and playerbots Python tests pass, as do the core `ServerConfigTests`. The Thor has not run this build. The estimate is about 75 s to a ready server; reaching 60 s needs the helper and display overlaps listed in MULTI-PROFILE.md. Prepared world data is already kept across same-key updates. Reuse across server revisions, and import of PC-prepared data, are not built.
+
 **Owner Thor report on the fresh-install v30 (`f21e9bd`).** The SD-card link and the full preparation worked from the linked folder: about 3.6 h, with world data and shaders built from the card. Two starts failed.
 
 - **First start.** The servers reached readiness, then the client launch failed with `Invalid process specification`. With one PRoot bind per linked file, the game's argv passed the 128-argument cap that `OwnedProcess`, the JNI bridge and the native owner each enforce.

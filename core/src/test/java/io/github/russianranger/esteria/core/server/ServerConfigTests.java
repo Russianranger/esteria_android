@@ -137,7 +137,8 @@ public final class ServerConfigTests {
             check(!rules.managed(key), "owner choice " + key);
         check(rules.heavy("AiPlayerbot.MaxRandomBots") && rules.heavy("Visibility.Distance.Continents") && !rules.heavy("Rate.XP.Kill"), "heavy");
         check("20".equals(rules.launchDefault("MinWorldUpdateTime")) && "50".equals(rules.launchDefault("MapUpdateInterval")) &&
-            rules.launchDefault("Rate.XP.Kill") == null, "launch defaults");
+            "65535".equals(rules.launchDefault("AiPlayerbot.RandomBotMaps")) && !rules.managed("AiPlayerbot.RandomBotMaps") &&
+            rules.heavy("AiPlayerbot.RandomBotMaps") && rules.launchDefault("Rate.XP.Kill") == null, "launch defaults");
         check(rules.fileAllowed("worldserver.conf") && rules.fileAllowed("modules/playerbots.conf") && !rules.fileAllowed("authserver.conf") &&
             !rules.fileAllowed("modules/../worldserver.conf") && !rules.fileAllowed("mysql.cnf"), "files");
 

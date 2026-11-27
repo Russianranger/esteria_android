@@ -33,6 +33,14 @@ WORLD_SHUTDOWN = b'server shutdown 1\n'
 # Pinned ConfigMgr maps MinWorldUpdateTime and MapUpdateInterval to these names and
 # reads them in WorldUpdateLoop and WorldConfig. Values are milliseconds.
 WORLDSERVER_TICK_ENVIRONMENT = {'AC_MIN_WORLD_UPDATE_TIME': '20', 'AC_MAP_UPDATE_INTERVAL': '50'}
+# AiPlayerbot.RandomBotMaps only lists maps for random bots, which the sealed profile
+# disables (MaxRandomBots=0). The pinned TravelMgr::PrepareDestinationCache still looks
+# up the area of every creature spawn on those maps at each start (52 s on the Thor).
+# 65535 is the largest creature.map value and no spawn uses it, so that cache builds
+# empty at once. Controlled bots follow their master and keep working; an owner who
+# enables random bots sets this list in server settings, which wins as usual.
+WORLDSERVER_STARTUP_ENVIRONMENT = {'AC_AI_PLAYERBOT_RANDOM_BOT_MAPS': '65535'}
+WORLDSERVER_LAUNCH_ENVIRONMENT = WORLDSERVER_TICK_ENVIRONMENT | WORLDSERVER_STARTUP_ENVIRONMENT
 
 
 def require(condition, reason):
@@ -324,7 +332,7 @@ class ServerChild:
             # The pinned defaults wake the world loop every 1 ms and update maps, creatures
             # and bot AI every 10 ms. One local player does not need that rate; a slower tick
             # lowers device heat. Saved configs and their generation stay unchanged.
-            env.update(WORLDSERVER_TICK_ENVIRONMENT)
+            env.update(WORLDSERVER_LAUNCH_ENVIRONMENT)
             # The owner's own choices from the app's server settings come last and win.
             env.update(self.overrides)
         # Attach Popen to the retained object before any later operation can fail.
