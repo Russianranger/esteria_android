@@ -362,9 +362,10 @@ public final class ClientPresentationSession implements AutoCloseable {
     private static List<ProotLaunch.Mount> clientMounts(Path importedData,Path shaders,Path bridgeRoot)throws IOException {
         List<ProotLaunch.Mount> mounts=new ArrayList<>();
         mounts.add(new ProotLaunch.Mount(importedData,"/esteria-data"));
-        // A linked client folder's selected files are bound over its empty mount points.
-        // This also refuses to start when the card or folder is missing or has changed.
-        mounts.addAll(ProotLaunch.linkedMounts(importedData,"/esteria-data"));
+        // A linked client folder's Data and Fonts are bound over their empty mount points; the
+        // launch view still links only selected files. This also refuses to start when the card
+        // or folder is missing or a linked file has changed.
+        mounts.addAll(ProotLaunch.linkedLaunchMounts(importedData,"/esteria-data"));
         mounts.add(new ProotLaunch.Mount(shaders,"/esteria-shaders"));
         mounts.add(new ProotLaunch.Mount(bridgeRoot,GuestBridgeSetup.guestMount()));
         return mounts;

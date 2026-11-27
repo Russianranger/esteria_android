@@ -37,8 +37,9 @@ std::string string(JNIEnv* env,jstring value) {
     } catch (...) { env->ReleaseStringChars(value,chars); throw; }
     env->ReleaseStringChars(value,chars); return result;
 }
-std::vector<std::string> strings(JNIEnv* env,jobjectArray values) {
-    if (!values || env->GetArrayLength(values)>128) throw std::runtime_error("Invalid process argument list");
+// Matches OwnedProcess.Specification: two PRoot arguments per linked bind.
+std::vector<std::string> strings(JNIEnv* env,jobjectArray values,jsize maximum) {
+    if (!values || env->GetArrayLength(values)>maximum) throw std::runtime_error("Invalid process argument list");
     std::vector<std::string> result;
     for (jsize i=0;i<env->GetArrayLength(values);++i) {
         auto item=static_cast<jstring>(env->GetObjectArrayElement(values,i));
@@ -54,7 +55,7 @@ void error(JNIEnv* env,const std::exception& problem) {
 }
 extern "C" JNIEXPORT jlong JNICALL
 Java_io_github_russianranger_esteria_runtime_NativeProcessBridge_startNative(JNIEnv* env,jclass,jstring executable,jobjectArray args,jobjectArray environment,jstring cwd,jstring output,jstring errors,jboolean interactive) {
-    try { return esteria::start({string(env,executable),strings(env,args),strings(env,environment),string(env,cwd),"",string(env,output),string(env,errors),interactive==JNI_TRUE}); }
+    try { return esteria::start({string(env,executable),strings(env,args,1280),strings(env,environment,64),string(env,cwd),"",string(env,output),string(env,errors),interactive==JNI_TRUE}); }
     catch (const std::exception& problem) { error(env,problem); return 0; }
 }
 extern "C" JNIEXPORT jboolean JNICALL

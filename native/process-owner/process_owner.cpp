@@ -146,14 +146,20 @@ int poll_owned(Owned& owned) {
     owned.finish_logs = true;
     return owned.status;
 }
-void bounded_strings(const std::vector<std::string>& strings, std::size_t maximum) {
+void bounded_strings(const std::vector<std::string>& strings, std::size_t maximum, std::size_t total_bytes = 1024 * 1024) {
     if (strings.size() > maximum) fail("Too many process arguments");
-    for (const auto& value : strings) if (value.size() > 16384 || value.find('\0') != std::string::npos) fail("Invalid process argument");
+    std::size_t total = 0;
+    for (const auto& value : strings) {
+        if (value.size() > 16384 || value.find('\0') != std::string::npos) fail("Invalid process argument");
+        total += value.size();
+    }
+    if (total > total_bytes) fail("Process arguments exceed their bound");
 }
 }
 
 std::int64_t start(const StartOptions& options) {
-    bounded_strings(options.arguments, 128); bounded_strings(options.environment, 64);
+    // Two PRoot arguments per linked client bind; argv stays well inside the kernel's exec limit.
+    bounded_strings(options.arguments, 1280, 1024 * 1024); bounded_strings(options.environment, 64);
     bounded_strings({options.executable, options.cwd, options.input, options.output, options.error}, 5);
     if (options.executable.empty() || options.executable[0] != '/' || options.cwd.empty() || options.cwd[0] != '/') fail("Process paths must be absolute");
     if (options.output == options.error) fail("Process log paths must differ");

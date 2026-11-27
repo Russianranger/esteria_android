@@ -132,6 +132,22 @@ public final class LinkedClient {
     SortedMap<String, FileState> files() { return files; }
     public Set<String> fileNames() { return files.keySet(); }
 
+    /**
+     * Top-level entries a game launch view links into: the Data and Fonts folders and root Esteria
+     * catalogs, with the names recorded in the selection. The launch view links each selected file
+     * inside them on its own, so a launch can bind these whole whatever else they hold.
+     */
+    public Set<String> launchEntries() {
+        Set<String> entries = new TreeSet<>();
+        for (String name : files.keySet()) {
+            int slash = name.indexOf('/');
+            String top = slash < 0 ? name : name.substring(0, slash);
+            if (slash > 0 && (top.equalsIgnoreCase("Data") || top.equalsIgnoreCase("Fonts"))) entries.add(top);
+            else if (slash < 0 && name.matches("(?i)Esteria[A-Za-z0-9_.-]*\\.bin")) entries.add(name);
+        }
+        return entries;
+    }
+
     /** A selected file, or a directory that holds one. Paths are relative to the client root, with '/'. */
     public boolean visible(String relative) {
         return relative.isEmpty() || files.containsKey(relative) || directories.contains(relative);

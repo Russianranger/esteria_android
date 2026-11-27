@@ -38,6 +38,12 @@ public final class OwnedProcess implements SessionSupervisor.Child {
     /** Input acceptance alone is not a shutdown acknowledgment; the owned process must exit. */
     public interface GracefulInputStop { void request(OwnedProcess process) throws Exception; }
     public static final class Specification {
+        /**
+         * PRoot launches carry two arguments per bind, and a linked client folder may need up to
+         * {@link ProotLaunch#MAX_LINKED_MOUNTS} binds. The total keeps argv well inside Linux's
+         * exec limit; the native owner applies the same bounds.
+         */
+        public static final int MAX_ARGUMENTS = 1280, MAX_ARGUMENT_CHARS = 512 * 1024;
         public final Path executable, cwd, stdout, stderr;
         public final List<String> arguments;
         public final Map<String,String> environment;
@@ -50,9 +56,11 @@ public final class OwnedProcess implements SessionSupervisor.Child {
                 Path cwd, Path stdout, Path stderr,boolean interactiveInput) {
             for (Path path : new Path[]{executable,cwd,stdout,stderr})
                 if (path == null || !path.isAbsolute()) throw new IllegalArgumentException("Absolute process paths required");
-            if (stdout.equals(stderr) || arguments.size() > 128 || environment.size() > 64)
+            if (stdout.equals(stderr) || arguments.size() > MAX_ARGUMENTS || environment.size() > 64)
                 throw new IllegalArgumentException("Invalid process specification");
-            for (String value : arguments) bounded(value);
+            long characters = 0;
+            for (String value : arguments) { bounded(value); characters += value.length(); }
+            if (characters > MAX_ARGUMENT_CHARS) throw new IllegalArgumentException("Invalid process specification");
             for (Map.Entry<String,String> item : environment.entrySet()) {
                 if (!item.getKey().matches("[A-Za-z_][A-Za-z0-9_]*")) throw new IllegalArgumentException("Invalid environment key");
                 bounded(item.getKey()+"="+item.getValue());

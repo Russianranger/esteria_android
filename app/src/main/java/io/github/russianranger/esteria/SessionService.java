@@ -626,26 +626,42 @@ public final class SessionService extends Service {
         String unfinished=sessionRecord.getString("liveSessionMemory",null);
         if(unfinished!=null)sessionRecord.edit().putString("interruptedSessionMemory",unfinished).remove("liveSessionMemory").commit();
         SessionThermalDiagnostics thermal = new SessionThermalDiagnostics(this);
+        // Server startup has its own sampler, so the client window keeps its own 3 s early readings.
+        SessionThermalDiagnostics startupMemory = new SessionThermalDiagnostics(this);
         Map<String,String> windowFacts = new LinkedHashMap<>();
         game=owner;lastRecoveryRequired=false;lastClientExitAcknowledged=false;
         Throwable operationFailure=null;
         try {
             // A new owner rechecks actual payload integrity; keep reads paced,
             // cancellable and observed without extending the scope into play.
-            runPreparation(START,()->{owner.start((phase,path,completed,total)->{
-                keepAwake();rememberLogs(owner.diagnosticLogs());preparationProgress(phase,path,completed,total);
-                status=(phase.startsWith("shaders-session")?"Verifying prepared shaders…":phase.contains("database")?"Starting the local database…":phase.startsWith("server")?"Starting local services…":"Starting the reconstructed client…")
-                    +(path==null||path.isEmpty()?"":"\n"+path);
-                if(phase.startsWith("server-session")&&path!=null&&!path.isEmpty())log("Local services "+path);
-            },cancelled::get);});
+            // Memory is read every 3 s while the database and servers start and written
+            // synchronously, so a low-memory kill before the client starts still leaves a reading.
+            java.util.concurrent.ScheduledExecutorService startupWatch=java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task->{
+                Thread thread=new Thread(task,"esteria-startup-memory");thread.setDaemon(true);return thread;});
+            startupWatch.scheduleWithFixedDelay(()->{
+                try{if(startupMemory.sampleIfDue())persistLiveMemory(startupMemory,"startup");}
+                catch(RuntimeException unavailable){/* Diagnostics never affect the session. */}
+            },0,3,java.util.concurrent.TimeUnit.SECONDS);
+            try {
+                runPreparation(START,()->{owner.start((phase,path,completed,total)->{
+                    keepAwake();rememberLogs(owner.diagnosticLogs());preparationProgress(phase,path,completed,total);
+                    status=(phase.startsWith("shaders-session")?"Verifying prepared shaders…":phase.contains("database")?"Starting the local database…":phase.startsWith("server")?"Starting local services…":"Starting the reconstructed client…")
+                        +(path==null||path.isEmpty()?"":"\n"+path);
+                    if(phase.startsWith("server-session")&&path!=null&&!path.isEmpty())log("Local services "+path);
+                },cancelled::get);});
+            } finally {
+                startupWatch.shutdownNow();
+                try{startupWatch.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS);}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+            }
             rememberLogs(owner.diagnosticLogs());
             status="Local client started. Displayed login and world state have not been automatically verified.";
             if (owner.state()==GameSession.State.CLIENT_STARTED && !cancelled.get()) {
-                if(thermal.sampleIfDue())persistLiveMemory(thermal);
+                if(thermal.sampleIfDue())persistLiveMemory(thermal,"client");
                 collectWrapperUsage(windowFacts, "game.usage.clientStart.", owner);
             }
             while(!cancelled.get()&&owner.state()==GameSession.State.CLIENT_STARTED&&owner.isClientAlive()) {
-                if(thermal.sampleIfDue())persistLiveMemory(thermal);
+                if(thermal.sampleIfDue())persistLiveMemory(thermal,"client");
                 keepAwake();try{Thread.sleep(100);}catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Session worker interrupted",error);}
             }
         }catch(IOException|RuntimeException error){operationFailure=error;throw error;}
@@ -654,7 +670,9 @@ public final class SessionService extends Service {
             if (!windowFacts.isEmpty()) collectWrapperUsage(windowFacts, "game.usage.beforeCleanup.", owner);
             windowFacts.putAll(thermal.facts());
             rememberLogs(owner.diagnosticLogs());
-            IOException cleanup=closeGame(owner,windowFacts,thermal.detail());lastRecoveryRequired=owner.recoveryRequired();lastClientExitAcknowledged=owner.clientExitAcknowledged();
+            // Without a client window, the closed record keeps the server startup readings.
+            Map<String,String> sessionDetail=thermal.detail().isEmpty()?startupMemory.detail():thermal.detail();
+            IOException cleanup=closeGame(owner,windowFacts,sessionDetail);lastRecoveryRequired=owner.recoveryRequired();lastClientExitAcknowledged=owner.clientExitAcknowledged();
             if(cleanup!=null){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
         }
         status=lastRecoveryRequired?"Session stopped. Recovery checks are required before the next launch.":"Local session stopped.";
@@ -668,8 +686,11 @@ public final class SessionService extends Service {
         if(required)report.requirePreparationInputs();
         return report;
     }
-    /** Memory readings written synchronously after each sample, so a killed session still leaves them. */
-    private void persistLiveMemory(SessionThermalDiagnostics thermal) {
+    /**
+     * Memory readings written synchronously after each sample, so a killed session still leaves them.
+     * The stage is startup (database, servers and client launch) or client (the client running).
+     */
+    private void persistLiveMemory(SessionThermalDiagnostics thermal,String stage) {
         try {
             Map<String,String> memory=new LinkedHashMap<>();
             thermal.detail().forEach((key,value)->{
@@ -677,6 +698,7 @@ public final class SessionService extends Service {
             });
             if(memory.isEmpty())return;
             memory.put("versionCode",Integer.toString(BuildConfig.VERSION_CODE));
+            memory.put("stage",stage);
             memory.put("sampledAtEpochMs",Long.toString(System.currentTimeMillis()));
             String text=new JSONObject(memory).toString();
             if(text.length()<=8192)getSharedPreferences("session",MODE_PRIVATE).edit().putString("liveSessionMemory",text).commit();

@@ -61,6 +61,22 @@ public final class ProotLaunch {
         for (LinkedClient.Bind bind : linked.binds()) mounts.add(Mount.linked(linked.host(bind.path), guestData + "/" + bind.path));
         return mounts;
     }
+    /**
+     * Binds for the game process. The client reads its files only through its launch view, which
+     * links each selected file in Data and Fonts on its own, so this binds those folders and any
+     * root Esteria catalogs whole: a few arguments however the linked folder is laid out, and few
+     * PRoot bindings to translate during play. Helpers, which list and verify the selection
+     * itself, use the exact {@link #linkedMounts}.
+     */
+    public static List<Mount> linkedLaunchMounts(Path data, String guestData) throws IOException {
+        LinkedClient linked = LinkedClient.forData(data);
+        if (linked == null) return Collections.emptyList();
+        linked.verifyAvailable(null);
+        List<Mount> mounts = new ArrayList<>();
+        for (String entry : linked.launchEntries()) mounts.add(Mount.linked(linked.host(entry), guestData + "/" + entry));
+        if (mounts.isEmpty()) throw new IOException("The linked client folder has no Data folder to launch");
+        return mounts;
+    }
     /** Mutable private IPC only; each process still has separate /tmp and logs. */
     public static final class PresentationBindings {
         public final Path endpoints, x11;

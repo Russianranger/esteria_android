@@ -43,13 +43,14 @@ public final class LinkedClientTests {
         selectionIsAViewNotACopy();
         availabilityChecks();
         prootBindsOnlySelectedFiles();
+        launchBindsStayFewForAnyLayout();
         launchViewListsOnlySelectedFiles();
         shaderPlanBindsLinkedFiles();
         importsAndOverlaysUnchanged();
         unusedCopiesAreReclaimable();
         overlayAncestorsAndSharedFilesAreKept();
         System.out.println("Linked client host tests passed: in-place link without copy, shared-folder settings, re-link reuse, filtered stock view, "
-            + "availability, PRoot binds, launch view, helper mounts, unchanged imports and unused-copy removal; synthetic headers only, no device storage or gameplay");
+            + "availability, PRoot binds, short game launch binds, launch view, helper mounts, unchanged imports and unused-copy removal; synthetic headers only, no device storage or gameplay");
     }
 
     private static void linksInPlaceWithoutCopying() throws Exception {
@@ -201,6 +202,45 @@ public final class LinkedClientTests {
         catch (IllegalArgumentException expected) { }
         try { ProotLaunch.Mount.linked(root.resolve("Wow.exe"), "/esteria-data/../etc"); throw new AssertionError("linked mounts cannot climb out"); }
         catch (IllegalArgumentException expected) { }
+    }
+
+    /** Owner Thor report at f21e9bd: the game's PRoot argv passed 128 arguments with one bind per file. */
+    private static void launchBindsStayFewForAnyLayout() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        for (int i = 0; i < 60; i++) write(clientRoot.resolve("Tool" + i + ".dll"), new byte[]{(byte) i});
+        write(clientRoot.resolve("Data/enUS/realmlist.wtf"), "set realmlist logon.example.org\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Fonts/FRIZQT__.TTF"), new byte[]{4, 5, 6});
+        write(clientRoot.resolve("EsteriaCatalog.bin"), new byte[]{7});
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        Path data = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        LinkedClient linked = LinkedClient.forData(data);
+        check(linked.binds().size() > 64, "fixture needs more exact binds than the old argument cap allowed");
+        check(linked.launchEntries().equals(new TreeSet<>(List.of("Data", "EsteriaCatalog.bin", "Fonts"))), "launch entries are Data, Fonts and catalogs");
+        List<ProotLaunch.Mount> launch = ProotLaunch.linkedLaunchMounts(data, "/esteria-data");
+        Set<String> destinations = new TreeSet<>();
+        for (ProotLaunch.Mount mount : launch) { check(mount.linked, "launch binds are linked binds"); destinations.add(mount.destination); }
+        check(destinations.equals(new TreeSet<>(List.of("/esteria-data/Data", "/esteria-data/EsteriaCatalog.bin", "/esteria-data/Fonts"))),
+            "the game binds Data and Fonts whole");
+        Path tracer = executable(temp.resolve("runtime/libproot.so")), loader = executable(temp.resolve("runtime/libproot-loader.so"));
+        Path rootfs = dir(temp.resolve("rootfs")), work = dir(temp.resolve("work")), tmp = dir(temp.resolve("tmp")), logs = dir(temp.resolve("logs"));
+        List<ProotLaunch.Mount> exact = new ArrayList<>();
+        exact.add(new ProotLaunch.Mount(data, "/esteria-data"));
+        exact.addAll(ProotLaunch.linkedMounts(data, "/esteria-data"));
+        OwnedProcess.Specification helper = ProotLaunch.create(tracer, loader, rootfs, work, tmp, logs, List.of("/usr/bin/true"), Map.of(), exact, null, true);
+        check(helper.arguments.size() > 128 && helper.arguments.size() <= OwnedProcess.Specification.MAX_ARGUMENTS, "exact helper binds fit the raised argument bound");
+        List<ProotLaunch.Mount> game = new ArrayList<>();
+        game.add(new ProotLaunch.Mount(data, "/esteria-data"));
+        game.addAll(launch);
+        check(ProotLaunch.create(tracer, loader, rootfs, work, tmp, logs, List.of("/usr/bin/true"), Map.of(), game, null, true).arguments.size() < 40,
+            "the game's argv stays short");
+        Path exe = tracer, out = logs.resolve("o.log"), err = logs.resolve("e.log");
+        try { new OwnedProcess.Specification(exe, java.util.Collections.nCopies(OwnedProcess.Specification.MAX_ARGUMENTS + 1, "x"), Map.of(), work, out, err);
+            throw new AssertionError("argument count stays bounded"); } catch (IllegalArgumentException expected) { }
+        try { new OwnedProcess.Specification(exe, java.util.Collections.nCopies(100, "x".repeat(6000)), Map.of(), work, out, err);
+            throw new AssertionError("argument bytes stay bounded"); } catch (IllegalArgumentException expected) { }
+        Files.move(clientRoot, clientRoot.resolveSibling("WoW-moved"));
+        unavailable(() -> ProotLaunch.linkedLaunchMounts(data, "/esteria-data"), "not available");
     }
 
     private static void launchViewListsOnlySelectedFiles() throws Exception {

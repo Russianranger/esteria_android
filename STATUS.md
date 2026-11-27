@@ -2,6 +2,20 @@
 
 ## multi-profile branch: client folders linked in place
 
+**Owner Thor report on the fresh-install v30 (`f21e9bd`).** The SD-card link and the full preparation worked from the linked folder: about 3.6 h, with world data and shaders built from the card. Two starts failed.
+
+- **First start.** The servers reached readiness, then the client launch failed with `Invalid process specification`. With one PRoot bind per linked file, the game's argv passed the 128-argument cap that `OwnedProcess`, the JNI bridge and the native owner each enforce.
+- **Second start.** About 29 s into world-server startup, before the client, Android recorded a foreground `LOW_MEMORY` kill. About 10 GB had been available shortly before. Memory was sampled only after the client started, so the bundle cannot show which process grew.
+
+**Fixes.**
+
+- The game process now binds the linked `Data` and `Fonts` folders, and any root `Esteria*.bin`, whole (`ProotLaunch.linkedLaunchMounts`). Its launch view still links only selected files.
+- Helpers keep their exact binds.
+- The argument cap is 1,280 in all three layers, with a total-size bound.
+- A separate sampler records memory every 3 s from database start until the client is running, written as `stage=startup` in the live record. A kill before the client starts therefore shows up as `game.interruptedSession.memory`.
+
+Host: all 32 core test mains pass, including the new regression in `linkedClientTest`, which needs more than 128 arguments for exact binds and fewer than 40 for the game. The native owner tests pass on x86-64. The Thor has not yet run the fix.
+
 **Owner request.** Read and run the client from an SD card instead of importing it, because the imported copy bloats app storage, while keeping today's import as the fallback. The work is on the `multi-profile` branch; `non-custom` and the published v29 are unchanged.
 
 **Implementation.** **Setup → Link client folder** checks a folder in place after Android grants All files access (Android 11+). Each linked file is read once to record its SHA-256, and nothing is copied or written. The link becomes an ordinary import generation with the usual `complete` and `journal.tsv`, a `linked.tsv` record and empty mount points. Every PRoot reader binds the selected files over those mount points; Java readers use `ImportedClientView`. The stock selection becomes a filtered view, and each start or preparation first checks that the folder is present and unchanged. Removing the card stops linking, preparation or play at a safe point. Client-written folders (`WTF`, `Cache`, `Logs`, `Screenshots`, `Errors`, `realmlist.wtf`) stay out of the link, so Winlator can share the folder. Linking again after a patch reads only the changed files. Storage check and trim now include unused client copies, such as the old import after a link. Design, limits and the owner's test procedure: [MULTI-PROFILE.md](MULTI-PROFILE.md).
