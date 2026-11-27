@@ -125,6 +125,7 @@ public final class LocalServerSession {
         try(ExclusiveFileLease session=ExclusiveFileLease.acquire(sessionLock,"Local server session is already owned");
             ExclusiveFileLease imported=ExclusiveFileLease.acquire(game.resolve("import.lock"),"Import or local setup already owns game data")) {
             Files.setPosixFilePermissions(sessionLock,PosixFilePermissions.fromString("rw-------"));
+            Files.setPosixFilePermissions(game.resolve("import.lock"),PosixFilePermissions.fromString("rw-------"));
             Path helpers=GuestHelperAssets.directory(work,"session-helpers");
             String helper=GuestHelperAssets.install(context,"server-session",helpers,HELPERS);
             PreparedDataCachePin.Selection selected;JSONObject receipt=data.receiptIdentity();

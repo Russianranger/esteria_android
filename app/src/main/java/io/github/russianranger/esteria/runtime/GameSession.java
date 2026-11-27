@@ -218,17 +218,14 @@ public final class GameSession {
                     catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Database startup interrupted; owner retained",error);}
                     check(stop);servers=LocalServerSession.begin(context,root,setup.server,setup.programs,setup.content,setup.installation,database,setup.data,code->notifyFailure(code),leases.imported);
                     StartupCancellation serverStartup=new StartupCancellation(stop);
-                    servers.start(updates,serverStartup);serverStartup.handOff();check(stop);
-                    // Presentation inspect recreates providers from the exact APK metadata;
-                    // source compatibility above still binds the retained setup Wine.
-                    ClientPresentationSession.Prepared display=ClientPresentationSession.Prepared.inspect(context,view.work);
-                    if(!display.wineArchiveSha256.equals(setup.wine.archiveSha256())||!display.bridgeArchiveSha256.equals(bridges.archiveSha256()))
-                        throw new IOException("Presentation provider selection changed after local setup");
-                    presentation=ClientPresentationSession.begin(context,display,new ClientPresentationSession.Events(){
-                        public void frameSize(int width,int height){if(events!=null)events.frameSize(width,height);}
-                        public void failed(String code){notifyFailure(code);}
-                    });
-                    presentation.start();check(stop);
+                    // The display needs neither server, so it starts while the servers do.
+                    // This owner joins it before returning or failing; close() then
+                    // finds every started component. The client still waits for both.
+                    PresentationStart display=new PresentationStart(view.work);
+                    Thread displayOwner=new Thread(display,"esteria-presentation-start");displayOwner.setDaemon(true);displayOwner.start();
+                    try{servers.start(updates,serverStartup);serverStartup.handOff();}
+                    finally{display.join(displayOwner);}
+                    display.rethrow();check(stop);
                     if(!servers.isReady()||!database.isAlive())throw new IOException("Owned local services exited before client startup");
                     ServerInstallationSetup.completed(context,root,setup.server,setup.programs,setup.content);
                     handoff=localLogin(root,setup,client,view,database.instanceUuid());
@@ -240,6 +237,40 @@ public final class GameSession {
                     monitor=new Thread(this::monitor,"esteria-game-session-owner");monitor.setDaemon(true);monitor.start();return null;
                 }catch(IOException|RuntimeException error){remember(error instanceof IOException?(IOException)error:new IOException("Game session startup failed"));state=State.FAILED;throw error;}
             });
+        }
+        /** Display startup on its own thread while the servers start; failures return to start(). */
+        private final class PresentationStart implements Runnable {
+            private final Path work;
+            private volatile Throwable failure;
+            PresentationStart(Path work){this.work=work;}
+            @Override public void run() {
+                try {
+                    // Presentation inspect recreates providers from the exact APK metadata;
+                    // source compatibility above still binds the retained setup Wine.
+                    ClientPresentationSession.Prepared display=ClientPresentationSession.Prepared.inspect(context,work);
+                    if(!display.wineArchiveSha256.equals(setup.wine.archiveSha256())||!display.bridgeArchiveSha256.equals(bridges.archiveSha256()))
+                        throw new IOException("Presentation provider selection changed after local setup");
+                    presentation=ClientPresentationSession.begin(context,display,new ClientPresentationSession.Events(){
+                        public void frameSize(int width,int height){if(events!=null)events.frameSize(width,height);}
+                        public void failed(String code){notifyFailure(code);}
+                    });
+                    presentation.start();
+                }catch(Throwable error){failure=error;}
+            }
+            /** Wait without a deadline: presentation startup has its own bounded waits. */
+            void join(Thread owner)throws IOException {
+                boolean interrupted=false;
+                while(owner.isAlive())try{owner.join();}catch(InterruptedException again){interrupted=true;}
+                if(interrupted){Thread.currentThread().interrupt();throw new IOException("Game startup interrupted; owner retained");}
+            }
+            void rethrow()throws IOException {
+                Throwable error=failure;
+                if(error==null)return;
+                if(error instanceof IOException)throw (IOException)error;
+                if(error instanceof RuntimeException)throw (RuntimeException)error;
+                if(error instanceof Error)throw (Error)error;
+                throw new IOException("Presentation startup failed",error);
+            }
         }
         private void monitor() {
             try {

@@ -68,15 +68,15 @@ Changes in this build:
 - **Playerbots destination cache.** At every start, mod-playerbots looks up the area of every creature spawn on the random-bot maps (`AiPlayerbot.RandomBotMaps`, default `0,1,530,571`). Random bots are disabled here (`MaxRandomBots=0`), so this list has no other use. The session now launches the world server with `AC_AI_PLAYERBOT_RANDOM_BOT_MAPS=65535`, a map id no spawn uses. The cache then builds empty at once, which should save about 52 s. Controlled bots are unaffected. It is a launch default like the world tick: the saved configuration, its generation and the installation stay as they are. **Server settings** shows the default and can override it, for example after enabling random bots.
 - **Session-start reads.** On the app side, the checks of already prepared providers at **Start** now read up to 512 MiB/s instead of the preparation speed. Comparing the Balanced and Fast starts puts the paced part at about 2.2 GB per start, about 34 s at Fast. Android memory pressure still slows these reads to 2 MiB/s or pauses them. Guest helpers keep the selected speed. Imports and preparation are unchanged.
 - **Database first.** The existing database now starts before the shader and client checks, so the engine boots while they run. Readiness is still awaited before the servers start.
+- **Display alongside the servers.** The display (X server, frame and input bridges) starts on its own thread while the auth and world servers start, instead of after them. The game session waits for both before it writes the login handoff and launches the client, and a failure of either stops the start as before.
 - **Integrity index during preparation.** A full preparation now ends by sealing the private world-data integrity index, with the same sealer, trial, import lease and private anchor that a first session used. This adds about 6 minutes to preparation, and the first start then admits world data by stat comparison, like any later start. If the volume cannot qualify, or the step is stopped, the first start verifies the data in full, as before.
 
-Expected effect, not yet measured on the Thor: roughly 75 s to a ready server and 85 s to the client, for the first start after a preparation as well as later ones. The installed v30 keeps its prepared world, database and index when this build updates it, because no data helper, receipt or installation input changed.
+Expected effect, not yet measured on the Thor: roughly 75 s to a ready server and 80 s to the client, for the first start after a preparation as well as later ones. The installed v30 keeps its prepared world, database and index when this build updates it, because no data helper, receipt or installation input changed.
 
 Next, to reach the 60 s target:
 
 - start the server helper's content and world-data checks while the database boots;
-- reuse the content hashes for the updater ledger check instead of hashing the SQL files twice;
-- start the display while the world server loads.
+- reuse the content hashes for the updater ledger check instead of hashing the SQL files twice.
 
 **Prepared world data reuse.** An update signed with the same key keeps the prepared world (`World setup reused … extractionInvocations=0`), so the 2.4 h preparation does not repeat on app updates. It runs again only when the client import, the server revision, the extractor tools, the locale or the data helpers change. Reusing data across server revisions whose map tools are unchanged, and importing data prepared on a PC, are separate steps that are not built yet.
 
