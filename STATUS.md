@@ -2,6 +2,8 @@
 
 ## multi-profile branch: client folders linked in place
 
+**Custom-profile evaluation of the synced EsteriaWoW `ccb64f09` and wowdecomp `Esteria` `dc9d0a5`.** Both are custom-profile work: a paired client/server protocol (45 new opcodes) and about 30 new tables that the core needs at startup. The stock profile keeps its current pins. A custom profile needs the Android client port moved onto `Esteria`, a rebuilt server, an Esteria SQL policy and a layered map pack. Findings and order: [MULTI-PROFILE.md](MULTI-PROFILE.md#custom-profile-the-synced-server-and-client). Nothing is built yet.
+
 **Owner Thor report on the persistent-key v30 (`562e085`), and startup speed work.** The owner started a session from the linked SD-card client, created a character and found the client fine, but the server start slow. Support bundle `f44716fa…` (speed Fast): 522 s to the client. Of that, 345 s was the first-start world-data integrity index (a 7.3 GB re-read), 52.5 s mod-playerbots' destination cache, about 41 s the server helper's checks, and about 50 s paced provider checks and the database start. The owner wants under 60 s, and under 150 s on a first start, and asked not to regenerate map data every time.
 
 Changes on `multi-profile` (versionCode 31, details in [MULTI-PROFILE.md](MULTI-PROFILE.md#startup-speed)):
