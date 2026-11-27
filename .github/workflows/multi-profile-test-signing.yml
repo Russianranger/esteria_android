@@ -1,25 +1,31 @@
-name: multi-profile fresh-install test APK
-# Signs the verified unsigned multi-profile package with a one-time key made in this job,
-# for a fresh install (uninstall the existing Esteria first). The key never leaves the
-# runner and is never stored or uploaded, and the persistent project key is never read
-# here. The result is a test install, not a release: it can neither update the published
-# stock APK nor be updated by it, and each run of this workflow signs with a new key.
+name: multi-profile signed test APK
+# Signs the verified unsigned multi-profile package for the owner's own device, and publishes
+# nothing. key=persistent, the default and the owner's choice after the first fresh install,
+# uses the existing stock identity from repository secrets: the signer checks the certificate
+# pin and continuity with the published v29, so later test builds and releases install over
+# it. key=one-time signs with a key made in this job and discarded, for a fresh install that
+# nothing can update. The signing lock and releases are unchanged either way.
 on:
   push:
     branches: [multi-profile]
     paths:
-      - '.github/workflows/multi-profile-fresh-test-signing.yml'
+      - '.github/workflows/multi-profile-test-signing.yml'
   workflow_dispatch:
     inputs:
       package_run:
         description: Successful multi-profile package run id (blank selects the latest)
         required: false
         default: ''
+      key:
+        description: persistent (owner stock identity) or one-time (fresh install only)
+        type: choice
+        options: [persistent, one-time]
+        default: persistent
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: multi-profile-fresh-test-signing
+  group: multi-profile-test-signing
   cancel-in-progress: false
 jobs:
   sign:
@@ -73,17 +79,14 @@ jobs:
         run: |
           (set +o pipefail; yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null)
           sdkmanager --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
-      - name: Sign the exact verified bytes with a one-time key for a fresh install
-        id: signed
+      - name: Verify the unsigned input is the package run's own verified bytes
+        id: input
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
-          SOURCE_RUN: ${{ steps.source.outputs.run }}
         run: |
           set -euo pipefail
-          umask 077
           unsigned="$RUNNER_TEMP/unsigned/app/build/outputs/apk/release/app-release-unsigned.apk"
           proof="$RUNNER_TEMP/unsigned/out/coherent-release-evidence/unsigned-release-package.json"
-          # The unsigned input must be the package run's own verified bytes.
           version=$(python3 - "$unsigned" "$proof" <<'PY'
           import json,os,sys
           from pathlib import Path
@@ -97,6 +100,62 @@ jobs:
           print(manifest['versionCode'])
           PY
           )
+          echo "apk=$unsigned" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Sign with the owner's persistent stock identity, checked against the published v29
+        id: persistent
+        if: inputs.key != 'one-time'
+        env:
+          ESTERIA_KEYSTORE_BASE64: ${{ secrets.ESTERIA_KEYSTORE_BASE64 }}
+          ESTERIA_KEYSTORE_PASSWORD: ${{ secrets.ESTERIA_KEYSTORE_PASSWORD }}
+          ESTERIA_KEY_PASSWORD: ${{ secrets.ESTERIA_KEY_PASSWORD }}
+          ESTERIA_KEY_ALIAS: ${{ secrets.ESTERIA_KEY_ALIAS }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_RUN: ${{ steps.source.outputs.run }}
+          UNSIGNED: ${{ steps.input.outputs.apk }}
+          VERSION: ${{ steps.input.outputs.version }}
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/test-signing"
+          mkdir -p "$out"
+          python3 tools/sign_non_custom_ci.py --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk "$UNSIGNED" --version-code "$VERSION" \
+            --private-directory "$RUNNER_TEMP/multi-profile-signing-private" --output "$out/signed"
+          name="Esteria-multi-profile-test-v$VERSION-arm64.apk"
+          mv "$out/signed/esteria-development.apk" "$out/signed/$name"
+          apk_sha=$(sha256sum "$out/signed/$name" | cut -d' ' -f1)
+          certificate=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["certificateSha256"])' app/stock-signing.lock.json)
+          cat > "$out/signed/README.txt" <<EOF
+          Esteria multi-profile test APK
+          Built from multi-profile $SOURCE_SHA (package run $SOURCE_RUN), versionCode $VERSION.
+          Signed with the owner's persistent stock identity and checked for update continuity
+          with the published v29. It is a test build, not a release: nothing was published.
+
+          Install: a test install signed with a one-time key must be uninstalled first. After
+          that, later builds signed this way, and releases, install over this one.
+
+          APK SHA-256:         $apk_sha
+          Certificate SHA-256: $certificate
+          EOF
+          {
+            echo "### Signed multi-profile test APK"
+            echo "- Source: multi-profile \`$SOURCE_SHA\`, package run $SOURCE_RUN, versionCode $VERSION"
+            echo "- APK SHA-256: \`$apk_sha\`"
+            echo "- Persistent stock certificate SHA-256: \`$certificate\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "name=signed-multi-profile-test-arm64-$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+      - name: Sign the exact verified bytes with a one-time key for a fresh install
+        id: onetime
+        if: inputs.key == 'one-time'
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_RUN: ${{ steps.source.outputs.run }}
+          unsigned: ${{ steps.input.outputs.apk }}
+          version: ${{ steps.input.outputs.version }}
+        run: |
+          set -euo pipefail
+          umask 077
           key="$(mktemp -d "$RUNNER_TEMP/one-time-key.XXXXXXXX")"
           trap 'rm -rf "$key"' EXIT
           # Random passwords in private files; nothing secret is printed or kept.
@@ -108,7 +167,7 @@ jobs:
           keytool -exportcert -keystore "$key/one-time.jks" -alias esteria-fresh-test \
             -storepass:file "$key/store.pass" -file "$key/certificate.der"
           certificate=$(sha256sum "$key/certificate.der" | cut -d' ' -f1)
-          out="$RUNNER_TEMP/fresh-test"
+          out="$RUNNER_TEMP/test-signing"
           mkdir -p "$out"
           # A test-only public pin for this key, so the repository tool checks the signature.
           python3 - "$out/one-time-signing.lock.json" "$certificate" <<'PY'
@@ -144,11 +203,11 @@ jobs:
             echo "- APK SHA-256: \`$apk_sha\`"
             echo "- One-time certificate SHA-256: \`$certificate\` (key discarded)"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "name=fresh-install-test-signed-arm64-$SOURCE_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: fresh-install-test-signed-arm64-${{ steps.signed.outputs.sha }}
-          path: ${{ runner.temp }}/fresh-test/signed/
+          name: ${{ steps.persistent.outputs.name || steps.onetime.outputs.name }}
+          path: ${{ runner.temp }}/test-signing/signed/
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
