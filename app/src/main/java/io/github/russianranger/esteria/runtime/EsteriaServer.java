@@ -143,6 +143,7 @@ public final class EsteriaServer {
         private long consumed;
         Session(OwnedProcess process, Path logs) { this.process = process; this.logs = logs; }
         public boolean isAlive() { return process.isAlive(); }
+        public Path logsDirectory() { return logs; }
         public boolean isReady() { return ready && process.isAlive(); }
         public String failure() { return failure; }
         public Map<String, Path> diagnosticLogs() {

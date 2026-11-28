@@ -33,7 +33,7 @@ import java.util.List;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
-    private static final int BASE = 10, OVERLAY = 11, EXPORT = 12, BASE_FOLDER = 13, OVERLAY_FOLDER = 14, LINK_FOLDER = 15;
+    private static final int BASE = 10, OVERLAY = 11, EXPORT = 12, BASE_FOLDER = 13, OVERLAY_FOLDER = 14, LINK_FOLDER = 15, TERRAIN_ARCHIVE = 16;
     // Set while the person is in Android's All files access screen for a folder link.
     private boolean linkAfterAccess;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -57,6 +57,8 @@ public final class MainActivity extends Activity {
     private GameSession.Handle boundGame;
 
     private Button startGame,exportSupport,launcherForceStop;
+    private TextView profileLabel;
+    private final List<View> esteriaOnly=new ArrayList<>();
     private boolean resumed;
     private static final String[] CLIENT_LOCALES={"enUS","enGB","ruRU","deDE","esES","esMX","frFR","koKR","zhCN","zhTW","enCN","enTW"};
     private final Runnable refresh = new Runnable() {
@@ -74,6 +76,10 @@ public final class MainActivity extends Activity {
                 scanStorage.setEnabled(service.storageMaintenanceAvailable());
                 trimStorage.setEnabled(service.storageTrimAvailable());
                 if(!android.text.TextUtils.equals(storageSummary.getText(),service.storageStatus()))storageSummary.setText(service.storageStatus());
+                io.github.russianranger.esteria.core.profile.ServerProfile profile=service.activeProfile();
+                String profileText="Server profile: "+profile.label+" · "+profile.summary;
+                if(!android.text.TextUtils.equals(profileLabel.getText(),profileText))profileLabel.setText(profileText);
+                for(View view:esteriaOnly)view.setVisibility(profile.isStock()?View.GONE:View.VISIBLE);
                 cancel.setEnabled(service.busy());
                 cancel.setVisibility(service.busy()?View.VISIBLE:View.GONE);
                 ClientLaunchSetup.UiReview review=service.uiReview();
@@ -102,6 +108,9 @@ public final class MainActivity extends Activity {
         launcher = new RealmLauncher(this,savedState==null?0:savedState.getInt("realmPage",0));
         linkAfterAccess = savedState != null && savedState.getBoolean("linkAfterAccess", false);
         LinearLayout layout = launcher.setup;
+        profileLabel=text("Server profile: …",15,RealmLauncher.GOLD);layout.addView(profileLabel);
+        button(layout,"Switch server profile",this::chooseProfile);
+        layout.addView(text("Each profile has its own client, database, world and settings. Switching keeps the other profile exactly as it was.",13,Color.rgb(145,163,177)));
         layout.addView(text("Import your build 12340 client folder or ZIP, or link a client folder on an SD card to use it where it is. Then prepare the local world.",15,RealmLauncher.PAPER));
         button(layout, "Import client folder", () -> chooseFolder(BASE_FOLDER));
         button(layout, "Import client ZIP", () -> chooseArchive(BASE));
@@ -151,7 +160,15 @@ public final class MainActivity extends Activity {
             });
 
         }
+        TextView maps=text("Maps for the Esteria server · terrain is installed once and kept with this profile",14,Color.rgb(184,199,211));
+        layout.addView(maps);esteriaOnly.add(maps);
+        esteriaOnly.add(button(layout,"Install maps: terrain from Stock 3.3.5a (no download)",()->operation(new Intent(this,SessionService.class)
+            .setAction(SessionService.ESTERIA_MAPS).putExtra(SessionService.MAP_SOURCE,"stock"))));
+        esteriaOnly.add(button(layout,"Install maps: AzerothCore v20 Data.zip",this::chooseTerrainArchive));
+        TextView mapsHelp=text("Uses the world your Stock 3.3.5a profile already prepared on this device, or the official client-data v20.0 Data.zip (github.com/wowgaming/client-data, 1.2 GB). The Esteria DBCs come with this build.",13,Color.rgb(145,163,177));
+        layout.addView(mapsHelp);esteriaOnly.add(mapsHelp);
         layout=launcher.play;
+        esteriaOnly.add(button(layout,"Test-start Esteria servers",()->operation(new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_SERVER_TEST))));
         uiReview=text("",14,Color.rgb(220,186,113)); uiReview.setTextIsSelectable(true);
         uiReview.setPadding(0,dp(16),0,dp(8)); uiReview.setVisibility(View.GONE); layout.addView(uiReview);
         useImportedUi=button(layout,"Use imported UI version",()->reviewDecision(SessionService.ACCEPT_UI));
@@ -413,6 +430,33 @@ public final class MainActivity extends Activity {
             // The folder is read through its storage path under All files access; no document grant is kept.
             operation(new Intent(this, SessionService.class).setAction(SessionService.LINK_CLIENT).setData(uri));
         } else if (request == EXPORT) operation(new Intent(this, SessionService.class).setAction(SessionService.EXPORT).setData(uri));
+        else if (request == TERRAIN_ARCHIVE) operation(new Intent(this, SessionService.class).setAction(SessionService.ESTERIA_MAPS)
+                .putExtra(SessionService.MAP_SOURCE,"archive").setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+    }
+    private void chooseTerrainArchive() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(intent, TERRAIN_ARCHIVE);
+    }
+    private void chooseProfile() {
+        if(service==null)return;
+        java.util.List<io.github.russianranger.esteria.core.profile.ServerProfile> all=io.github.russianranger.esteria.core.profile.ServerProfile.ALL;
+        String[] labels=new String[all.size()];
+        for(int i=0;i<labels.length;i++) {
+            io.github.russianranger.esteria.core.profile.ServerProfile profile=all.get(i);
+            boolean included=profile.isStock()||BuildConfig.ESTERIA_PROFILE_PACKAGED;
+            labels[i]=profile.label+(profile==service.activeProfile()?" (active)":"")+(included?"":" · not included in this build");
+        }
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Choose a server profile")
+            .setItems(labels,(dialog,index)->{
+                io.github.russianranger.esteria.core.profile.ServerProfile target=all.get(index);
+                if(service==null||target==service.activeProfile())return;
+                if(!service.profileSwitchAvailable()){android.widget.Toast.makeText(this,"Stop the game and any preparation first.",android.widget.Toast.LENGTH_LONG).show();return;}
+                new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Switch to "+target.label+"?")
+                    .setMessage(target.summary+".\n\nThe current profile's client link, database, world and settings are set aside, unchanged, and come back when you switch back. Nothing is deleted.")
+                    .setPositiveButton("Switch",(confirm,which)->operation(new Intent(this,SessionService.class)
+                        .setAction(SessionService.SWITCH_PROFILE).putExtra(SessionService.PROFILE_ID,target.id)))
+                    .setNegativeButton("Cancel",null).show();
+            }).setNegativeButton("Cancel",null).show();
     }
     private void reviewDecision(String action) {
         String digest=displayedUiDigest;

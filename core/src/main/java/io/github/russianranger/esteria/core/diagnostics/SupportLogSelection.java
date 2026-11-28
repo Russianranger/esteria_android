@@ -29,6 +29,8 @@ public final class SupportLogSelection {
     private static final Pattern SERVER=Pattern.compile("game\\.server\\.(authserver|worldserver)\\.log");
     private static final Pattern PRESENTATION=Pattern.compile("game\\.presentation\\.(xserver|frame|input|client)\\.(stdout|stderr)\\.log");
     private static final Pattern SETUP=Pattern.compile("setup\\.(data|shader|stock|installation|turnip|mysql|bootstrap)\\.(stdout|stderr)\\.log");
+    private static final Pattern ESTERIA_HELPER=Pattern.compile("esteria\\.helper\\.(stdout|stderr)\\.log");
+    private static final Pattern ESTERIA_SERVER=Pattern.compile("esteria\\.(authserver|worldserver)\\.log");
     private SupportLogSelection(){ }
     /** Single-line transport avoids Android XML indentation on newline-terminated strings. */
     public static String encodePreference(Path canonicalAppRoot,Map<String,Path> fixedOwnedLogPaths)throws IOException {
@@ -164,6 +166,8 @@ public final class SupportLogSelection {
                     "mysql","database-service-operations","bootstrap","database-operations").get(match.group(1));
             expected="state/"+directory+"/"+OP+"/logs/"+match.group(2)+"\\.log";
         }
+        if(expected==null&&(match=ESTERIA_HELPER.matcher(name)).matches())expected="state/esteria-operations/"+OP+"/logs/"+match.group(1)+"\\.log";
+        if(expected==null&&(match=ESTERIA_SERVER.matcher(name)).matches())expected="state/server-work/state/logs/servers/"+match.group(1)+"\\.console\\.log";
         if(expected==null||!relative.matches(expected))throw new IOException("Unsupported owned diagnostic role or path");
         Path path=root.resolve(relative);
         if(!path.normalize().equals(path)||!path.startsWith(root))throw new IOException("Diagnostic selection escapes private storage");

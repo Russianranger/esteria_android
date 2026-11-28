@@ -93,6 +93,11 @@ public final class SessionService extends Service {
     static final String FORCE_STOP = "io.github.russianranger.esteria.FORCE_STOP";
     static final String ACCEPT_UI = "io.github.russianranger.esteria.ACCEPT_UI";
     static final String KEEP_UI = "io.github.russianranger.esteria.KEEP_UI";
+    static final String SWITCH_PROFILE = "io.github.russianranger.esteria.SWITCH_PROFILE";
+    static final String ESTERIA_MAPS = "io.github.russianranger.esteria.ESTERIA_MAPS";
+    static final String ESTERIA_SERVER_TEST = "io.github.russianranger.esteria.ESTERIA_SERVER_TEST";
+    static final String PROFILE_ID = "profileId";
+    static final String MAP_SOURCE = "mapSource";
     static final String UI_REVIEW_DIGEST = "uiReviewDigest";
     private static final String CHANNEL = "esteria-session";
     private static final int NOTIFICATION = 1001;
@@ -133,6 +138,10 @@ public final class SessionService extends Service {
     private volatile Map<String,String> graphicsProbeFacts=Map.of("turnip.probe.result","not-attempted");
     private volatile String activeAction;
     private volatile GameSession.Handle game;
+    private volatile io.github.russianranger.esteria.core.profile.ProfileStore profiles;
+    private volatile io.github.russianranger.esteria.core.profile.ServerProfile activeProfile=
+        io.github.russianranger.esteria.core.profile.ServerProfile.STOCK;
+    private volatile String profileStatus="";
     private volatile GamePresentationPanel.SessionEvents gameEvents;
     private volatile boolean lastRecoveryRequired,lastClientExitAcknowledged;
     // Bounded fixed-path metadata survives service recreation and APK updates.
@@ -158,6 +167,9 @@ public final class SessionService extends Service {
         String support=supportStatus;return support.isEmpty()?current:current+"\n"+support;
     }
     boolean busy() { return busy.get(); }
+    io.github.russianranger.esteria.core.profile.ServerProfile activeProfile() { return activeProfile; }
+    String profileStatus() { return profileStatus; }
+    boolean profileSwitchAvailable(){return !busy.get()&&!exporting.get()&&game==null&&worldSetup==null&&stockSetup==null&&graphicsProbe==null;}
     boolean supportExportAvailable(){return !exporting.get()&&!(busy.get()&&(EXPORT.equals(activeAction)||isStorageAction(activeAction)));}
     String storageStatus(){return storageStatus;}
     boolean storageMaintenanceAvailable(){return !busy.get()&&!exporting.get()&&game==null&&worldSetup==null&&stockSetup==null&&graphicsProbe==null;}
@@ -171,6 +183,10 @@ public final class SessionService extends Service {
         super.onCreate();
         try {
             root = getFilesDir().getCanonicalFile().toPath();
+            // Finish an interrupted profile switch before anything reads or creates profile state.
+            profiles=new io.github.russianranger.esteria.core.profile.ProfileStore(root);
+            activeProfile=profiles.active();
+            ContentProfile.select(activeProfile.id);
             Files.createDirectories(root.resolve("state/logs"));
             lastImport = new ImportDiagnostics(root.resolve("state/import-last.properties"));
             lastPreparation = new WorldPreparationDiagnostics(root.resolve("state/world-preparation-last.properties"));
@@ -367,7 +383,9 @@ public final class SessionService extends Service {
                 if (IMPORT.equals(intent.getAction())) importData(intent);
                 else if (LINK_CLIENT.equals(intent.getAction())) linkClient(intent);
                 else if (EXPORT.equals(intent.getAction())) exportBundle(intent.getData());
+                else if (START.equals(intent.getAction())&&!activeProfile.isStock()) startEsteriaGame();
                 else if (START.equals(intent.getAction())) startLocalGame(intent.getStringExtra(WORLD_LOCALE));
+                else if (PREPARE_WORLD.equals(intent.getAction())&&!activeProfile.isStock()) prepareEsteria(intent.getStringExtra(WORLD_LOCALE));
                 else if (PREPARE_RUNTIME.equals(intent.getAction())) prepareRuntime();
                 else if (PREPARE_SERVER_RUNTIME.equals(intent.getAction())) prepareServerRuntime();
                 else if (PREPARE_WORLD.equals(intent.getAction())) {
@@ -395,6 +413,9 @@ public final class SessionService extends Service {
                 else if (TRIM_STORAGE.equals(intent.getAction())) maintainStorage(true);
                 else if (ACCEPT_UI.equals(intent.getAction())) acceptUiReview(intent.getStringExtra(UI_REVIEW_DIGEST));
                 else if (KEEP_UI.equals(intent.getAction())) keepCurrentUi(intent.getStringExtra(UI_REVIEW_DIGEST));
+                else if (SWITCH_PROFILE.equals(intent.getAction())) switchProfile(intent.getStringExtra(PROFILE_ID));
+                else if (ESTERIA_MAPS.equals(intent.getAction())) installEsteriaMaps(intent.getStringExtra(MAP_SOURCE),intent.getData());
+                else if (ESTERIA_SERVER_TEST.equals(intent.getAction())) testEsteriaServers();
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -941,6 +962,131 @@ public final class SessionService extends Service {
         pendingUiReview=null;
         status="Current UI retained. The newly imported content is not ready to launch with that UI. Choose Prepare client runtime to review again.";
         log("UI review dismissed; existing UI pointer preserved");
+    }
+    /** Parks this profile's private state and restores the other's; nothing is copied or deleted. */
+    private void switchProfile(String id) throws IOException {
+        io.github.russianranger.esteria.core.profile.ServerProfile target=io.github.russianranger.esteria.core.profile.ServerProfile.byId(id);
+        if(target==activeProfile){status=target.label+" is already the active profile.";return;}
+        android.content.SharedPreferences session=getSharedPreferences("session",MODE_PRIVATE);
+        if(session.getBoolean("lastRecoveryRequired",false))
+            throw new IOException("The last local session needs its recovery checks first. Start the current profile once, then switch.");
+        status="Switching to "+target.label+"…";
+        io.github.russianranger.esteria.core.profile.ServerProfile from=activeProfile;
+        // busy is held by this operation; the guard rechecks every other owner.
+        profiles.activate(target,()->{
+            if(game!=null||worldSetup!=null||stockSetup!=null||graphicsProbe!=null||exporting.get())
+                throw new IOException("Stop the game, preparation and support export before switching profiles");
+        });
+        activeProfile=target;ContentProfile.select(target.id);
+        Files.createDirectories(root.resolve("state/logs"));
+        lastImport=new ImportDiagnostics(root.resolve("state/import-last.properties"));
+        lastPreparation=new WorldPreparationDiagnostics(root.resolve("state/world-preparation-last.properties"));
+        preparedWorld=null;pendingUiReview=null;
+        session.edit().remove("lastSessionMemory").remove("lastSessionThermal").remove("lastSessionObservations")
+            .remove("liveSessionMemory").remove("interruptedSessionMemory").putBoolean("lastClientExitAcknowledged",false).commit();
+        log("Profile switched from="+from.id+" to="+target.id+" parked="+profiles.parked(from));
+        Path current=refreshLinkedClient();
+        status=target.label+" is active. "+from.label+" is kept as it was and returns when you switch back."+
+            (current==null?" This profile has no client yet: open Setup to link or import one.":"");
+        profileStatus=status;
+    }
+    private EsteriaProfileSetup esteriaProfile() throws IOException {
+        if(!EsteriaProfileSetup.packaged())
+            throw new IOException("This build does not include the Esteria custom profile. Switch back to Stock 3.3.5a, or install a build that includes it.");
+        return new EsteriaProfileSetup(this,root);
+    }
+    /** Esteria server side: runtimes, the database with every Esteria update, realm, account, configuration. */
+    private void prepareEsteria(String locale) throws IOException {
+        EsteriaProfileSetup profile=esteriaProfile();
+        prepareServerRuntime();
+        ServerRuntimeSetup server=new ServerRuntimeSetup(this,root);
+        status="Installing the Esteria server programs, content and map tools…";
+        profile.prepare(this::preparationProgress,cancelled::get);
+        status="Setting up the Esteria database. The first time, dbimport applies every Esteria update; this can take a while…";
+        EsteriaServer.Outcome database=EsteriaServer.prepareDatabase(this,root,server,profile,this::preparationProgress,cancelled::get);
+        rememberEsteriaLogs(database.logs);
+        log("Esteria database ready "+database.result.toString().replaceAll("\"(password|username)\":\"[^\"]*\"","\"$1\":\"<redacted>\""));
+        EsteriaServer.configure(this,root,server,profile,java.util.Collections.emptyMap(),this::preparationProgress,cancelled::get);
+        Path world=EsteriaServer.currentWorld(root);
+        status="Esteria server prepared: programs, content, database ("+database.result.optJSONObject("appliedUpdates")+" updates) and configuration."+
+            (world==null?" Next: Maps → install maps into the Esteria server.":" Maps are installed; use Test-start Esteria servers.");
+    }
+    /** Maps for Esteria: terrain from the stock profile's prepared world or the official v20 Data.zip, plus the Esteria DBCs. */
+    private void installEsteriaMaps(String source,android.net.Uri archive) throws IOException {
+        EsteriaProfileSetup profile=esteriaProfile();
+        if(!profile.prepared())throw new IOException("Prepare the Esteria server first (Setup → Prepare), then install maps.");
+        ServerRuntimeSetup server=new ServerRuntimeSetup(this,root);
+        Path terrain=null,zip=null;
+        if("stock".equals(source)) {
+            terrain=EsteriaServer.parkedStockTerrain(root);
+            if(terrain==null)throw new IOException("Stock 3.3.5a has no prepared world on this device. Prepare it in the stock profile, or install maps from Data.zip.");
+            status="Copying terrain from the Stock 3.3.5a world (no download) and adding the Esteria DBCs…";
+        } else if("archive".equals(source)&&archive!=null) {
+            Path staging=GuestHelperAssets.directory(root,"server-data-work/esteria-terrain-import");
+            zip=staging.resolve("Data.zip");
+            Path partial=staging.resolve("Data.zip.partial");
+            Files.deleteIfExists(partial);
+            status="Reading the selected Data.zip into app storage…";
+            try(java.io.InputStream input=getContentResolver().openInputStream(archive);java.io.OutputStream output=Files.newOutputStream(partial)) {
+                if(input==null)throw new IOException("The selected file cannot be opened");
+                byte[] block=new byte[1<<20];long copied=0;
+                for(int count;(count=input.read(block))!=-1;) {
+                    if(cancelled.get())throw new RuntimeWork.CancelledException();
+                    output.write(block,0,count);copied+=count;
+                    if((copied&((64L<<20)-1))<block.length)status="Reading the selected Data.zip… "+mib(copied)+" MiB";
+                }
+            }
+            Files.move(partial,zip,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            status="Checking Data.zip and installing its terrain with the Esteria DBCs…";
+        } else throw new IOException("Choose a terrain source");
+        try {
+            EsteriaServer.Outcome world=EsteriaServer.composeWorld(this,root,server,profile,terrain,zip,(phase,path,done,total)->{
+                preparationProgress(phase,path,done,total);
+            },cancelled::get);
+            rememberEsteriaLogs(world.logs);
+            log("Esteria world data published "+world.result.optString("generation")+" terrainFiles="+world.result.optInt("terrainFiles"));
+            status="Maps installed into the Esteria server: "+world.result.optInt("terrainFiles")+" terrain files and the Esteria DBC snapshot.";
+        } finally {
+            if(zip!=null)Files.deleteIfExists(zip);
+        }
+    }
+    /** Starts the Esteria authserver and worldserver once, waits until both listen, then stops them cleanly. */
+    private void testEsteriaServers() throws IOException {
+        EsteriaProfileSetup profile=esteriaProfile();
+        if(!EsteriaServer.databasePrepared(root))throw new IOException("Prepare the Esteria server first.");
+        Path world=EsteriaServer.currentWorld(root);
+        if(world==null)throw new IOException("Install maps into the Esteria server first.");
+        ServerRuntimeSetup server=new ServerRuntimeSetup(this,root);
+        status="Starting the Esteria database…";
+        ServerDatabaseService.Handle database=ServerDatabaseService.start(this,root,server);
+        EsteriaServer.Session servers=null;long began=System.nanoTime();
+        try {
+            try{ServerDatabaseService.awaitReady(database,System.nanoTime()+java.util.concurrent.TimeUnit.MINUTES.toNanos(3),cancelled);}
+            catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Interrupted",error);}
+            status="Starting the Esteria authserver and worldserver…";
+            servers=EsteriaServer.startServers(this,root,server,profile,world);
+            rememberEsteriaLogs(servers.logsDirectory());
+            servers.awaitReady((phase,path,done,total)->status="Esteria servers: "+phase+"…",cancelled::get,java.util.concurrent.TimeUnit.MINUTES.toNanos(15));
+            long seconds=java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-began);
+            log("Esteria servers ready seconds="+seconds);
+            status="Esteria servers started and listened on 3724 and 8085 after "+seconds+" s. Stopping them now; the client launch comes in a later build.";
+        } finally {
+            if(servers!=null)try{servers.stop(Duration.ofSeconds(150));}catch(IOException error){log("Esteria server stop: "+error.getMessage());}
+            database.stop(Duration.ofSeconds(60));
+        }
+    }
+    private void rememberEsteriaLogs(Path session) {
+        try {
+            Map<String,Path> logs=new LinkedHashMap<>();
+            if(session!=null){logs.put("esteria.helper.stdout.log",session.resolve("logs/stdout.log"));logs.put("esteria.helper.stderr.log",session.resolve("logs/stderr.log"));}
+            Path servers=EsteriaServer.work(root).resolve("state/logs/servers");
+            logs.put("esteria.authserver.log",servers.resolve("authserver.console.log"));
+            logs.put("esteria.worldserver.log",servers.resolve("worldserver.console.log"));
+            rememberLogs(logs);
+        }catch(IOException|RuntimeException unavailable){log("Esteria logs unavailable for the support bundle");}
+    }
+    private void startEsteriaGame() throws IOException {
+        throw new IOException("The Esteria client launch is not in this build yet. Use Play → Test-start Esteria servers to check the server side.");
     }
     private void prepareServerRuntime() throws IOException {
         preparationProgress("world-server-runtime","",0,-1);
@@ -1646,7 +1792,8 @@ public final class SessionService extends Service {
     }
     private static long mib(long value) { return value / (1024 * 1024); }
     private static boolean isRuntimeSetup(String action) {
-        return PREPARE_RUNTIME.equals(action) || PREPARE_SERVER_RUNTIME.equals(action) || PREPARE_WORLD.equals(action) || ACCEPT_UI.equals(action) || KEEP_UI.equals(action);
+        return PREPARE_RUNTIME.equals(action) || PREPARE_SERVER_RUNTIME.equals(action) || PREPARE_WORLD.equals(action) || ACCEPT_UI.equals(action) || KEEP_UI.equals(action)
+            || ESTERIA_MAPS.equals(action);
     }
     private static String setupPaused(String action, boolean interrupted) {
         if(isStorageAction(action))return "Storage maintenance stopped. Imported client, saves and resumable world work are retained.";
