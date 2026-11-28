@@ -41,7 +41,8 @@ public final class ProotLaunch {
         public Mount(Path source, String destination) {
             this.linked = false;
             if (source == null || destination == null || !Arrays.asList("/esteria-client", "/esteria-data",
-                    "/esteria-data-admission", "/esteria-content", "/esteria-server", "/esteria-server-programs", "/esteria-server-content", "/esteria-server-extractors", "/esteria-bridges", "/esteria-shaders", "/esteria-shader-tools", "/esteria-stock-client", "/esteria-shader-repair", "/esteria-turnip").contains(destination))
+                    "/esteria-data-admission", "/esteria-content", "/esteria-server", "/esteria-server-programs", "/esteria-server-content", "/esteria-server-extractors", "/esteria-bridges", "/esteria-shaders", "/esteria-shader-tools", "/esteria-stock-client", "/esteria-shader-repair", "/esteria-turnip",
+                    "/esteria-world", "/esteria-terrain").contains(destination))
                 throw new IllegalArgumentException("Unsupported runtime provider mount");
             this.source = source; this.destination = destination;
         }

@@ -48,6 +48,7 @@ LUA_SOURCE = 'modules/mod-worgoblin-high-elf/lua_scripts'
 MANASTORM = 'data/server/manastorm'
 MANASTORM_ITEMS = 'modules/mod-manastorm-endless/data/sql/db-world/base/0000_manastorm_items.sql'
 DBC_BUNDLE = 'data/server'
+CONTENT_INVENTORY = 'metadata/content-inventory.json'
 NOTICE_NAMES = re.compile(r'^(LICEN[CS]E|COPYING|NOTICE|AUTHORS)(\.[A-Za-z0-9]+)?$', re.I)
 MAX_FILE = 256 << 20
 
@@ -266,19 +267,30 @@ def build(install: Path, server: Path, lock_path: Path, protocol: Path, build_ru
         bundle['extractors'] = write_archive(output / 'server-extractors-runtime-arm64.tar.gz', extractors, lambda n: n.startswith('bin/'))
         content, summary = content_files(server, work)
         content['notices/EsteriaWoW/LICENSE'] = server / 'LICENSE'
+        # The installer pins at most 512 files; the archive hash covers every byte, and this inventory
+        # inside it lets the guest recheck the installed content file by file.
+        listing = {name: identity(path) for name, path in sorted(content.items())}
+        inventory_path = work / 'content-inventory.json'
+        inventory_path.write_text(json.dumps(dict(formatVersion=1, scope='esteria-profile-content-inventory',
+                                                  serverRevision=revision, files=listing), sort_keys=True) + '\n')
+        content[CONTENT_INVENTORY] = inventory_path
         bundle['content'] = write_archive(output / 'server-content.tar.gz', content)
         bundle['content']['summary'] = summary
+        bundle['content']['required'] = {name: bundle['content']['files'][name]
+                                         for name in (CONTENT_INVENTORY, DBC_BUNDLE + '/manifest.json')}
         debug = {f'debug/{n}.debug': work / (n + '.debug') for n in PROGRAMS + EXTRACTORS}
         bundle['debug'] = write_archive(output / 'server-debug-arm64.tar.gz', debug)
         descriptor = dict(formatVersion=1, scope='esteria-profile-server-bundle', profile=PROFILE,
             serverRevision=revision, clientRevision=lock['sources']['client']['commit'],
             sourceLockSha256=identity(lock_path)['sha256'], compatibility=lock['compatibility'], buildRun=build_run,
             sqlPolicy='esteria-image-dbimport-all-updates', programPairs=pairs,
-            archives={key: {k: value[k] for k in ('archive', 'entries', 'fileBytes')} | ({'summary': value['summary']} if 'summary' in value else {})
-                      for key, value in bundle.items()},
+            archives={key: {k: value[k] for k in ('archive', 'entries', 'fileBytes')} |
+                      {'requiredFiles': value.get('required', value['files'])} |
+                      ({'summary': value['summary']} if 'summary' in value else {})
+                      for key, value in bundle.items() if key != 'debug'},
+            debugArchive={k: bundle['debug'][k] for k in ('archive', 'entries', 'fileBytes')},
             nativeVersionChecked=run_smoke, androidRuntimeQualified=False, sqlExecuted=False, gameplayQualified=False)
-        for key, value in bundle.items():
-            (output / f'{key}-inventory.json').write_text(json.dumps(value['files'], indent=1, sort_keys=True) + '\n')
+        (output / 'debug-inventory.json').write_text(json.dumps(bundle['debug']['files'], indent=1, sort_keys=True) + '\n')
         (output / 'profile-bundle.json').write_text(json.dumps(descriptor, indent=2, sort_keys=True) + '\n')
         return descriptor
     finally:

@@ -241,7 +241,7 @@ def setup_database(state: Path, socket_path: Path | None, version: str, timeout:
     result = dict(formatVersion=1, scope=SCOPE + '-database', serverRevision=revision, mysqlUuid=receipt['uuid'],
                   appliedUpdates=counts, tables=tables, realm=realm_operation, account=account_operation,
                   sqlPolicy='esteria-image-dbimport-all-updates', programs=identity(PROGRAMS / 'bin/dbimport'),
-                  contentInventory=identity(CONTENT / '.esteria-content-inventory.json') if (CONTENT / '.esteria-content-inventory.json').is_file() else None,
+                  contentInventory=identity(CONTENT / 'metadata/content-inventory.json'),
                   dbimportLogSha256=identity(log)['sha256'], gameplayQualified=False)
     atomic_json(state / 'esteria-database.json', result)
     shutil.rmtree(run, ignore_errors=True)
