@@ -7,7 +7,7 @@ pinned by profiles/esteria/sources.lock.json and that workflow's protocol report
 - server-programs-runtime-arm64.tar.gz: stripped authserver, worldserver and dbimport, their
   .conf.dist files, module configuration templates, notices and build provenance;
 - server-extractors-runtime-arm64.tar.gz: the four stripped map tools;
-- server-content.tar.gz: the SQL the Esteria install uses (data/sql base, updates and custom,
+- server-content.tar.gz: the SQL the Esteria install uses (data/sql base, updates, custom and archive,
   every module's data/sql, the unpacked Manastorm item rows), the Eluna scripts the Esteria
   image installs, and the Esteria server DBC bundle with its manifest;
 - server-debug-arm64.tar.gz: the separated debug information (a companion, not for the APK);
@@ -42,7 +42,8 @@ PROFILE = 'esteria-custom'
 PROGRAMS = ('authserver', 'worldserver', 'dbimport')
 EXTRACTORS = ('map_extractor', 'vmap4_extractor', 'vmap4_assembler', 'mmaps_generator')
 AARCH64 = 183
-SQL_ROOTS = ('data/sql/base', 'data/sql/updates', 'data/sql/custom')
+# The directories AzerothCore's updater includes (updates_include): released, pending, custom and archived.
+SQL_ROOTS = ('data/sql/base', 'data/sql/updates', 'data/sql/custom', 'data/sql/archive')
 LUA_SOURCE = 'modules/mod-worgoblin-high-elf/lua_scripts'
 MANASTORM = 'data/server/manastorm'
 MANASTORM_ITEMS = 'modules/mod-manastorm-endless/data/sql/db-world/base/0000_manastorm_items.sql'

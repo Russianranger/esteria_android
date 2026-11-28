@@ -61,7 +61,7 @@ class EsteriaBundleTests(unittest.TestCase):
         self.assertEqual(selected[bundle.MANASTORM_ITEMS].read_bytes(), b'INSERT INTO item_template VALUES (1);')
         self.assertIn('lua_scripts/racials.lua', selected)
         self.assertIn('data/server/esteria-dbc-20261117.tar.gz', selected)
-        self.assertNotIn('data/sql/archive/db_world/old.sql', selected)
+        self.assertIn('data/sql/archive/db_world/old.sql', selected)
         self.assertNotIn('data/sql/updates/README.md', selected)
         self.assertEqual((summary['pendingWorldUpdates'], summary['dbcFiles'], summary['mmapVersion']), (1, 2, 20))
 
