@@ -75,6 +75,8 @@ on:
       - 'tools/fetch_local_server_profile.py'
       - 'tests/test_public_local_server_profile.py'
       - '.github/workflows/android-local-game-profile.yml'
+      - 'profiles/esteria/bundle.lock.json'
+      - 'tools/acquire_esteria_bundle.py'
 permissions:
   contents: read
   actions: read

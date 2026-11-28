@@ -2,12 +2,17 @@ name: Esteria profile server bundle
 # Packages one finished "Esteria profile server build" run into the install-only archives the
 # app installs for the Esteria profile (tools/esteria_profile_bundle.py). Runs on native ARM64 so
 # the stripped programs can be run once with --version. No SQL or game server is run.
+# Dispatch it with build_run, or push profiles/esteria/bundle-request.json ({"buildRun": <id>}):
+# a workflow that exists only on this branch cannot be dispatched by file name.
 on:
   workflow_dispatch:
     inputs:
       build_run:
         description: Run id of a successful Esteria profile server build
         required: true
+  push:
+    branches: [multi-profile]
+    paths: ['profiles/esteria/bundle-request.json']
 permissions:
   contents: read
   actions: read
@@ -20,9 +25,17 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
-      BUILD_RUN: ${{ inputs.build_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Take the build run from the dispatch or the pushed request
+        env:
+          REQUESTED: ${{ inputs.build_run }}
+        run: |
+          set -euo pipefail
+          BUILD_RUN="${REQUESTED:-}"
+          if [ -z "$BUILD_RUN" ]; then BUILD_RUN=$(jq -r .buildRun profiles/esteria/bundle-request.json); fi
+          [[ "$BUILD_RUN" =~ ^[0-9]{6,20}$ ]] || { echo "invalid build run: $BUILD_RUN"; exit 2; }
+          echo "BUILD_RUN=$BUILD_RUN" >> "$GITHUB_ENV"
       - name: Install the build host's runtime libraries and binutils
         run: |
           sudo apt-get update
