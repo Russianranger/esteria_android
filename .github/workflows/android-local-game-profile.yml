@@ -680,7 +680,8 @@ jobs:
           assert {path.name for path in target.iterdir()}=={
               'coherent-release-apk.json','release-manifest.json','unsigned-release-package.json'}
           assert all(path.is_file() and path.stat().st_size<=2<<20 for path in target.iterdir())
-          assert apk.stat().st_size+sum(path.stat().st_size for path in target.iterdir())<500_000_000, 'release-apk-and-evidence-must-fit-bounded-artifact'
+          # The multi-profile build also carries the Esteria profile's server archives (about 225 MB).
+          assert apk.stat().st_size+sum(path.stat().st_size for path in target.iterdir())<900_000_000, 'release-apk-and-evidence-must-fit-bounded-artifact'
           PY
       - name: Retain the separately verified unsigned release APK and bounded release proof
         if: steps.release_verified.outcome == 'success'
