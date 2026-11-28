@@ -247,10 +247,32 @@ jobs:
       - name: Restore all four exact public server providers through their frozen source recipe
         if: needs.selection.outputs.server_source == 'public-release'
         run: |
-          env -u GITHUB_TOKEN -u GH_TOKEN python3 tools/fetch_local_server_profile.py acquire \
-            --packaging-source "$GITHUB_WORKSPACE/server-source-packaging" \
-            --output "$RUNNER_TEMP/server-public-inputs" --providers "$RUNNER_TEMP/public-server-providers" \
-            > out/coherent-evidence/public-server-acquisition.json
+          # The frozen readback is deliberately anonymous, so it shares the runner
+          # address's unauthenticated API allowance with other tenants. It needs
+          # about 14 requests: wait for a reset instead of failing on a spent
+          # allowance. /rate_limit itself does not consume the allowance.
+          allowance() {
+            env -u GITHUB_TOKEN -u GH_TOKEN curl -sS --max-time 20 https://api.github.com/rate_limit |
+              python3 -c 'import json,sys; c=json.load(sys.stdin)["resources"]["core"]; print(c["remaining"], c["reset"], c["limit"])'
+          }
+          tag=$(python3 -c 'import json; print(json.load(open("runtime/server-components-publication/dependency-release.lock.json"))["tag"])')
+          for attempt in 1 2 3; do
+            read -r remaining reset limit < <(allowance || echo "0 $(( $(date +%s) + 120 )) unknown")
+            echo "attempt $attempt: anonymous API allowance $remaining of $limit, resets $(date -u -d "@$reset" +%H:%M:%SZ); $(df -h --output=avail "$RUNNER_TEMP" | tail -1 | tr -d ' ') free"
+            if [ "$remaining" -lt 16 ]; then
+              pause=$(( reset - $(date +%s) + 5 )); [ "$pause" -lt 5 ] && pause=5; [ "$pause" -gt 3600 ] && pause=3600
+              echo "waiting ${pause}s for the anonymous allowance to reset"; sleep "$pause"
+            fi
+            rm -rf "$RUNNER_TEMP/server-public-inputs" "$RUNNER_TEMP/public-server-providers"
+            if env -u GITHUB_TOKEN -u GH_TOKEN python3 tools/fetch_local_server_profile.py acquire \
+                --packaging-source "$GITHUB_WORKSPACE/server-source-packaging" \
+                --output "$RUNNER_TEMP/server-public-inputs" --providers "$RUNNER_TEMP/public-server-providers" \
+                > out/coherent-evidence/public-server-acquisition.json; then
+              exit 0
+            fi
+            echo "attempt $attempt failed; anonymous release lookup answers HTTP $(env -u GITHUB_TOKEN -u GH_TOKEN curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          done
+          exit 1
       - name: Acquire qualified complete stock server sources and debug pairs before other large inputs
         if: needs.selection.outputs.server_source == 'retained-actions'
         env:
