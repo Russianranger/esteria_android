@@ -177,7 +177,7 @@ jobs:
       actions: read
     env:
       # multi-profile test candidates advance over the published v29 so they can be signed as an in-place update.
-      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/multi-profile' && '31') || '29' }}
+      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/multi-profile' && '32') || '29' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -375,6 +375,14 @@ jobs:
         run: |
           (set +o pipefail; yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null)
           sdkmanager --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' 'cmake;3.22.1'
+      - name: Acquire the pinned Esteria profile bundle
+        if: github.ref == 'refs/heads/multi-profile' && hashFiles('profiles/esteria/bundle.lock.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/acquire_esteria_bundle.py --output "$RUNNER_TEMP/esteria-bundle" | tee out/coherent-evidence/esteria-bundle.json
+          echo "ESTERIA_BUNDLE_DIR=$RUNNER_TEMP/esteria-bundle" >> "$GITHUB_ENV"
       - name: Clean profile, test core behavior, compile native ARM64 and lint combined app
         run: |
           set -o pipefail
@@ -392,7 +400,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" 2>&1 | tee out/coherent-logs/gradle.log
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} 2>&1 | tee out/coherent-logs/gradle.log
       - name: Exercise actual SDK signing and isolated package identities with an explicit disposable fixture key
         run: |
           umask 077
@@ -451,6 +459,9 @@ jobs:
           renderer_args=()
           if [ -n "${STOCK_RENDERER_SOURCE_PACKAGE:-}" ]; then
             renderer_args=(--stock-renderer-provider "$BUILD_CLIENT_PROVIDER")
+          fi
+          if [ -n "${ESTERIA_BUNDLE_DIR:-}" ]; then
+            renderer_args+=(--esteria-bundle "$ESTERIA_BUNDLE_DIR")
           fi
           python3 tools/verify_wine_cohort_apk.py "${renderer_args[@]}" \
             --apk app/build/outputs/apk/debug/app-debug.apk \
@@ -586,7 +597,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" 2>&1 | tee out/coherent-logs/gradle-release.log
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} 2>&1 | tee out/coherent-logs/gradle-release.log
       - name: Verify release provider bytes and nondebug unsigned APK identity without a key
         id: release_verified
         run: |
@@ -594,6 +605,9 @@ jobs:
           renderer_args=()
           if [ -n "${STOCK_RENDERER_SOURCE_PACKAGE:-}" ]; then
             renderer_args=(--stock-renderer-provider "$BUILD_CLIENT_PROVIDER")
+          fi
+          if [ -n "${ESTERIA_BUNDLE_DIR:-}" ]; then
+            renderer_args+=(--esteria-bundle "$ESTERIA_BUNDLE_DIR")
           fi
           python3 tools/verify_wine_cohort_apk.py "${renderer_args[@]}" \
             --apk app/build/outputs/apk/release/app-release-unsigned.apk \

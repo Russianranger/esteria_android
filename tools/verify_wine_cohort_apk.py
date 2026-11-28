@@ -120,6 +120,14 @@ def complete(args):
             if path.is_file():expected.add('assets/'+str(path.relative_to(directory/'assets')))
     expected.update({'assets/'+directory+'/'+name for directory,names in combined.HELPER_SETS.items()
         for name in (*names,'manifest.json')})
+    esteria=getattr(args,'esteria_bundle',None)
+    if esteria is not None:
+        # The optional Esteria profile: its descriptor, its lock and the three archives, stored as the descriptor pins.
+        descriptor=json.loads(release.client.small(esteria/'profile-bundle.json'))
+        expected.update({'assets/profiles/esteria-custom/'+name for name in ('profile-bundle.json','sources.lock.json',
+            'server-programs.archive','server-content.archive','server-extractors.archive')})
+        proof['esteriaProfile']=dict(serverRevision=descriptor['serverRevision'],clientRevision=descriptor['clientRevision'],
+            descriptor=release.client.identity(esteria/'profile-bundle.json'))
     expected.update({'assets/'+name for name in ('sources.lock.json','runtime-sources.lock.json','x11-runtime.lock.json',
         'runtime.properties','notices/ESTERIA-GPL-3.0.txt','notices/FTA-MIT-LICENSE.txt',
         'notices/LLVM-RUNTIME-NOTICE.txt','notices/NDK-28.2.13676358-NOTICE.txt','notices/NDK-SYSROOT-NOTICE.txt')})
@@ -155,6 +163,7 @@ def main():
     parser.add_argument('--playerbots-programs-provider',type=Path)
     parser.add_argument('--data-tools-provider',type=Path)
     parser.add_argument('--stock-renderer-provider',type=Path)
+    parser.add_argument('--esteria-bundle',type=Path,help='Esteria profile bundle directory packaged with -PesteriaProfileBundleDir')
     args=parser.parse_args();require(not args.output.exists(),'cohort-apk-evidence-output-exists')
     result=complete(args)
     release.wine.write_new(args.output,release.encoded(result));print(json.dumps(result,indent=2))
