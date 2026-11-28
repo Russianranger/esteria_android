@@ -50,7 +50,8 @@ MANASTORM_ITEMS = 'modules/mod-manastorm-endless/data/sql/db-world/base/0000_man
 DBC_BUNDLE = 'data/server'
 CONTENT_INVENTORY = 'metadata/content-inventory.json'
 NOTICE_NAMES = re.compile(r'^(LICEN[CS]E|COPYING|NOTICE|AUTHORS)(\.[A-Za-z0-9]+)?$', re.I)
-MAX_FILE = 256 << 20
+MAX_FILE = 256 << 20  # a file the device installs
+MAX_DEBUG_FILE = 8 << 30  # split debug information, kept as an artifact and never installed
 
 
 def require(condition, reason):
@@ -94,8 +95,9 @@ def regular_files(root: Path):
             yield path
 
 
-def write_archive(output: Path, files: dict[str, Path], executable=lambda name: False) -> dict:
+def write_archive(output: Path, files: dict[str, Path], executable=lambda name: False, maximum: int | None = None) -> dict:
     """files maps archive names to source paths. Returns the inventory."""
+    maximum = MAX_FILE if maximum is None else maximum
     inventory, total = {}, 0
     with output.open('xb') as raw:
         with gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=0, compresslevel=6) as compressed:
@@ -103,7 +105,7 @@ def write_archive(output: Path, files: dict[str, Path], executable=lambda name: 
                 for name in sorted(files):
                     source = files[name]; safe(name)
                     row = identity(source)
-                    require(row['bytes'] <= MAX_FILE, f'{name}: file too large')
+                    require(row['bytes'] <= maximum, f'{name}: file too large')
                     row['mode'] = 0o555 if executable(name) else 0o444
                     info = tarfile.TarInfo(name)
                     info.size, info.mode, info.uid, info.gid, info.mtime, info.uname, info.gname = row['bytes'], row['mode'], 0, 0, 0, '', ''
@@ -285,7 +287,7 @@ def build(install: Path, server: Path, lock_path: Path, protocol: Path, build_ru
         bundle['content']['required'] = {name: bundle['content']['files'][name]
                                          for name in (CONTENT_INVENTORY, DBC_BUNDLE + '/manifest.json')}
         debug = {f'debug/{n}.debug': work / (n + '.debug') for n in PROGRAMS + EXTRACTORS}
-        bundle['debug'] = write_archive(output / 'server-debug-arm64.tar.gz', debug)
+        bundle['debug'] = write_archive(output / 'server-debug-arm64.tar.gz', debug, maximum=MAX_DEBUG_FILE)
         descriptor = dict(formatVersion=1, scope='esteria-profile-server-bundle', profile=PROFILE,
             serverRevision=revision, clientRevision=lock['sources']['client']['commit'],
             sourceLockSha256=identity(lock_path)['sha256'], compatibility=lock['compatibility'], buildRun=build_run,

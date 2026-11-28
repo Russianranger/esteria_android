@@ -102,6 +102,22 @@ class EsteriaBundleTests(unittest.TestCase):
                 bundle.safe(name)
 
 
+class ArchiveLimitTests(unittest.TestCase):
+    def test_installed_archives_bound_each_file_and_debug_archives_allow_large_debug_information(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            big = write(root, 'big.debug', b'x' * 2048)
+            original = bundle.MAX_FILE
+            bundle.MAX_FILE = 1024
+            try:
+                with self.assertRaisesRegex(ValueError, 'file too large'):
+                    bundle.write_archive(root / 'installed.tar.gz', {'bin/big': big})
+                row = bundle.write_archive(root / 'debug.tar.gz', {'debug/big.debug': big}, maximum=bundle.MAX_DEBUG_FILE)
+                self.assertEqual(row['files']['debug/big.debug']['bytes'], 2048)
+            finally:
+                bundle.MAX_FILE = original
+
+
 class NativeSmokeTests(unittest.TestCase):
     def test_dbimport_is_smoked_with_help_because_it_loads_its_configuration_for_version(self):
         import sys
