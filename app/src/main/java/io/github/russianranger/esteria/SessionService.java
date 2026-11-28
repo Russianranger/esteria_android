@@ -62,6 +62,9 @@ import io.github.russianranger.esteria.runtime.GuestBridgeSetup;
 import io.github.russianranger.esteria.runtime.ProotProcess;
 import io.github.russianranger.esteria.runtime.ClientRuntimeSetup;
 import io.github.russianranger.esteria.runtime.ClientLaunchSetup;
+import io.github.russianranger.esteria.runtime.EsteriaProfileSetup;
+import io.github.russianranger.esteria.runtime.EsteriaServer;
+import io.github.russianranger.esteria.runtime.ServerDatabaseService;
 import io.github.russianranger.esteria.runtime.ShaderToolsSetup;
 import io.github.russianranger.esteria.runtime.ShaderSetup;
 import io.github.russianranger.esteria.runtime.TurnipSetup;
@@ -1022,7 +1025,7 @@ public final class SessionService extends Service {
             if(terrain==null)throw new IOException("Stock 3.3.5a has no prepared world on this device. Prepare it in the stock profile, or install maps from Data.zip.");
             status="Copying terrain from the Stock 3.3.5a world (no download) and adding the Esteria DBCs…";
         } else if("archive".equals(source)&&archive!=null) {
-            Path staging=GuestHelperAssets.directory(root,"server-data-work/esteria-terrain-import");
+            Path staging=EsteriaServer.terrainImport(root);
             zip=staging.resolve("Data.zip");
             Path partial=staging.resolve("Data.zip.partial");
             Files.deleteIfExists(partial);

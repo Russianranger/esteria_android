@@ -48,6 +48,8 @@ public final class EsteriaServer {
 
     public static Path work(Path root) throws IOException { return GuestHelperAssets.directory(root, "state/server-work"); }
     public static Path worldStore(Path root) throws IOException { return GuestHelperAssets.directory(root, "server-data-work/esteria-world"); }
+    /** Private staging for a Data.zip the owner picked; removed after its terrain is installed. */
+    public static Path terrainImport(Path root) throws IOException { return GuestHelperAssets.directory(root, "server-data-work/esteria-terrain-import"); }
 
     /** The current composed world data generation, or null when none was published yet. */
     public static Path currentWorld(Path root) throws IOException {
