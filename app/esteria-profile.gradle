@@ -1,0 +1,71 @@
+// Esteria custom profile: its guest helper set (always packaged; it starts nothing) and, when
+// -PesteriaProfileBundleDir names a verified bundle from tools/esteria_profile_bundle.py, the
+// profile's server archives with the descriptor SHA-256 compiled in. Without a bundle the
+// profile can be selected but reports that this build does not include it.
+def esteriaHelpers = ['esteria_server.py', 'mysql_bootstrap.py', 'provision_local_realm.py', 'provision_local_account.py',
+    'owned_process_group.py']
+def esteriaHelperAssets = layout.buildDirectory.dir('generated/esteriaServerHelpers')
+def packageEsteriaHelpers = tasks.register('packageEsteriaServerHelpers') {
+    def sources = esteriaHelpers.collect { rootProject.file('runtime/' + it) }
+    inputs.files(sources); outputs.dir(esteriaHelperAssets)
+    doLast {
+        def directory = new File(esteriaHelperAssets.get().asFile, 'esteria-server'); delete directory; directory.mkdirs()
+        def records = new TreeMap()
+        esteriaHelpers.each { name ->
+            byte[] bytes = rootProject.file('runtime/' + name).bytes
+            if (bytes.length == 0 || bytes.length > 131072) throw new GradleException('Unexpected Esteria helper size: ' + name)
+            new File(directory, name).bytes = bytes
+            records[name] = [bytes: bytes.length, sha256: java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()]
+        }
+        new File(directory, 'manifest.json').text = groovy.json.JsonOutput.toJson([formatVersion: 1, files: records]) + '\n'
+    }
+}
+android.sourceSets.main.assets.srcDir(esteriaHelperAssets)
+tasks.named('preBuild').configure { dependsOn packageEsteriaHelpers }
+
+def esteriaBundle = providers.gradleProperty('esteriaProfileBundleDir').orNull
+def esteriaDescriptorHash = ''
+def esteriaServerRevision = ''
+def esteriaClientRevision = ''
+if (esteriaBundle) {
+    def bundle = file(esteriaBundle)
+    def descriptorFile = new File(bundle, 'profile-bundle.json')
+    if (!descriptorFile.isFile()) throw new GradleException('Esteria profile bundle has no profile-bundle.json')
+    def descriptor = new groovy.json.JsonSlurper().parse(descriptorFile)
+    if (descriptor.formatVersion != 1 || descriptor.scope != 'esteria-profile-server-bundle' || descriptor.profile != 'esteria-custom' ||
+            descriptor.androidRuntimeQualified != false || descriptor.gameplayQualified != false || descriptor.sqlExecuted != false)
+        throw new GradleException('Unexpected Esteria profile bundle descriptor')
+    def lock = new groovy.json.JsonSlurper().parse(rootProject.file('profiles/esteria/sources.lock.json'))
+    if (descriptor.serverRevision != lock.sources.server.commit || descriptor.clientRevision != lock.sources.client.commit ||
+            descriptor.sourceLockSha256 != java.security.MessageDigest.getInstance('SHA-256').digest(rootProject.file('profiles/esteria/sources.lock.json').bytes).encodeHex().toString())
+        throw new GradleException('Esteria profile bundle was built from another profile lock')
+    esteriaDescriptorHash = java.security.MessageDigest.getInstance('SHA-256').digest(descriptorFile.bytes).encodeHex().toString()
+    esteriaServerRevision = descriptor.serverRevision
+    esteriaClientRevision = descriptor.clientRevision
+    def esteriaAssets = layout.buildDirectory.dir('generated/esteriaProfile')
+    def archives = [programs: 'server-programs', content: 'server-content', extractors: 'server-extractors']
+    def stageEsteria = tasks.register('stageEsteriaProfileBundle') {
+        inputs.dir(bundle); outputs.dir(esteriaAssets)
+        doLast {
+            def target = new File(esteriaAssets.get().asFile, 'profiles/esteria-custom'); delete target; target.mkdirs()
+            new File(target, 'profile-bundle.json').bytes = descriptorFile.bytes
+            new File(target, 'sources.lock.json').bytes = rootProject.file('profiles/esteria/sources.lock.json').bytes
+            archives.each { key, asset ->
+                def pin = descriptor.archives[key].archive
+                def source = new File(bundle, pin.file)
+                if (!source.isFile() || source.length() != pin.bytes) throw new GradleException('Esteria ' + key + ' archive missing or resized')
+                def digest = java.security.MessageDigest.getInstance('SHA-256')
+                source.withInputStream { input -> byte[] block = new byte[1 << 20]; int count; while ((count = input.read(block)) > 0) digest.update(block, 0, count) }
+                if (digest.digest().encodeHex().toString() != pin.sha256) throw new GradleException('Esteria ' + key + ' archive differs from its descriptor')
+                java.nio.file.Files.copy(source.toPath(), new File(target, asset + '.archive').toPath())
+            }
+        }
+    }
+    android.sourceSets.main.assets.srcDir(esteriaAssets)
+    android.androidResources.noCompress += ['archive']
+    tasks.named('preBuild').configure { dependsOn stageEsteria }
+}
+android.defaultConfig.buildConfigField 'boolean', 'ESTERIA_PROFILE_PACKAGED', esteriaBundle ? 'true' : 'false'
+android.defaultConfig.buildConfigField 'String', 'ESTERIA_BUNDLE_SHA256', '"' + esteriaDescriptorHash + '"'
+android.defaultConfig.buildConfigField 'String', 'ESTERIA_SERVER_REVISION', '"' + esteriaServerRevision + '"'
+android.defaultConfig.buildConfigField 'String', 'ESTERIA_CLIENT_REVISION', '"' + esteriaClientRevision + '"'

@@ -211,6 +211,7 @@ if (guestBridgeProvider) {
 }
 
 apply from: 'server-data.gradle'
+apply from: 'esteria-profile.gradle'
 apply from: 'server-session.gradle'
 
 apply from: 'server-data-tools.gradle'
