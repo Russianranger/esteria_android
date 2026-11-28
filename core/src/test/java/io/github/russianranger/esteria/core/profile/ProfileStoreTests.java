@@ -1,0 +1,165 @@
+package io.github.russianranger.esteria.core.profile;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * Host checks for profile switching: each profile's private state is parked and restored
+ * by rename with its bytes unchanged, shared runtimes stay in place, an interrupted switch
+ * finishes from its journal, and conflicting copies stop the switch without moving anything.
+ * Temporary directories only; this is not device evidence.
+ */
+public final class ProfileStoreTests {
+    public static void main(String[] args) throws Exception {
+        freshInstallStartsAsStockAndSwitchesBothWays();
+        interruptedParkingFinishesOnRecovery();
+        interruptedRestoringFinishesOnRecovery();
+        conflictingParkedCopyStopsBeforeMoving();
+        busyGuardAndBadRecordsMoveNothing();
+        System.out.println("ProfileStoreTests passed");
+    }
+
+    private static void freshInstallStartsAsStockAndSwitchesBothWays() throws Exception {
+        Path root = temporary();
+        check(new ProfileStore(root).active() == ServerProfile.STOCK, "fresh storage is stock");
+        write(root, "game/generations/a/data/Data/common.MPQ", "stock client");
+        write(root, "state/server-settings/world-settings.tsv", "stock settings");
+        write(root, "db/0123456789abcdef/mysql/ibdata1", "stock database");
+        write(root, "server-data-work/server-data/generations/k/data/maps/0003238.map", "stock map");
+        write(root, "runtimes/server-programs-arm64/current", "stock programs");
+        write(root, "runtimes/wine-arm64/current", "shared wine");
+        write(root, "runtime-embedded-cache/abc.archive", "shared cache");
+        Map<String, String> stock = tree(root);
+        ProfileStore store = new ProfileStore(root);
+        check(store.activate(ServerProfile.ESTERIA, () -> { }) == ServerProfile.ESTERIA, "switch to Esteria");
+        check(new ProfileStore(root).active() == ServerProfile.ESTERIA, "selection persists");
+        for (String component : ProfileStore.COMPONENTS)
+            check(!Files.exists(root.resolve(component), LinkOption.NOFOLLOW_LINKS), "stock " + component + " parked");
+        check(read(root, "runtimes/wine-arm64/current").equals("shared wine"), "shared runtime stays live");
+        check(read(root, "runtime-embedded-cache/abc.archive").equals("shared cache"), "shared cache stays live");
+        check(read(root, "profiles/stock-3.3.5a/db/0123456789abcdef/mysql/ibdata1").equals("stock database"), "stock database parked intact");
+        check(store.parked(ServerProfile.STOCK).size() == 5 && store.parked(ServerProfile.ESTERIA).isEmpty(), "parked inventory");
+        write(root, "game/generations/e/data/Data/patch-Esteria.MPQ", "esteria client");
+        write(root, "state/server-settings/world-settings.tsv", "esteria settings");
+        Map<String, String> esteria = tree(root);
+        check(store.activate(ServerProfile.STOCK, () -> { }) == ServerProfile.STOCK, "switch back to stock");
+        check(tree(root).entrySet().containsAll(stock.entrySet()), "stock state restored byte for byte");
+        check(!Files.exists(root.resolve("profiles/stock-3.3.5a")), "empty stock parking removed");
+        check(read(root, "profiles/esteria-custom/state/server-settings/world-settings.tsv").equals("esteria settings"), "Esteria parked");
+        check(store.activate(ServerProfile.ESTERIA, () -> { }) == ServerProfile.ESTERIA, "switch to Esteria again");
+        Map<String, String> again = tree(root);
+        for (Map.Entry<String, String> entry : esteria.entrySet())
+            if (!entry.getKey().startsWith("profiles/")) check(entry.getValue().equals(again.get(entry.getKey())), "Esteria restored " + entry.getKey());
+        check(store.activate(ServerProfile.ESTERIA, () -> { }) == ServerProfile.ESTERIA, "same profile is a no-op");
+    }
+
+    private static void interruptedParkingFinishesOnRecovery() throws Exception {
+        Path root = temporary();
+        write(root, "game/x", "stock game"); write(root, "state/y", "stock state"); write(root, "db/z", "stock db");
+        ProfileStore crashing = new ProfileStore(root, (phase, component) -> {
+            if (phase.equals("parking") && component.equals("state")) throw new IOException("simulated power loss");
+        });
+        expectFailure(() -> crashing.activate(ServerProfile.ESTERIA, () -> { }), "simulated power loss");
+        check(Files.exists(root.resolve(ProfileStore.JOURNAL)), "journal kept after interruption");
+        check(Files.exists(root.resolve("db/z")) && !Files.exists(root.resolve("game")), "interrupted mid-parking");
+        ProfileStore recovered = new ProfileStore(root);
+        check(recovered.active() == ServerProfile.ESTERIA, "recovery finishes the switch");
+        check(!Files.exists(root.resolve(ProfileStore.JOURNAL)), "journal removed");
+        check(read(root, "profiles/stock-3.3.5a/db/z").equals("stock db") && read(root, "profiles/stock-3.3.5a/state/y").equals("stock state"),
+                "every stock component parked");
+    }
+
+    private static void interruptedRestoringFinishesOnRecovery() throws Exception {
+        Path root = temporary();
+        write(root, "game/x", "stock game");
+        ProfileStore store = new ProfileStore(root);
+        store.activate(ServerProfile.ESTERIA, () -> { });
+        write(root, "game/e", "esteria game"); write(root, "db/e", "esteria db");
+        ProfileStore crashing = new ProfileStore(root, (phase, component) -> {
+            if (phase.equals("restoring")) throw new IOException("simulated restore crash");
+        });
+        expectFailure(() -> crashing.activate(ServerProfile.STOCK, () -> { }), "simulated restore crash");
+        check(read(root, "game/x").equals("stock game") && !Files.exists(root.resolve("db")), "interrupted after first restore");
+        check(new ProfileStore(root).active() == ServerProfile.STOCK, "recovery completes restore");
+        check(read(root, "profiles/esteria-custom/db/e").equals("esteria db"), "Esteria state parked intact");
+    }
+
+    private static void conflictingParkedCopyStopsBeforeMoving() throws Exception {
+        Path root = temporary();
+        write(root, "game/x", "live stock");
+        write(root, "profiles/stock-3.3.5a/game/x", "older parked stock");
+        Map<String, String> before = tree(root);
+        expectFailure(() -> new ProfileStore(root).activate(ServerProfile.ESTERIA, () -> { }), "already exist");
+        check(tree(root).equals(before) && !Files.exists(root.resolve(ProfileStore.JOURNAL)), "conflict moves nothing");
+    }
+
+    private static void busyGuardAndBadRecordsMoveNothing() throws Exception {
+        Path root = temporary();
+        write(root, "game/x", "stock");
+        Map<String, String> before = tree(root);
+        expectFailure(() -> new ProfileStore(root).activate(ServerProfile.ESTERIA, () -> { throw new IOException("game is running"); }),
+                "game is running");
+        check(tree(root).equals(before), "busy guard moves nothing");
+        Files.write(root.resolve(ProfileStore.JOURNAL), "format=2\nfrom=stock-3.3.5a\nto=esteria-custom\nphase=parking\n".getBytes(StandardCharsets.US_ASCII));
+        expectFailure(() -> new ProfileStore(root).active(), "Unsupported profile switch journal");
+        check(read(root, "game/x").equals("stock"), "unsupported journal moves nothing");
+        Files.delete(root.resolve(ProfileStore.JOURNAL));
+        Files.write(root.resolve(ProfileStore.SELECTION), "format=1\nactive=turtle\n".getBytes(StandardCharsets.US_ASCII));
+        expectFailure(() -> new ProfileStore(root).active(), "Unknown server profile");
+        Files.delete(root.resolve(ProfileStore.SELECTION));
+        Path linkRoot = temporary();
+        Files.createDirectories(linkRoot.resolve("elsewhere"));
+        Files.createSymbolicLink(linkRoot.resolve("game"), linkRoot.resolve("elsewhere"));
+        expectFailure(() -> new ProfileStore(linkRoot).activate(ServerProfile.ESTERIA, () -> { }), "symbolic link");
+        check(Files.isSymbolicLink(linkRoot.resolve("game")), "linked component left alone");
+    }
+
+    interface Action { void run() throws Exception; }
+
+    private static void expectFailure(Action action, String text) throws Exception {
+        try { action.run(); }
+        catch (IOException expected) {
+            check(expected.getMessage() != null && expected.getMessage().contains(text), "expected '" + text + "', got " + expected.getMessage());
+            return;
+        }
+        throw new AssertionError("expected failure: " + text);
+    }
+
+    private static Path temporary() throws IOException {
+        return Files.createTempDirectory("profile-store").toRealPath();
+    }
+
+    private static void write(Path root, String name, String text) throws IOException {
+        Path path = root.resolve(name);
+        Files.createDirectories(path.getParent());
+        Files.write(path, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String read(Path root, String name) throws IOException {
+        return new String(Files.readAllBytes(root.resolve(name)), StandardCharsets.UTF_8);
+    }
+
+    private static Map<String, String> tree(Path root) throws IOException {
+        Map<String, String> files = new TreeMap<>();
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                String name = root.relativize(file).toString();
+                if (!name.equals(ProfileStore.SELECTION)) files.put(name, new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return files;
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

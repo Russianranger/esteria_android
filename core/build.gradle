@@ -260,3 +260,13 @@ tasks.register('linkedClientTest', JavaExec) {
     maxHeapSize = '32m'
 }
 check.dependsOn linkedClientTest
+
+// Server profiles: park and restore each profile's private state by rename, finish an
+// interrupted switch from its journal, refuse conflicting copies. Temporary folders only.
+tasks.register('profileStoreTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.profile.ProfileStoreTests'
+    maxHeapSize = '32m'
+}
+check.dependsOn profileStoreTest

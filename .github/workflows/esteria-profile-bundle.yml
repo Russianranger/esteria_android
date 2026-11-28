@@ -1,0 +1,81 @@
+name: Esteria profile server bundle
+# Packages one finished "Esteria profile server build" run into the install-only archives the
+# app installs for the Esteria profile (tools/esteria_profile_bundle.py). Runs on native ARM64 so
+# the stripped programs can be run once with --version. No SQL or game server is run.
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Run id of a successful Esteria profile server build
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: esteria-profile-bundle-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: ${{ inputs.build_run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install the build host's runtime libraries and binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils libboost-all-dev libssl-dev libmysqlclient-dev libreadline-dev libbz2-dev zlib1g-dev
+      - name: Select the finished build run and its exact commit
+        id: build
+        run: |
+          set -euo pipefail
+          gh run view "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --json workflowName,conclusion,headSha,headBranch,attempt > build-run.json
+          python3 - <<'PY'
+          import json, os
+          run = json.load(open('build-run.json'))
+          assert run['workflowName'] == 'Esteria profile server build', run
+          assert run['conclusion'] == 'success', run
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('sha=' + run['headSha'] + '\n' + 'attempt=' + str(run['attempt']) + '\n')
+          PY
+          git fetch --depth 1 origin "$(jq -r .headSha build-run.json)"
+          git diff --exit-code "$(jq -r .headSha build-run.json)" -- profiles/esteria/sources.lock.json tools/esteria_profile_bundle.py tools/fetch_sources.py \
+            || echo "Packaging tool differs from the build commit; the lock must still match the build."
+          git diff --exit-code "$(jq -r .headSha build-run.json)" -- profiles/esteria/sources.lock.json
+      - name: Download the build's install tree and evidence
+        run: |
+          set -euo pipefail
+          mkdir -p inputs/install inputs/diagnostics
+          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" -n "esteria-profile-server-install-${{ steps.build.outputs.sha }}" -D inputs/install
+          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" -n "esteria-profile-server-diagnostics-${{ steps.build.outputs.sha }}" -D inputs/diagnostics
+          find inputs -maxdepth 3 | sort | head -60
+      - name: Prepare the pinned server source
+        run: python3 tools/fetch_sources.py server --lock profiles/esteria/sources.lock.json --output sources-esteria
+      - name: Package, read back and smoke the stripped programs
+        run: |
+          set -euo pipefail
+          install=inputs/install/server-install
+          [ -d "$install" ] || install=inputs/install
+          python3 tools/esteria_profile_bundle.py --install "$install" --server sources-esteria/server \
+            --protocol "$(find inputs/diagnostics -name protocol.json -path '*evidence*' | head -1)" \
+            --build-run "$BUILD_RUN.${{ steps.build.outputs.attempt }}" --smoke --output out/esteria-bundle
+          ls -l out/esteria-bundle
+          cp build-run.json out/esteria-bundle/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: esteria-profile-bundle-${{ steps.build.outputs.sha }}
+          path: |
+            out/esteria-bundle/*.json
+            out/esteria-bundle/server-programs-runtime-arm64.tar.gz
+            out/esteria-bundle/server-extractors-runtime-arm64.tar.gz
+            out/esteria-bundle/server-content.tar.gz
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: esteria-profile-debug-${{ steps.build.outputs.sha }}
+          path: out/esteria-bundle/server-debug-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 90
