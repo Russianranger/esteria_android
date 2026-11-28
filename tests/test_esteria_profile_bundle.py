@@ -102,5 +102,21 @@ class EsteriaBundleTests(unittest.TestCase):
                 bundle.safe(name)
 
 
+class NativeSmokeTests(unittest.TestCase):
+    def test_dbimport_is_smoked_with_help_because_it_loads_its_configuration_for_version(self):
+        import sys
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, accepted in (('authserver', '--version'), ('dbimport', '--help')):
+                program = write(root, name, '#!' + sys.executable + '\nimport sys\n'
+                                'ok = sys.argv[1:] == [%r]\nprint("ok" if ok else "Config::LoadFile: Failed open file")\n'
+                                'raise SystemExit(0 if ok else 1)\n' % accepted)
+                program.chmod(0o755)
+                self.assertEqual(bundle.smoke(program)['argument'], accepted)
+            (root / 'dbimport').write_text('#!' + sys.executable + '\nraise SystemExit(1)\n')
+            with self.assertRaisesRegex(ValueError, 'dbimport --help failed'):
+                bundle.smoke(root / 'dbimport')
+
+
 if __name__ == '__main__':
     unittest.main()

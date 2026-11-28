@@ -75,6 +75,8 @@ jobs:
             --protocol "$(find inputs/diagnostics -name protocol.json -path '*evidence*' | head -1)" \
             --build-run "$BUILD_RUN.${{ steps.build.outputs.attempt }}" --smoke --output out/esteria-bundle
           ls -l out/esteria-bundle
+          # The bundle lock pins profile-bundle.json; artifacts cannot be read back from every network.
+          sha256sum out/esteria-bundle/*
           cp build-run.json out/esteria-bundle/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -152,12 +152,18 @@ def notices(server: Path) -> dict[str, Path]:
     return selected
 
 
+# dbimport loads its configuration before it looks at --version; only --help exits first
+# (src/tools/dbimport/Main.cpp). The servers answer --version before any configuration.
+SMOKE_ARGUMENTS = {'dbimport': '--help'}
+
+
 def smoke(program: Path) -> dict:
-    result = subprocess.run([str(program), '--version'], capture_output=True, text=True, timeout=60,
+    argument = SMOKE_ARGUMENTS.get(program.name, '--version')
+    result = subprocess.run([str(program), argument], capture_output=True, text=True, timeout=60,
                             cwd=program.parent, env=dict(os.environ, LANG='C'))
     output = (result.stdout + result.stderr).strip()
-    require(result.returncode == 0 and output, f'{program.name} --version failed: {result.returncode} {output[:400]}')
-    return dict(exitCode=result.returncode, output=output[:2000])
+    require(result.returncode == 0 and output, f'{program.name} {argument} failed: {result.returncode} {output[:400]}')
+    return dict(argument=argument, exitCode=result.returncode, output=output[:2000])
 
 
 def content_files(server: Path, work: Path) -> tuple[dict[str, Path], dict]:
