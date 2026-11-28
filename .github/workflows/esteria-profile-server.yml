@@ -1,0 +1,206 @@
+name: Esteria profile server build
+# Compiles the custom-profile server pair pinned in profiles/esteria/sources.lock.json:
+# EsteriaWoW with the reproducible patches here, checked against the paired Esteria client layout.
+# The stock profile's pins and workflows are unchanged. Nothing here runs SQL or a game server.
+on:
+  workflow_dispatch:
+  push:
+    branches: [multi-profile]
+    paths:
+      - profiles/esteria/sources.lock.json
+      - patches/server/**
+      - tools/fetch_sources.py
+      - tools/verify_protocol.py
+      - tests/test_protocol.py
+      - .github/workflows/esteria-profile-server.yml
+permissions:
+  contents: read
+concurrency:
+  group: esteria-profile-server-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  server:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    env:
+      LOCK: profiles/esteria/sources.lock.json
+      SOURCES: sources-esteria
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-esteria
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 4G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_COMPRESS: 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install build dependencies
+        run: |
+          mkdir -p out/diagnostics out/evidence
+          sudo apt-get update
+          sudo apt-get install -y binutils ccache cmake ninja-build g++ libboost-all-dev libssl-dev libmysqlclient-dev mysql-client libreadline-dev libbz2-dev zlib1g-dev
+          dpkg-query -W > out/diagnostics/build-packages.txt
+          uname -a > out/diagnostics/build-host.txt
+          nproc > out/diagnostics/build-cpus.txt
+          free -b > out/diagnostics/build-memory.txt
+      - name: Identify exact cache environment and source inputs
+        id: cache-identity
+        shell: python
+        run: |
+          import hashlib, json, os, pathlib, platform, shutil, subprocess
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+          compiler = pathlib.Path(shutil.which('g++')).resolve()
+          environment = {
+              'platform': platform.machine(),
+              'os': pathlib.Path('/etc/os-release').read_text(),
+              'packages': pathlib.Path('out/diagnostics/build-packages.txt').read_text(),
+              'compiler_sha256': digest(compiler.read_bytes()),
+              'compiler_version': subprocess.check_output(['g++', '--version'], text=True),
+              'cmake_version': subprocess.check_output(['cmake', '--version'], text=True),
+          }
+          source = json.loads(pathlib.Path(os.environ['LOCK']).read_text())['sources']['server']
+          patches = digest(json.dumps({'submodules': source['submodules'], 'patches': source['patches']}, sort_keys=True).encode())
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('environment=' + digest(json.dumps(environment, sort_keys=True).encode()) +
+                           '\nsource=' + source['commit'] + '\npatches=' + patches + '\n')
+      - name: Restore compiler cache only from the same toolchain environment
+        id: cache-restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: esteria-ccache-v1-${{ steps.cache-identity.outputs.environment }}-${{ steps.cache-identity.outputs.source }}-${{ steps.cache-identity.outputs.patches }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            esteria-ccache-v1-${{ steps.cache-identity.outputs.environment }}-${{ steps.cache-identity.outputs.source }}-${{ steps.cache-identity.outputs.patches }}-
+            esteria-ccache-v1-${{ steps.cache-identity.outputs.environment }}-
+      - name: Prepare pinned sources
+        run: |
+          python3 tools/fetch_sources.py all --lock "$LOCK" --output "$SOURCES"
+          git -C "$SOURCES/server" rev-parse HEAD > out/evidence/server-revision.txt
+          git -C "$SOURCES/client" rev-parse HEAD > out/evidence/client-revision.txt
+      - name: Verify the paired client and server field layouts at 1000 quest slots
+        run: |
+          python3 -m unittest tests.test_protocol -v
+          python3 tools/verify_protocol.py --client "$SOURCES/client" --server "$SOURCES/server" \
+            --quest-slots 1000 --output out/evidence/protocol.json
+      - name: Compile the actual Eluna hook header without implicit precompiled includes
+        run: >-
+          g++ -std=c++20 -DELUNA_AZEROTHCORE -fsyntax-only
+          -I$SOURCES/server/src/common -I$SOURCES/server/src/common/Platform
+          -I$SOURCES/server/src/server/game/LuaEngine/hooks tests/native/eluna_hooks.cpp
+      - name: Configure ARM64 server
+        run: |
+          set -o pipefail
+          ccache --max-size=4G
+          ccache --zero-stats
+          cmake -S "$SOURCES/server" -B out/server -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/out/server-install \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_PROJECT_INCLUDE=${{ github.workspace }}/tests/srp6_reference.cmake \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DSCRIPTS=static -DMODULES=static -DAPPS_BUILD=all -DTOOLS_BUILD=all \
+            -DELUNA=ON -DLUA_VERSION=lua52 -DLUA_STATIC=ON -DNOPCH=1 \
+            2>&1 | tee out/diagnostics/configure.log
+      - name: Build reference programs used by later qualification
+        id: references
+        continue-on-error: true
+        run: |
+          if ! cmake --build out/server --parallel 3 --target esteria_srp_reference esteria_auth_srp_reference \
+              esteria_config_path_reference esteria_module_configs_reference esteria_playerbots_database_reference \
+              > out/diagnostics/reference-compile.log 2>&1; then
+            grep -n -A12 '^FAILED' out/diagnostics/reference-compile.log | head -200
+            tail -30 out/diagnostics/reference-compile.log
+            exit 1
+          fi
+      - name: Build with bounded concurrency
+        id: compile
+        run: |
+          ( while sleep 600; do tail -n 1 out/diagnostics/build.log 2>/dev/null | cut -c1-160; done ) &
+          progress=$!
+          if ! cmake --build out/server --parallel 3 > out/diagnostics/build.log 2>&1; then
+            kill "$progress" || true
+            grep -n -A16 '^FAILED' out/diagnostics/build.log | head -400
+            grep -n -B2 -A6 'error:' out/diagnostics/build.log | head -200
+            tail -40 out/diagnostics/build.log
+            exit 1
+          fi
+          kill "$progress" || true
+          tail -n 3 out/diagnostics/build.log
+      - name: Record compiler cache evidence
+        if: always() && steps.compile.outcome != 'skipped'
+        run: ccache --show-stats > out/diagnostics/ccache-statistics.txt
+      - name: Save partial compiler work after success or failure
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: always() && steps.compile.outcome != 'skipped'
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: esteria-ccache-v1-${{ steps.cache-identity.outputs.environment }}-${{ steps.cache-identity.outputs.source }}-${{ steps.cache-identity.outputs.patches }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Install build-only binaries and preserve notices
+        id: install
+        run: |
+          cmake --install out/server
+          cp "$LOCK" out/server-install/sources.lock.json
+          mkdir -p out/server-install/notices/EsteriaWoW
+          cp "$SOURCES/server/LICENSE" "$SOURCES/server/AUTHORS" out/server-install/notices/EsteriaWoW/
+          cp out/diagnostics/build-host.txt out/server-install/build-host.txt
+          cp out/diagnostics/build-packages.txt out/server-install/build-packages.txt
+          cp out/server/compile_commands.json out/server-compile-commands.json
+          find out/server-install -maxdepth 2 -type f -printf '%P %s\n' | sort > out/evidence/install-files.txt
+      - name: Retain the installed binaries before any later check
+        if: steps.install.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: esteria-profile-server-install-${{ github.sha }}
+          path: |
+            out/server-install/
+            out/server-compile-commands.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify ARM64 artifacts and source-confirmed host loader smoke
+        id: verify-artifacts
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python3 tools/verify_server_build.py \
+            --install out/server-install --server "$SOURCES/server" --lock "$LOCK" \
+            --cmake-cache out/server/CMakeCache.txt \
+            --packages out/server-install/build-packages.txt \
+            --host out/server-install/build-host.txt \
+            --revision "${GITHUB_SHA}" --build-id "${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}" \
+            --loader-smoke 2>&1 | tee out/diagnostics/artifact-verification.log
+      - name: Bind generated module lists to the verified binaries
+        id: modules
+        continue-on-error: true
+        run: |
+          python3 tools/manifest_server_modules.py \
+            --compile-commands out/server/compile_commands.json --install out/server-install \
+            --server-build out/server-install/server-build.json --output out/server-modules.json
+          cp out/server-modules.json out/evidence/
+      - name: Retain the source subset the binaries were built from
+        if: always() && steps.install.outcome == 'success'
+        run: |
+          set -o pipefail
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -C "$SOURCES/server" \
+            --exclude=.git -czf out/esteria-server-build-sources.tar.gz \
+            AUTHORS LICENSE README.md CMakeLists.txt PreLoad.cmake acore.json apps conf data/sql deps env/dist \
+            modules src
+          sha256sum out/esteria-server-build-sources.tar.gz | tee out/evidence/build-sources.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && steps.install.outcome == 'success'
+        with:
+          name: esteria-profile-server-sources-${{ github.sha }}
+          path: out/esteria-server-build-sources.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve build diagnostics on failure or success
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: esteria-profile-server-diagnostics-${{ github.sha }}
+          path: |
+            out/diagnostics/
+            out/evidence/
+            out/server/CMakeCache.txt
+            out/server/CMakeFiles/CMakeConfigureLog.yaml
+            out/server/.ninja_log
+            profiles/esteria/sources.lock.json
+          if-no-files-found: warn
+          retention-days: 30

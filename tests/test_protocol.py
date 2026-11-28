@@ -61,3 +61,51 @@ class ProtocolTests(unittest.TestCase):
     def test_rejects_duplicate_server_symbols(self):
         with self.assertRaisesRegex(ValueError, 'Duplicate server field'):
             parse_fields('OBJECT_END = 6,\nOBJECT_END = 7,')
+
+
+def esteria_fixture(last=30):
+    """25 named slots, then a documented range 26..last, then one later field."""
+    rows = ['ITEM_END = 64,', 'CONTAINER_FIELD_SLOT_1 = ITEM_END + 2, // Size: 508',
+            'CONTAINER_END = ITEM_END + 510,', 'UNIT_END = 148,']
+    descriptors = []
+    for slot in range(1, last + 1):
+        for suffix, delta, size in (('1', 0, 1), ('2', 1, 1), ('3', 2, 2), ('5', 4, 1)):
+            name, offset = f'PLAYER_QUEST_LOG_{slot}_{suffix}', 148 + (slot - 1) * 5 + delta
+            if slot <= 25:
+                rows.append(f'{name} = UNIT_END + {offset - 148}, // Size: {size}')
+            descriptors.append(dict(name=name, offset=offset, count=size))
+    rows.append(f'// Esteria: quest slots 26..{last} ({last - 25} x 5 dwords) follow slot 25 contiguously')
+    rows.append(f'PLAYER_FARSIGHT = UNIT_END + {last * 5}, // Size: 2')
+    descriptors.append(dict(name='PLAYER_FARSIGHT', offset=148 + last * 5, count=2))
+    rows.append(f'PLAYER_END = UNIT_END + {last * 5 + 2},')
+    end = 148 + last * 5 + 2
+    manifest = APPROVED | {'quest_slots': last, 'quest_remove_slot_bytes': 2, 'active_player_dwords': end,
+                           'container_dwords': 574, 'player_field_base_dword': 148,
+                           'required_mask_dwords': (end + 31) // 32, 'player_fields': descriptors}
+    return manifest, '\n'.join(rows)
+
+
+class DocumentedQuestRangeTests(unittest.TestCase):
+    def approved(self, last):
+        return APPROVED | {'quest_slots': last, 'quest_remove_slot_bytes': 2}
+
+    def test_documented_range_is_checked_field_by_field(self):
+        manifest, source = esteria_fixture()
+        report = verify(manifest, source, self.approved(30))
+        self.assertEqual((report['quest_slots'], report['player_fields_checked']), (30, 121))
+
+    def test_range_must_end_where_the_next_field_starts(self):
+        manifest, source = esteria_fixture()
+        source = source.replace('PLAYER_FARSIGHT = UNIT_END + 150', 'PLAYER_FARSIGHT = UNIT_END + 151')
+        with self.assertRaisesRegex(ValueError, 'PLAYER_FARSIGHT'):
+            verify(manifest, source, self.approved(30))
+
+    def test_range_count_and_named_slots_must_agree(self):
+        manifest, source = esteria_fixture()
+        with self.assertRaisesRegex(ValueError, 'documented quest range'):
+            verify(manifest, source.replace('(5 x 5 dwords)', '(6 x 5 dwords)'), self.approved(30))
+
+    def test_stock_profile_rejects_an_extended_client(self):
+        manifest, source = esteria_fixture()
+        with self.assertRaisesRegex(ValueError, 'quest_slots'):
+            verify(manifest, source)

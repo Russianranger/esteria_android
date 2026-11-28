@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "sources": {
+    "client": {
+      "url": "https://github.com/Russianranger/wowdecomp_esteria.git",
+      "commit": "abf6cc484d2a6d777eb2faff302156712b0683df",
+      "branch": "android/esteria",
+      "submodules": {},
+      "patches": []
+    },
+    "server": {
+      "url": "https://github.com/Russianranger/EsteriaWoW.git",
+      "commit": "ccb64f091a3e73425e37d88b0a6e20af7b60f1da",
+      "branch": "main",
+      "submodules": {
+        "src/server/game/LuaEngine": "58d7652138887783228b9727bd1fa4e08f00342b"
+      },
+      "patches": [
+        {
+          "path": "patches/server/0001-eluna-declare-area-trigger.patch",
+          "sha256": "c26b145188c5f97bf30d032e1fe3bd7fe17aa1f8f0daa6793e51f5d830fe7aa6",
+          "submodule": "src/server/game/LuaEngine"
+        },
+        {
+          "path": "patches/server/0002-eluna-include-map-manager.patch",
+          "sha256": "4e277dbe56c31ae30640c8e9ad4dee12e944e0f051d9bdc8d62aaa239c50433f",
+          "submodule": "src/server/game/LuaEngine"
+        },
+        {
+          "path": "patches/server/0003-eluna-hooks-include-types.patch",
+          "sha256": "5999402d985fcc709abdc90bb4272072d1d5e3e261b2cc7ec19460320c14295f",
+          "submodule": "src/server/game/LuaEngine"
+        },
+        {
+          "path": "patches/server/0004-attunement-stat-api.patch",
+          "sha256": "d9ef6ca8f96ab186c37c072b22143cdded9976aa3a62d083f893c502a5745cb8"
+        },
+        {
+          "path": "patches/server/0005-script-grid-templates.patch",
+          "sha256": "6b459c90839e7831df8533966442fabd476ae1773f0302c50ccc8a997f157369"
+        },
+        {
+          "path": "patches/server/0007-runtime-module-config-directory.patch",
+          "sha256": "5e41d474179ef553ec9c2544de947a3724885fd7f3ac233af3d89797acd032ff"
+        }
+      ]
+    }
+  },
+  "compatibility": {
+    "base_client_build": 12340,
+    "extended_limits": true,
+    "container_slots": 254,
+    "quest_log_slots": 1000,
+    "client_class_capacity": 32
+  }
+}

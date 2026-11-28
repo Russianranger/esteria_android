@@ -21,6 +21,12 @@ APPROVED = {'build': 12340, 'quest_slots': 25, 'container_slots': 254,
             'max_class_id': 32, 'class_mask_words': 1, 'class_mask_bytes': 4,
             'quest_remove_slot_bytes': 1, 'item_cache_version': 5,
             'petition_cache_version': 1, 'character_restriction_trailer_bytes': 40}
+# EsteriaWoW from 2026-11-20: MAX_QUEST_LOG_SIZE 1000, shifted player fields, uint16 abandon slot.
+PROFILES = {25: APPROVED, 1000: APPROVED | {'quest_slots': 1000, 'quest_remove_slot_bytes': 2}}
+# The Esteria header documents slots 26..N as one contiguous range instead of naming each field.
+QUEST_RANGE = re.compile(r'^\s*//\s*Esteria: quest slots 26\.\.(\d+) \((\d+) x 5 dwords\) follow slot 25 contiguously',
+                         re.M)
+QUEST_ENTRY = (('1', 0, 1), ('2', 1, 1), ('3', 2, 2), ('5', 4, 1))
 
 
 def parse_fields(source: str) -> dict[str, dict]:
@@ -49,10 +55,30 @@ def parse_fields(source: str) -> dict[str, dict]:
     return values
 
 
-def verify(manifest: dict, source: str) -> dict:
-    fields = parse_fields(source)
+def expand_quest_range(source: str, fields: dict[str, dict]) -> dict[str, dict]:
+    """Name each field of a documented contiguous quest range, as the 25 stock slots are named."""
+    matches = QUEST_RANGE.findall(source)
+    if not matches:
+        return fields
+    if len(matches) != 1:
+        raise ValueError('more than one documented quest range')
+    last, count = (int(value) for value in matches[0])
+    if last <= 25 or count != last - 25 or 'PLAYER_QUEST_LOG_25_5' not in fields or \
+            any(re.fullmatch(r'PLAYER_QUEST_LOG_(\d+)_\d', name) and int(name.split('_')[3]) > 25 for name in fields):
+        raise ValueError('documented quest range does not follow exactly 25 named slots')
+    start = fields['PLAYER_QUEST_LOG_25_5']['offset'] + 1
+    expanded = dict(fields)
+    for slot in range(26, last + 1):
+        for suffix, delta, size in QUEST_ENTRY:
+            expanded[f'PLAYER_QUEST_LOG_{slot}_{suffix}'] = {'offset': start + (slot - 26) * 5 + delta, 'count': size}
+    expanded['PLAYER_QUEST_LOG_25_5'] = dict(fields['PLAYER_QUEST_LOG_25_5'], count=1)
+    return expanded
+
+
+def verify(manifest: dict, source: str, approved: dict = APPROVED) -> dict:
+    fields = expand_quest_range(source, parse_fields(source))
     problems = []
-    for key, expected in APPROVED.items():
+    for key, expected in approved.items():
         if manifest.get(key) != expected:
             problems.append(f'{key}: expected {expected}, got {manifest.get(key)!r}')
     for key, field in [('active_player_dwords', 'PLAYER_END'),
@@ -105,19 +131,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', required=True, type=Path)
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument('--client', type=Path, help='Generate approved 25/254/32 descriptors from this checkout')
+    group.add_argument('--client', type=Path, help='Generate approved 254/32 descriptors from this checkout')
     group.add_argument('--manifest', type=Path, help='Validate an actual build generated/limits/limits.json')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--quest-slots', type=int, choices=sorted(PROFILES), default=25,
+                        help='25 for the stock server, 1000 for EsteriaWoW from 2026-11-20')
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory() as temporary:
             manifest_path = args.manifest
             if args.client:
                 subprocess.run([sys.executable, str(args.client.resolve() / 'Tools/gen_descriptors.py'),
-                                '--quest-slots', '25', '--container-slots', '254', '--max-classes', '32',
+                                '--quest-slots', str(args.quest_slots), '--container-slots', '254', '--max-classes', '32',
                                 '--output', temporary], check=True)
                 manifest_path = Path(temporary) / 'limits.json'
-            report = verify(json.loads(manifest_path.read_text()), (args.server / FIELD_HEADER).read_text())
+            report = verify(json.loads(manifest_path.read_text()), (args.server / FIELD_HEADER).read_text(),
+                            PROFILES[args.quest_slots])
         payload = json.dumps(report, indent=2) + '\n'
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
