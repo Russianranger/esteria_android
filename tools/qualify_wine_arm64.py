@@ -126,14 +126,19 @@ def read_loopback_receipt(path):
     return result, hashlib.sha256(data).hexdigest()
 
 
+QUEST_SLOT_PROFILES = (25, 1000)
+
+
 def client_inputs(client_dir, driver):
     client_dir = packages.directory(client_dir)
     manifest, digest = read_json(client_dir / 'client-build.json')
     packages.require(manifest.get('schema_version') == 1 and manifest.get('architecture') == 'ARM64' and
                      manifest.get('evidence') == 'build-only' and
                      re.fullmatch('[0-9a-f]{40}', manifest.get('source_revision', '')), 'invalid-arm64-build-manifest')
-    packages.require(manifest.get('protocol') == dict(build=12340, container_slots=254, quest_slots=25,
-                                                    max_class_id=32), 'client-protocol-mismatch')
+    # Quest capacity is a server pairing: 25 for stock servers, 1000 for EsteriaWoW from 2026-11-20.
+    packages.require(manifest.get('protocol') in [dict(build=12340, container_slots=254, quest_slots=slots,
+                                                     max_class_id=32) for slots in QUEST_SLOT_PROFILES],
+                     'client-protocol-mismatch')
     expected = manifest['files']
     packages.require(len(expected) == 2 and {item['name'] for item in expected} ==
                      {'WowClient64.exe', 'XvidDecoder.dll'}, 'client-artifact-members-mismatch')

@@ -97,6 +97,17 @@ class WineQualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             qualification.client_inputs(self.root, driver)
 
+    def test_quest_capacity_must_be_a_known_server_pairing(self):
+        manifest, driver = self.inputs()
+        for slots, accepted in ((1000, True), (26, False), (999, False)):
+            manifest['protocol']['quest_slots'] = slots
+            (self.root / 'client-build.json').write_text(json.dumps(manifest))
+            if accepted:
+                self.assertEqual(qualification.client_inputs(self.root, driver)[0]['protocol']['quest_slots'], slots)
+            else:
+                with self.assertRaisesRegex(ValueError, 'client-protocol-mismatch'):
+                    qualification.client_inputs(self.root, driver)
+
     def test_wrong_architecture_or_dll_flags_are_rejected(self):
         path = self.root / 'image.exe'
         for data, dll in ((image(0x8664), False), (image(dll=True), False), (image(), True)):

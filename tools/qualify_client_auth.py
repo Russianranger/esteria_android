@@ -44,6 +44,14 @@ SELECTED.update({'bin/Win/ARM64/client-build.json':'client-build.json',
                  'build/client/generated/limits/limits.json':'limits.json'})
 
 
+def declared_protocol(parser,manifest):
+    """The committed generator's protocol at the quest capacity the build declares, if it allows that one."""
+    declared=manifest.get('protocol') if isinstance(manifest.get('protocol'),dict) else {}
+    slots=declared.get('quest_slots')
+    allowed=getattr(parser,'QUEST_SLOT_PROFILES',(parser.PROTOCOL['quest_slots'],))
+    return dict(parser.PROTOCOL,quest_slots=slots) if type(slots) is int and slots in allowed else dict(parser.PROTOCOL)
+
+
 def prepare_client(artifact, source, revision, expected_sha, expected_bytes, fixture):
     require(re.fullmatch('[a-f0-9]{40}',revision) and re.fullmatch('[a-f0-9]{64}',expected_sha) and
             22<=expected_bytes<=512*1024**2,'explicit-client-artifact-identity-required')
@@ -65,11 +73,12 @@ def prepare_client(artifact, source, revision, expected_sha, expected_bytes, fix
                  'committed-client/Tools/RuntimeManifest/generate.py','exec'),parser.__dict__)
     images=[parser.inspect_file(fixture/name,'ARM64',name.endswith('.dll')) for name in client.BINARIES]
     expected=dict(schema_version=1,component='esteria-reconstructed-client',evidence='build-only',architecture='ARM64',
-        source_revision=revision,build_id=manifest.get('build_id'),protocol=dict(parser.PROTOCOL),
+        source_revision=revision,build_id=manifest.get('build_id'),protocol=declared_protocol(parser,manifest),
         descriptor_manifest=parser.descriptor_info(fixture/'limits.json'),files=images)
     require(type(expected['build_id']) is str and re.fullmatch(r'[0-9]+\.[0-9]+',expected['build_id']) and manifest==expected,
             'client-auth-manifest-source-or-image-mismatch')
-    require(manifest['protocol']==dict(build=12340,container_slots=254,quest_slots=25,max_class_id=32),'client-auth-protocol-mismatch')
+    require(manifest['protocol'] in [dict(build=12340,container_slots=254,quest_slots=slots,max_class_id=32)
+                                     for slots in (25,1000)],'client-auth-protocol-mismatch')
     for name in client.BINARIES:client.no_delay_imports(fixture/name)
     return dict(sourceRevision=revision,buildId=manifest['build_id'],artifact=pin,
         manifestSha256=hashlib.sha256(raw).hexdigest(),files=images,
