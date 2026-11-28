@@ -584,7 +584,9 @@ public final class SessionService extends Service {
         try {
             LinkedClientFolders.Location location = LinkedClientFolders.resolve(this, uri);
             diagnostics.selectedRoot("linked folder on " + location.volume);
-            ImportIoController io = new ImportIoController(this, diagnostics);
+            // A link copies nothing, so it reads at the selected preparation speed (Fast: 64 MiB/s, about
+            // 19 minutes for a 70 GB client) instead of the 8 MiB/s copy pace; memory pressure still slows or pauses it.
+            ImportIoController io = new ImportIoController(this, diagnostics, "Client folder check", preparationSpeed().bytesPerSecond);
             activeImportIo = io;
             GameDataImporter importer = new GameDataImporter(root.resolve("game"), io.governor());
             status = "Checking the client folder on " + location.volume + "…\nNothing is copied. Each file is read once to verify it.";
@@ -594,7 +596,8 @@ public final class SessionService extends Service {
             diagnostics.phase("stock-compatibility");
             status = "Client folder linked on " + location.volume + ": " + result.reusedFiles + " files checked in place, nothing copied."
                 + "\nKeep the card inserted while you prepare and play.\n"
-                + inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText();
+                + (activeProfile.isStock()?inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText()
+                    :"This is the "+activeProfile.label+" profile's client; the stock content check does not apply.");
             diagnostics.finish("complete", null);
             log("Client folder linked generation=" + result.generation + " files=" + result.reusedFiles + " volume=" + location.volume);
         } catch (GameDataImporter.ImportCancelledException paused) {

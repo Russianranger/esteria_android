@@ -51,6 +51,10 @@ final class ImportIoController {
     ImportIoController(Context context, Diagnostics diagnostics, String operationLabel, PreparationSpeed speed) {
         this(context, diagnostics, operationLabel, speed, true);
     }
+    /** Import pressure policy with an explicit read limit, for checks that only read a folder in place. */
+    ImportIoController(Context context, Diagnostics diagnostics, String operationLabel, long normalBytesPerSecond) {
+        this(context, diagnostics, operationLabel, normalBytesPerSecond, false);
+    }
     /** Preparation pressure policy with an explicit app-side read limit. Guest
      * helpers keep the selected speed; only this worker's paced reads change. */
     ImportIoController(Context context, Diagnostics diagnostics, String operationLabel, PreparationSpeed speed, long normalBytesPerSecond) {
