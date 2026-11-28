@@ -8,7 +8,7 @@ on:
     branches: [multi-profile]
     paths:
       - profiles/esteria/sources.lock.json
-      - patches/server/**
+      - profiles/esteria/patches/**
       - tools/fetch_sources.py
       - tools/verify_protocol.py
       - tests/test_protocol.py
