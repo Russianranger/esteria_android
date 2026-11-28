@@ -3,7 +3,8 @@
 // profile's server archives with the descriptor SHA-256 compiled in. Without a bundle the
 // profile can be selected but reports that this build does not include it.
 def esteriaHelpers = ['esteria_server.py', 'mysql_bootstrap.py', 'provision_local_realm.py', 'provision_local_account.py',
-    'owned_process_group.py']
+    'owned_process_group.py', 'esteria_maps.py', 'server_data_generation.py', 'server_data_preflight.py',
+    'shader_generation.py', 'extractor_order.py', 'world_io.py']
 def esteriaHelperAssets = layout.buildDirectory.dir('generated/esteriaServerHelpers')
 def packageEsteriaHelpers = tasks.register('packageEsteriaServerHelpers') {
     def sources = esteriaHelpers.collect { rootProject.file('runtime/' + it) }

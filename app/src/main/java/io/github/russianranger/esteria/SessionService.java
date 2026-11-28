@@ -417,7 +417,7 @@ public final class SessionService extends Service {
                 else if (ACCEPT_UI.equals(intent.getAction())) acceptUiReview(intent.getStringExtra(UI_REVIEW_DIGEST));
                 else if (KEEP_UI.equals(intent.getAction())) keepCurrentUi(intent.getStringExtra(UI_REVIEW_DIGEST));
                 else if (SWITCH_PROFILE.equals(intent.getAction())) switchProfile(intent.getStringExtra(PROFILE_ID));
-                else if (ESTERIA_MAPS.equals(intent.getAction())) installEsteriaMaps(intent.getStringExtra(MAP_SOURCE),intent.getData());
+                else if (ESTERIA_MAPS.equals(intent.getAction())) installEsteriaMaps(intent.getStringExtra(MAP_SOURCE),intent.getData(),intent.getStringExtra(WORLD_LOCALE));
                 else if (ESTERIA_SERVER_TEST.equals(intent.getAction())) testEsteriaServers();
                 else throw new IOException("Unknown operation");
     }
@@ -1004,7 +1004,7 @@ public final class SessionService extends Service {
     /** Esteria server side: runtimes, the database with every Esteria update, realm, account, configuration. */
     private void prepareEsteria(String locale) throws IOException {
         EsteriaProfileSetup profile=esteriaProfile();
-        prepareServerRuntime();
+        prepareServerRuntime(false);
         ServerRuntimeSetup server=new ServerRuntimeSetup(this,root);
         status="Installing the Esteria server programs, content and map tools…";
         profile.prepare(this::preparationProgress,cancelled::get);
@@ -1017,11 +1017,16 @@ public final class SessionService extends Service {
         status="Esteria server prepared: programs, content, database ("+database.result.optJSONObject("appliedUpdates")+" updates) and configuration."+
             (world==null?" Next: Maps → install maps into the Esteria server.":" Maps are installed; use Test-start Esteria servers.");
     }
-    /** Maps for Esteria: terrain from the stock profile's prepared world or the official v20 Data.zip, plus the Esteria DBCs. */
-    private void installEsteriaMaps(String source,android.net.Uri archive) throws IOException {
+    /**
+     * Maps for Esteria: generated from this profile's own client (custom maps included), or for a quick
+     * server test, terrain from the stock profile's prepared world or the official v20 Data.zip. The
+     * Esteria DBC snapshot is added in every case.
+     */
+    private void installEsteriaMaps(String source,android.net.Uri archive,String locale) throws IOException {
         EsteriaProfileSetup profile=esteriaProfile();
         if(!profile.prepared())throw new IOException("Prepare the Esteria server first (Setup → Prepare), then install maps.");
         ServerRuntimeSetup server=new ServerRuntimeSetup(this,root);
+        if("client".equals(source)){generateEsteriaMaps(profile,server,locale);return;}
         Path terrain=null,zip=null;
         if("stock".equals(source)) {
             terrain=EsteriaServer.parkedStockTerrain(root);
@@ -1046,15 +1051,62 @@ public final class SessionService extends Service {
             status="Checking Data.zip and installing its terrain with the Esteria DBCs…";
         } else throw new IOException("Choose a terrain source");
         try {
-            EsteriaServer.Outcome world=EsteriaServer.composeWorld(this,root,server,profile,terrain,zip,(phase,path,done,total)->{
+            EsteriaServer.Outcome world=EsteriaServer.composeWorld(this,root,server,profile,terrain,zip,false,(phase,path,done,total)->{
                 preparationProgress(phase,path,done,total);
             },cancelled::get);
             rememberEsteriaLogs(world.logs);
-            log("Esteria world data published "+world.result.optString("generation")+" terrainFiles="+world.result.optInt("terrainFiles"));
-            status="Maps installed into the Esteria server: "+world.result.optInt("terrainFiles")+" terrain files and the Esteria DBC snapshot.";
+            log("Esteria world data published "+world.result.optString("generation")+" terrainFiles="+world.result.optInt("terrainFiles")
+                +" serverMapsWithoutTerrain="+world.result.optJSONArray("serverMapsWithoutTerrain"));
+            status="Test maps installed into the Esteria server: "+world.result.optInt("terrainFiles")+" terrain files and the Esteria DBC snapshot. "
+                +uncovered(world.result)+" For the custom zones, generate maps from the Esteria client.";
         } finally {
             if(zip!=null)Files.deleteIfExists(zip);
         }
+    }
+    /** The profile's own map pack, then a world generation that links it (same storage, nothing copied). */
+    private void generateEsteriaMaps(EsteriaProfileSetup profile,ServerRuntimeSetup server,String locale) throws IOException {
+        String chosen=locale!=null&&locale.matches("[a-z]{2}[A-Z]{2}")?locale:getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS");
+        if(!BuildConfig.SERVER_DATA_TOOLS_PACKAGED)throw new IOException("This build has no map extractors");
+        ServerDataToolsSetup dataTools=new ServerDataToolsSetup(this,root);
+        if(dataTools.current()==null) {
+            status="Installing the map extractors…";
+            dataTools.prepare(server.archiveSha256(),(phase,path,completed,total)->
+                status="Installing the map extractors…\n"+mib(completed)+(total>=0?" / "+mib(total):"")+" MiB",cancelled::get);
+        }
+        boolean stock=EsteriaServer.parkedStockGeneration(root)!=null;
+        log("Esteria map pack started locale="+chosen+" stockWorldAvailable="+stock+" threads=2");
+        status="Generating maps from the Esteria client"+(stock?"; maps that match your Stock 3.3.5a world copy its navigation":"")+"…";
+        RuntimeWork.Progress progress=(phase,path,done,total)->{
+            keepAwake();
+            // Tile-by-tile navigation updates only refresh the status line; phases are logged.
+            if(phase.startsWith("Navigation: map ")&&phase.contains(", tile ")){status="Generating Esteria maps…\n"+phase;return;}
+            preparationProgress(phase,path,done,total);
+        };
+        EsteriaServer.Outcome pack=EsteriaServer.generateMaps(this,root,server,profile,dataTools,chosen,2,progress,cancelled::get);
+        rememberEsteriaLogs(pack.logs);
+        JSONObject navigation=pack.result.optJSONObject("navigation");
+        log("Esteria map pack ready "+pack.result.optString("generation")+" files="+pack.result.optInt("files")
+            +" bytes="+pack.result.optLong("bytes")+" seconds="+pack.result.optDouble("seconds")
+            +" navigation="+(navigation==null?"{}":navigation.toString()));
+        Path data=EsteriaServer.currentMapPack(root);
+        if(data==null)throw new IOException("The generated map pack was not published");
+        status="Installing the generated maps into the Esteria server…";
+        EsteriaServer.Outcome world=EsteriaServer.composeWorld(this,root,server,profile,data,null,true,progress,cancelled::get);
+        rememberEsteriaLogs(world.logs);
+        log("Esteria world data published "+world.result.optString("generation")+" terrainFiles="+world.result.optInt("terrainFiles")
+            +" serverMapsWithoutTerrain="+world.result.optJSONArray("serverMapsWithoutTerrain"));
+        int copied=navigation==null||navigation.optJSONArray("copied")==null?0:navigation.optJSONArray("copied").length();
+        int built=navigation==null||navigation.optJSONArray("built")==null?0:navigation.optJSONArray("built").length();
+        status="Maps generated from the Esteria client and installed: "+world.result.optInt("terrainFiles")+" terrain files. Navigation: "
+            +built+" maps built, "+copied+" copied from the Stock 3.3.5a world. "+uncovered(world.result);
+    }
+    private static String uncovered(JSONObject world) {
+        org.json.JSONArray missing=world.optJSONArray("serverMapsWithoutTerrain");
+        if(missing==null)return "";
+        StringBuilder list=new StringBuilder();
+        for(int i=0;i<missing.length()&&i<40;i++)list.append(i==0?"":", ").append(missing.optInt(i));
+        if(missing.length()>40)list.append(", …");
+        return missing.length()+" of "+world.optInt("serverMaps")+" server maps have no terrain here"+(missing.length()==0?".":" ("+list+"); test and unused maps are among them.");
     }
     /** Starts the Esteria authserver and worldserver once, waits until both listen, then stops them cleanly. */
     private void testEsteriaServers() throws IOException {
@@ -1077,8 +1129,8 @@ public final class SessionService extends Service {
             log("Esteria servers ready seconds="+seconds);
             status="Esteria servers started and listened on 3724 and 8085 after "+seconds+" s. Stopping them now; the client launch comes in a later build.";
         } finally {
-            if(servers!=null)try{servers.stop(Duration.ofSeconds(150));}catch(IOException error){log("Esteria server stop: "+error.getMessage());}
-            database.stop(Duration.ofSeconds(60));
+            if(servers!=null)try{servers.stop(Duration.ofSeconds(30));}catch(IOException error){log("Esteria server stop: "+error.getMessage());}
+            database.stop(Duration.ofSeconds(30));
         }
     }
     private void rememberEsteriaLogs(Path session) {
@@ -1094,13 +1146,19 @@ public final class SessionService extends Service {
     private void startEsteriaGame() throws IOException {
         throw new IOException("The Esteria client launch is not in this build yet. Use Play → Test-start Esteria servers to check the server side.");
     }
-    private void prepareServerRuntime() throws IOException {
+    private void prepareServerRuntime() throws IOException { prepareServerRuntime(true); }
+    /**
+     * The shared Ubuntu dependency runtime and the world data tools; with {@code stockServer}, also the
+     * stock server programs, content and extractors. The Esteria profile brings its own programs and
+     * content, and its runtimes share those store names, so it never installs the stock ones there.
+     */
+    private void prepareServerRuntime(boolean stockServer) throws IOException {
         preparationProgress("world-server-runtime","",0,-1);
         status = "Preparing bundled database and server dependencies…";
         ServerRuntimeSetup setup = new ServerRuntimeSetup(this, root);
-        ServerProgramsSetup programs = BuildConfig.SERVER_PROGRAMS_PACKAGED ? new ServerProgramsSetup(this, root) : null;
-        ServerContentSetup content = BuildConfig.SERVER_CONTENT_PACKAGED ? new ServerContentSetup(this, root) : null;
-        ServerExtractorsSetup extractors = BuildConfig.SERVER_EXTRACTORS_PACKAGED ? new ServerExtractorsSetup(this, root) : null;
+        ServerProgramsSetup programs = stockServer && BuildConfig.SERVER_PROGRAMS_PACKAGED ? new ServerProgramsSetup(this, root) : null;
+        ServerContentSetup content = stockServer && BuildConfig.SERVER_CONTENT_PACKAGED ? new ServerContentSetup(this, root) : null;
+        ServerExtractorsSetup extractors = stockServer && BuildConfig.SERVER_EXTRACTORS_PACKAGED ? new ServerExtractorsSetup(this, root) : null;
         ServerDataToolsSetup dataTools = BuildConfig.SERVER_DATA_TOOLS_PACKAGED ? new ServerDataToolsSetup(this,root) : null;
         // Validate the complete selected pair before either installation can change its pointer.
         if (programs != null) programs.requireServerRuntimeArchive(setup.archiveSha256());

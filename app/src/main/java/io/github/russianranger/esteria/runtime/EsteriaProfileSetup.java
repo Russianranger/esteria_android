@@ -129,6 +129,13 @@ public final class EsteriaProfileSetup {
 
     public RuntimePackagePlan plan(Component component) { return plans.get(component); }
 
+    /** The pinned SHA-256 of one installed file, from the verified bundle descriptor. */
+    public String requiredSha256(Component component, String name) throws IOException {
+        RuntimePackagePlan.RequiredFile file = plans.get(component).required.get(name);
+        if (file == null) throw new IOException("The Esteria " + component.key + " runtime pins no " + name);
+        return file.sha256;
+    }
+
     /** Read-only guest views of the installed programs and content. */
     public List<ProotLaunch.Mount> serverMounts() throws IOException {
         List<ProotLaunch.Mount> mounts = new ArrayList<>();

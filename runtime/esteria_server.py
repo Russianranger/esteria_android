@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import gzip
 import hashlib
 import json
@@ -270,8 +271,13 @@ def safe_member(name: str) -> str:
     return name
 
 
-def copy_terrain(source: Path, data: Path, progress) -> dict:
-    """Copy maps, vmaps, mmaps and Cameras from a prepared data directory; the source is only read."""
+def copy_terrain(source: Path, data: Path, progress, link: bool = False) -> dict:
+    """Maps, vmaps, mmaps and Cameras from a prepared data directory; the source is only read.
+
+    With link, files are hard-linked after their check (this profile's own immutable map pack, on
+    the same storage); otherwise, and where a link is refused, they are copied. The stock world is
+    always copied: a link would change its files' link counts, which its fast start records.
+    """
     inventory, total = {}, 0
     for kind in TERRAIN:
         top = source / kind
@@ -283,11 +289,24 @@ def copy_terrain(source: Path, data: Path, progress) -> dict:
             name = path.relative_to(source).as_posix(); safe_member(name)
             target = data / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             digest, count = hashlib.sha256(), 0
-            with path.open('rb') as incoming, target.open('xb') as outgoing:
-                head = incoming.read(16); check_terrain_file(kind, path.name, head)
-                digest.update(head); outgoing.write(head); count += len(head)
-                while block := incoming.read(1 << 20):
-                    digest.update(block); outgoing.write(block); count += len(block)
+            linked = False
+            if link:
+                with path.open('rb') as incoming:
+                    head = incoming.read(16); check_terrain_file(kind, path.name, head)
+                    digest.update(head); count += len(head)
+                    while block := incoming.read(1 << 20):
+                        digest.update(block); count += len(block)
+                try:
+                    os.link(path, target, follow_symlinks=False); linked = True
+                except OSError as refused:
+                    if refused.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK): raise
+                    digest, count = hashlib.sha256(), 0
+            if not linked:
+                with path.open('rb') as incoming, target.open('xb') as outgoing:
+                    head = incoming.read(16); check_terrain_file(kind, path.name, head)
+                    digest.update(head); outgoing.write(head); count += len(head)
+                    while block := incoming.read(1 << 20):
+                        digest.update(block); outgoing.write(block); count += len(block)
             inventory[name] = dict(bytes=count, sha256=digest.hexdigest()); total += count
             require(len(inventory) <= MAX_TERRAIN_FILES and total <= MAX_TERRAIN_BYTES, 'terrain exceeds bounds')
             if len(inventory) % 500 == 0:
@@ -349,9 +368,11 @@ def install_dbc_snapshot(data: Path) -> tuple[dict, dict]:
                            files=len(inventory))
 
 
-def compose_world(store: Path, *, terrain_dir: Path | None = None, terrain_zip: Path | None = None) -> dict:
+def compose_world(store: Path, *, terrain_dir: Path | None = None, terrain_zip: Path | None = None,
+                  link: bool = False, source_kind: str = 'prepared-world-data') -> dict:
     """Publish a new world data generation: the pack's terrain plus the Esteria DBC snapshot."""
     require((terrain_dir is None) != (terrain_zip is None), 'choose one terrain source')
+    require(source_kind in ('prepared-world-data', 'esteria-map-pack'), 'unknown terrain source kind')
     revision = server_lock()['sources']['server']['commit']
     for name in ('staging', 'generations'):
         (store / name).mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -364,8 +385,8 @@ def compose_world(store: Path, *, terrain_dir: Path | None = None, terrain_zip: 
         dbc, snapshot = install_dbc_snapshot(data)
         emit(event='phase', phase='terrain')
         if terrain_dir is not None:
-            terrain = copy_terrain(terrain_dir, data, progress)
-            source = dict(kind='prepared-world-data', path=str(terrain_dir))
+            terrain = copy_terrain(terrain_dir, data, progress, link=link)
+            source = dict(kind=source_kind, path=str(terrain_dir))
         else:
             terrain, archive_identity = extract_terrain(terrain_zip, data, progress)
             source = dict(kind='azerothcore-client-data-v20.0', archive=archive_identity)
@@ -375,8 +396,10 @@ def compose_world(store: Path, *, terrain_dir: Path | None = None, terrain_zip: 
                                    inventorySha256=terrain_digest),
                       formats=dict(maps='MAPS9/build12340', vmaps='VMAP_4.8', mmaps=MMAP_VERSION))
         key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+        uncovered = maps_without_terrain(data / 'dbc' / 'Map.dbc', terrain)
         receipt = dict(formatVersion=1, scope=SCOPE + '-world-data', generation=key, inputs=inputs,
-                       dbcFiles=dbc, terrainFiles=len(terrain), worldQualified=False, gameplayQualified=False,
+                       dbcFiles=dbc, terrainFiles=len(terrain), serverMaps=uncovered['serverMaps'],
+                       serverMapsWithoutTerrain=uncovered['withoutTerrain'], worldQualified=False, gameplayQualified=False,
                        seconds=round(time.monotonic() - started, 1))
         (staging / 'terrain-inventory.json').write_text(json.dumps(terrain, sort_keys=True) + '\n')
         atomic_json(staging / 'receipt.json', receipt)
@@ -393,6 +416,32 @@ def compose_world(store: Path, *, terrain_dir: Path | None = None, terrain_zip: 
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+
+
+def map_ids(path: Path) -> list[int]:
+    """Map ids from a WDBC Map.dbc (field 0 of each record)."""
+    raw = path.read_bytes()
+    require(len(raw) >= 20 and raw[:4] == b'WDBC', 'Map.dbc is not a WDBC table')
+    records, fields, size, strings = struct.unpack_from('<4I', raw, 4)
+    require(fields >= 1 and size >= 4 and 20 + records * size + strings == len(raw), 'Map.dbc layout differs')
+    return sorted(struct.unpack_from('<I', raw, 20 + index * size)[0] for index in range(records))
+
+
+def maps_without_terrain(map_dbc: Path, terrain: dict) -> dict:
+    """Server maps (from the DBC snapshot) that no terrain or model file names.
+
+    Test and unused maps appear here too; a custom map listed here has no terrain in this pack.
+    """
+    if not map_dbc.is_file():
+        return dict(serverMaps=None, withoutTerrain=None)
+    covered = set()
+    for name in terrain:
+        kind, _, leaf = name.partition('/')
+        found = (re.fullmatch(r'([0-9]{3,5})[0-9]{4}\.map', leaf) if kind == 'maps' else
+                 re.fullmatch(r'([0-9]{3,5})(?:_[0-9]{2}_[0-9]{2}\.vmtile|\.vmtree)', leaf) if kind == 'vmaps' else None)
+        if found: covered.add(int(found.group(1)))
+    server = map_ids(map_dbc)
+    return dict(serverMaps=len(server), withoutTerrain=[value for value in server if value not in covered][:512])
 
 
 def verify_world(generation: Path) -> dict:
@@ -486,8 +535,9 @@ def run_servers(state: Path, data: Path, timeout: float) -> int:
             return 4
         return 0
     finally:
+        # The app allows a supervised process 30 seconds to stop before it is forced.
         for server in reversed(servers):
-            code = server.stop(120 if server.name == 'worldserver' else 20)
+            code = server.stop(20 if server.name == 'worldserver' else 4)
             emit(event='stopped', server=server.name, exitCode=code)
         selector.close()
 
@@ -501,6 +551,7 @@ def main() -> int:
     world = commands.add_parser('world'); world.add_argument('--store', type=Path, required=True)
     source = world.add_mutually_exclusive_group(required=True)
     source.add_argument('--terrain-dir', type=Path); source.add_argument('--terrain-zip', type=Path)
+    world.add_argument('--link', action='store_true', help="hard-link this profile's own map pack instead of copying")
     configured = commands.add_parser('configure'); configured.add_argument('--state', type=Path, required=True)
     configured.add_argument('--data', type=Path, required=True)
     configured.add_argument('--overrides', type=Path, help='JSON object of worldserver settings chosen by the owner')
@@ -511,7 +562,8 @@ def main() -> int:
         if args.command == 'database':
             emit(event='done', result=setup_database(args.state, args.socket, args.mysql_version, args.timeout))
         elif args.command == 'world':
-            emit(event='done', result=compose_world(args.store, terrain_dir=args.terrain_dir, terrain_zip=args.terrain_zip))
+            emit(event='done', result=compose_world(args.store, terrain_dir=args.terrain_dir, terrain_zip=args.terrain_zip,
+                                                    link=args.link, source_kind='esteria-map-pack' if args.link else 'prepared-world-data'))
         elif args.command == 'configure':
             overrides = json.loads(args.overrides.read_text()) if args.overrides else {}
             require(isinstance(overrides, dict) and all(re.fullmatch('[A-Za-z0-9_.]{1,128}', k) for k in overrides),

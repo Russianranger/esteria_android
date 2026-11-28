@@ -256,7 +256,7 @@ jobs:
               python3 -c 'import json,sys; c=json.load(sys.stdin)["resources"]["core"]; print(c["remaining"], c["reset"], c["limit"])'
           }
           tag=$(python3 -c 'import json; print(json.load(open("runtime/server-components-publication/dependency-release.lock.json"))["tag"])')
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 5 6; do
             read -r remaining reset limit < <(allowance || echo "0 $(( $(date +%s) + 120 )) unknown")
             echo "attempt $attempt: anonymous API allowance $remaining of $limit, resets $(date -u -d "@$reset" +%H:%M:%SZ); $(df -h --output=avail "$RUNNER_TEMP" | tail -1 | tr -d ' ') free"
             if [ "$remaining" -lt 16 ]; then

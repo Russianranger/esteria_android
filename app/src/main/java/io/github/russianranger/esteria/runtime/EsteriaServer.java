@@ -34,9 +34,13 @@ import org.json.JSONObject;
  * parked with the profile. Nothing here claims gameplay.
  */
 public final class EsteriaServer {
+    /** The whole bundled set; map packs reuse the stock preparation helpers byte for byte, as libraries. */
     static final Set<String> HELPERS = Collections.unmodifiableSet(new java.util.HashSet<>(Arrays.asList(
             "esteria_server.py", "mysql_bootstrap.py", "provision_local_realm.py", "provision_local_account.py",
-            "owned_process_group.py")));
+            "owned_process_group.py", "esteria_maps.py", "server_data_generation.py", "server_data_preflight.py",
+            "shader_generation.py", "extractor_order.py", "world_io.py")));
+    /** Guest mount of the Esteria profile's own map tools (its navigation generator). */
+    static final String NAVIGATION_MOUNT = "/esteria-navigation";
     static final String DATABASE_RECEIPT = "state/esteria-database.json";
     private EsteriaServer() { }
 
@@ -76,8 +80,87 @@ public final class EsteriaServer {
         return data;
     }
 
+    /** The stock profile's prepared world generation (its data and receipt), read where that profile is parked. */
+    public static Path parkedStockGeneration(Path root) throws IOException {
+        Path data = parkedStockTerrain(root);
+        return data == null || !EsteriaProfileSetup.regular(data.getParent().resolve("receipt.json")) ? null : data.getParent();
+    }
+
+    /** Map packs generated from this profile's client: {@code server-data-work/esteria-maps}. */
+    public static Path mapStore(Path root) throws IOException { return GuestHelperAssets.directory(root, "server-data-work/esteria-maps"); }
+
+    /** The published map pack's terrain directory, or null when none was generated yet. */
+    public static Path currentMapPack(Path root) throws IOException {
+        Path pointer = mapStore(root).resolve("current");
+        if (!EsteriaProfileSetup.regular(pointer) || Files.size(pointer) != 65) return null;
+        String key = new String(Files.readAllBytes(pointer), StandardCharsets.US_ASCII).trim();
+        if (!key.matches("[0-9a-f]{64}")) throw new IOException("Invalid Esteria map pack pointer");
+        Path data = mapStore(root).resolve("generations").resolve(key).resolve("data");
+        return Files.isDirectory(data, LinkOption.NOFOLLOW_LINKS) ? data : null;
+    }
+
     public static boolean databasePrepared(Path root) throws IOException {
         return EsteriaProfileSetup.regular(work(root).resolve(DATABASE_RECEIPT));
+    }
+
+    /**
+     * Generates this profile's map pack from its own client (linked or imported): terrain with the
+     * stock profile's ordered extractors (source-identical in both server revisions), navigation with
+     * EsteriaWoW's generator, copying the stock world's navigation for maps whose inputs match it.
+     * Finished phases and maps survive interruption; running again resumes.
+     */
+    public static Outcome generateMaps(Context context, Path root, ServerRuntimeSetup runtime, EsteriaProfileSetup profile,
+            ServerDataToolsSetup dataTools, String locale, int threads, RuntimeWork.Progress progress,
+            RuntimeWork.Cancellation cancelled) throws IOException {
+        background();
+        if (!locale.matches("[a-z]{2}[A-Z]{2}") || threads < 1 || threads > 2) throw new IOException("Invalid map pack options");
+        Path tools = dataTools.current(), navigation = profile.current(EsteriaProfileSetup.Component.EXTRACTORS);
+        if (tools == null || navigation == null) throw new IOException("Prepare the Esteria server first (Setup → Prepare)");
+        Path game = root.resolve("game");
+        String generation;
+        try { generation = io.github.russianranger.esteria.core.runtime.process.ShaderRunPlan.current(game); }
+        catch (IOException missing) { throw new IOException("Link or import the Esteria client first (Setup → Link client folder)", missing); }
+        Path data = game.resolve("generations").resolve(generation).resolve("data");
+        if (!Files.isDirectory(data, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Link or import the Esteria client first");
+        // The import stays unchanged while its files are read, as for the stock world.
+        try (io.github.russianranger.esteria.core.runtime.ExclusiveFileLease lease =
+                io.github.russianranger.esteria.core.runtime.ExclusiveFileLease.acquire(game.resolve("import.lock"),
+                        "The client is in use by another operation")) {
+            return generateMaps(context, root, runtime, profile, dataTools, locale, threads, progress, cancelled, game, generation, data, tools, navigation);
+        }
+    }
+
+    private static Outcome generateMaps(Context context, Path root, ServerRuntimeSetup runtime, EsteriaProfileSetup profile,
+            ServerDataToolsSetup dataTools, String locale, int threads, RuntimeWork.Progress progress, RuntimeWork.Cancellation cancelled,
+            Path game, String generation, Path data, Path tools, Path navigation) throws IOException {
+        Path work = GuestHelperAssets.directory(root, "server-data-work");
+        mapStore(root);
+        String helpers = GuestHelperAssets.install(context, "esteria-server", GuestHelperAssets.directory(work, "esteria-map-helpers"), HELPERS);
+        Path selection = work.resolve("esteria-map-tools-selection.json");
+        Path pending = work.resolve(".esteria-map-tools-selection." + UUID.randomUUID() + ".json");
+        Files.write(pending, dataTools.selection().bytes());
+        Files.setPosixFilePermissions(pending, PosixFilePermissions.fromString("rw-------"));
+        Files.move(pending, selection, java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        List<ProotLaunch.Mount> mounts = new ArrayList<>();
+        mounts.add(new ProotLaunch.Mount(game, "/esteria-data"));
+        mounts.add(new ProotLaunch.Mount(tools, ServerDataToolsSetup.guestMount()));
+        mounts.add(new ProotLaunch.Mount(navigation, NAVIGATION_MOUNT));
+        List<String> command = new ArrayList<>(Arrays.asList("/usr/bin/python3", "-B", "-s", "-E",
+                "/work/esteria-map-helpers/" + helpers + "/esteria_maps.py", "--store", "/work/esteria-maps",
+                "--game", "/esteria-data", "--generation", generation, "--tools", ServerDataToolsSetup.guestMount(),
+                "--selection", "/work/esteria-map-tools-selection.json", "--navigation", NAVIGATION_MOUNT,
+                "--navigation-sha256", profile.requiredSha256(EsteriaProfileSetup.Component.EXTRACTORS, "bin/mmaps_generator"),
+                "--locale", locale, "--threads", String.valueOf(threads), "--android-low-memory"));
+        Path stock = parkedStockGeneration(root);
+        if (stock != null) {
+            mounts.add(new ProotLaunch.Mount(stock.toRealPath(), "/esteria-terrain"));
+            command.addAll(Arrays.asList("--stock-world", "/esteria-terrain"));
+        }
+        mounts.addAll(ProotLaunch.linkedMounts(data, "/esteria-data/generations/" + generation + "/data"));
+        Path session = session(root);
+        OwnedProcess process = ProotProcess.start(context, runtime.installer(), runtime.packagePlan(), work, session,
+                command, Collections.emptyMap(), mounts, null);
+        return follow(process, session, "maps", progress, cancelled, TimeUnit.HOURS.toNanos(40));
     }
 
     /** MySQL bootstrap (shared helper), then the Esteria schema with dbimport, realm row and account. */
@@ -96,21 +179,29 @@ public final class EsteriaServer {
             return guest(context, root, runtime, profile.serverMounts(), Arrays.asList("database", "--state", "/work/state",
                     "--mysql-version", runtime.expectedMysqlVersion()), progress, cancelled, TimeUnit.HOURS.toNanos(3));
         } finally {
-            database.stop(Duration.ofSeconds(60));
+            database.stop(Duration.ofSeconds(30));
         }
     }
 
-    /** Publishes world data: terrain from a prepared data directory or the official v20 Data.zip, plus the DBC snapshot. */
+    /**
+     * Publishes world data: terrain from a prepared data directory or the official v20 Data.zip, plus
+     * the DBC snapshot. {@code link} hard-links this profile's own map pack (same storage, immutable);
+     * the stock world is always copied, because links would change the link counts its fast start records.
+     */
     public static Outcome composeWorld(Context context, Path root, ServerRuntimeSetup runtime, EsteriaProfileSetup profile,
-            Path terrainDirectory, Path terrainArchive, RuntimeWork.Progress progress, RuntimeWork.Cancellation cancelled) throws IOException {
+            Path terrainDirectory, Path terrainArchive, boolean link, RuntimeWork.Progress progress,
+            RuntimeWork.Cancellation cancelled) throws IOException {
         background();
         if ((terrainDirectory == null) == (terrainArchive == null)) throw new IOException("Choose one terrain source");
+        if (link && (terrainDirectory == null || !terrainDirectory.toRealPath().startsWith(mapStore(root).toRealPath())))
+            throw new IOException("Only this profile's own map pack is linked");
         List<ProotLaunch.Mount> mounts = new ArrayList<>(profile.serverMounts());
         mounts.add(new ProotLaunch.Mount(worldStore(root), "/esteria-world"));
         List<String> command = new ArrayList<>(Arrays.asList("world", "--store", "/esteria-world"));
         if (terrainDirectory != null) {
             mounts.add(new ProotLaunch.Mount(terrainDirectory.toRealPath(), "/esteria-terrain"));
             command.addAll(Arrays.asList("--terrain-dir", "/esteria-terrain"));
+            if (link) command.add("--link");
         } else {
             mounts.add(new ProotLaunch.Mount(terrainArchive.getParent().toRealPath(), "/esteria-terrain"));
             command.addAll(Arrays.asList("--terrain-zip", "/esteria-terrain/" + terrainArchive.getFileName()));
@@ -165,32 +256,57 @@ public final class EsteriaServer {
                 try { Thread.sleep(200); } catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException("Server start interrupted", error); }
             }
         }
-        /** Reads new stdout events: phase, ready, failed. */
+        /** Reads new stdout events: phase, ready, failed; done and the last failure are kept. */
         public synchronized void poll(RuntimeWork.Progress progress) throws IOException {
             for (JSONObject event : events(logs.resolve("logs/stdout.log"))) {
                 String kind = event.optString("event");
                 if (kind.equals("ready")) ready = true;
+                else if (kind.equals("done")) done = event.optJSONObject("result");
                 else if (kind.equals("failed")) failure = event.optString("reason") + " " + event.optString("detail");
-                else if (kind.equals("phase") && progress != null) progress.update(event.optString("phase"), "", 0, -1);
+                else if (kind.equals("phase") && progress != null) progress.update(describe(event), "", 0, -1);
+                else if (kind.equals("navigation") && progress != null) progress.update(navigation(event), "", 0, -1);
             }
         }
+        /** Every complete line not read yet, a megabyte at a time; long map runs log for hours. */
         private List<JSONObject> events(Path stdout) throws IOException {
             List<JSONObject> found = new ArrayList<>();
             if (!EsteriaProfileSetup.regular(stdout)) return found;
             try (RandomAccessFile file = new RandomAccessFile(stdout.toFile(), "r")) {
-                if (file.length() <= consumed) return found;
-                file.seek(consumed);
-                byte[] block = new byte[(int) Math.min(1 << 20, file.length() - consumed)];
-                file.readFully(block);
-                String text = new String(block, StandardCharsets.UTF_8);
-                int end = text.lastIndexOf('\n');
-                if (end < 0) return found;
-                consumed += text.substring(0, end + 1).getBytes(StandardCharsets.UTF_8).length;
-                for (String line : text.substring(0, end).split("\n")) {
-                    try { if (line.startsWith("{")) found.add(new JSONObject(line)); } catch (JSONException ignored) { }
+                while (file.length() > consumed) {
+                    file.seek(consumed);
+                    byte[] block = new byte[(int) Math.min(1 << 20, file.length() - consumed)];
+                    file.readFully(block);
+                    int end = block.length - 1;
+                    while (end >= 0 && block[end] != '\n') end--;
+                    if (end < 0) {
+                        if (block.length < (1 << 20)) break;
+                        consumed += block.length; continue;  // one oversized line: skip it
+                    }
+                    consumed += end + 1;
+                    for (String line : new String(block, 0, end, StandardCharsets.UTF_8).split("\n")) {
+                        try {
+                            if (line.startsWith("{")) found.add(new JSONObject(line));
+                            else if (line.startsWith("NAVIGATION_PROGRESS {"))
+                                found.add(new JSONObject(line.substring(20)).put("event", "navigation"));
+                        } catch (JSONException ignored) { }
+                    }
+                    if (found.size() > 4096) found.subList(0, found.size() - 4096).clear();
                 }
             }
             return found;
+        }
+        private volatile JSONObject done;
+        private static String describe(JSONObject event) {
+            String phase = event.optString("phase");
+            if (phase.equals("navigation-map"))
+                return "Navigation: map " + event.optInt("map") + " (" + event.optInt("index") + " of " + event.optInt("total") + " to build)";
+            if (phase.equals("navigation-plan"))
+                return "Navigation: " + event.optInt("copy") + " maps match the stock world and are copied, " + event.optInt("build") + " are built";
+            return phase;
+        }
+        private static String navigation(JSONObject event) {
+            return "Navigation: map " + event.optInt("map") + ", tile " + event.optInt("tileX") + "," + event.optInt("tileY")
+                    + " (" + event.optInt("percent") + "% of this map)";
         }
         public void stop(Duration timeout) throws IOException { process.stop(timeout); }
     }
@@ -220,12 +336,18 @@ public final class EsteriaServer {
         Path session = session(root);
         OwnedProcess process = ProotProcess.start(context, runtime.installer(), runtime.packagePlan(), work, session,
                 command(generation, arguments), Collections.emptyMap(), mounts, null);
+        return follow(process, session, arguments.get(0), progress, cancelled, timeoutNanos);
+    }
+
+    /** Relays a guest command's progress until it exits; its "done" result, or its failure. */
+    private static Outcome follow(OwnedProcess process, Path session, String name, RuntimeWork.Progress progress,
+            RuntimeWork.Cancellation cancelled, long timeoutNanos) throws IOException {
         Session reader = new Session(process, session);
         long deadline = System.nanoTime() + timeoutNanos;
         try {
             while (process.isAlive()) {
                 if (cancelled != null && cancelled.isCancelled()) throw new RuntimeWork.CancelledException();
-                if (System.nanoTime() > deadline) throw new IOException("Esteria " + arguments.get(0) + " exceeded its time limit; outputs retained");
+                if (System.nanoTime() > deadline) throw new IOException("Esteria " + name + " exceeded its time limit; outputs retained");
                 reader.poll(progress);
                 try { Thread.sleep(250); } catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException("Interrupted; outputs retained", error); }
             }
@@ -233,16 +355,11 @@ public final class EsteriaServer {
             if (process.isAlive()) try { process.stop(Duration.ofSeconds(20)); } catch (IOException cleanup) { error.addSuppressed(cleanup); }
             throw error;
         }
+        reader.poll(null);
         RuntimeWork.checkMemoryPressureExit(process.exitCode());
-        JSONObject done = null; String failed = null;
-        reader.consumed = 0;
-        for (JSONObject event : reader.events(session.resolve("logs/stdout.log"))) {
-            if ("done".equals(event.optString("event"))) done = event.optJSONObject("result");
-            if ("failed".equals(event.optString("event"))) failed = event.optString("detail", event.optString("reason"));
-        }
-        if (process.exitCode() != 0 || done == null)
-            throw new IOException("Esteria " + arguments.get(0) + " failed" + (failed == null ? " (exit " + process.exitCode() + ")" : ": " + failed));
-        return new Outcome(done, session);
+        if (process.exitCode() != 0 || reader.done == null)
+            throw new IOException("Esteria " + name + " failed" + (reader.failure == null ? " (exit " + process.exitCode() + ")" : ": " + reader.failure.trim()));
+        return new Outcome(reader.done, session);
     }
 
     private static List<String> command(String generation, List<String> arguments) {

@@ -162,10 +162,17 @@ public final class MainActivity extends Activity {
         }
         TextView maps=text("Maps for the Esteria server · terrain is installed once and kept with this profile",14,Color.rgb(184,199,211));
         layout.addView(maps);esteriaOnly.add(maps);
-        esteriaOnly.add(button(layout,"Install maps: terrain from Stock 3.3.5a (no download)",()->operation(new Intent(this,SessionService.class)
+        esteriaOnly.add(button(layout,"Generate maps from the linked Esteria client (custom zones included)",()->{
+            Intent intent=new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_MAPS).putExtra(SessionService.MAP_SOURCE,"client");
+            if(clientLanguage!=null)intent.putExtra(SessionService.WORLD_LOCALE,(String)clientLanguage.getSelectedItem());
+            operation(intent);
+        }));
+        TextView generateHelp=text("Reads this profile's client (link it above first) with the map extractors and builds navigation with Esteria's generator, which handles the custom maps numbered 1000 and up. Maps whose files match your Stock 3.3.5a world copy its navigation instead of rebuilding it. This takes hours the first time; keep the device charging. It resumes where it stopped if interrupted.",13,Color.rgb(145,163,177));
+        layout.addView(generateHelp);esteriaOnly.add(generateHelp);
+        esteriaOnly.add(button(layout,"Quick test maps: terrain from Stock 3.3.5a (no custom zones)",()->operation(new Intent(this,SessionService.class)
             .setAction(SessionService.ESTERIA_MAPS).putExtra(SessionService.MAP_SOURCE,"stock"))));
-        esteriaOnly.add(button(layout,"Install maps: AzerothCore v20 Data.zip",this::chooseTerrainArchive));
-        TextView mapsHelp=text("Uses the world your Stock 3.3.5a profile already prepared on this device, or the official client-data v20.0 Data.zip (github.com/wowgaming/client-data, 1.2 GB). The Esteria DBCs come with this build.",13,Color.rgb(145,163,177));
+        esteriaOnly.add(button(layout,"Quick test maps: AzerothCore v20 Data.zip (no custom zones)",this::chooseTerrainArchive));
+        TextView mapsHelp=text("The quick options reuse the world your Stock 3.3.5a profile already prepared, or the official client-data v20.0 Data.zip (github.com/wowgaming/client-data, 1.2 GB). They have no terrain for Esteria's custom maps, so use them only to test the server. The Esteria DBCs come with this build.",13,Color.rgb(145,163,177));
         layout.addView(mapsHelp);esteriaOnly.add(mapsHelp);
         layout=launcher.play;
         esteriaOnly.add(button(layout,"Test-start Esteria servers",()->operation(new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_SERVER_TEST))));
