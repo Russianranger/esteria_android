@@ -594,10 +594,15 @@ public final class SessionService extends Service {
                     progressListener(diagnostics, null, "Checking"), cancelled::get);
             refreshLinkedClient();
             diagnostics.phase("stock-compatibility");
+            String content;
+            if(!activeProfile.isStock()) content="This is the "+activeProfile.label+" profile's client; the stock content check does not apply.";
+            else {
+                // The link is complete either way; the stock check only describes it.
+                try { content=inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText(); }
+                catch(IOException unreadable){ content="Stock content check could not complete: "+unreadable.getMessage(); }
+            }
             status = "Client folder linked on " + location.volume + ": " + result.reusedFiles + " files checked in place, nothing copied."
-                + "\nKeep the card inserted while you prepare and play.\n"
-                + (activeProfile.isStock()?inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText()
-                    :"This is the "+activeProfile.label+" profile's client; the stock content check does not apply.");
+                + "\nKeep the card inserted while you prepare and play.\n" + content;
             diagnostics.finish("complete", null);
             log("Client folder linked generation=" + result.generation + " files=" + result.reusedFiles + " volume=" + location.volume);
         } catch (GameDataImporter.ImportCancelledException paused) {

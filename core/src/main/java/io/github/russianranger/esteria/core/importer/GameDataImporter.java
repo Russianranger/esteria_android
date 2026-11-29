@@ -489,7 +489,15 @@ public final class GameDataImporter {
         atomicWrite(generation.resolve(LinkedClient.RECORD), LinkedClient.record(volume, clientRoot, cover.binds, cover.wholeFolders));
         LinkedClient linked = LinkedClient.read(generation);
         linked.verifyAvailable(cancellation);
-        atomicWrite(generation.resolve(StockClientCompatibility.REPORT_NAME), StockClientCompatibility.inspect(clientRoot, "enUS", linked::visible).toText());
+        // A report for the stock profile; a custom client that the stock check cannot read is still linked.
+        String report;
+        try { report = StockClientCompatibility.inspect(clientRoot, "enUS", linked::visible).toText(); }
+        catch (ImportCancelledException cancelled) { throw cancelled; }
+        catch (IOException unreadable) {
+            report = "Stock compatibility inspection did not complete: " + unreadable.getMessage() + "\n";
+            listener.onNote(context.phase, "stock compatibility report incomplete: " + unreadable.getMessage());
+        }
+        atomicWrite(generation.resolve(StockClientCompatibility.REPORT_NAME), report);
         context.phase("promotion", null);
         atomicWrite(generation.resolve("complete"), "format=1\nclientBuild=12340\nrequest=" + id + "\nsource=" + sourceId + "\ndirectorySync=" + directorySyncSupported + "\ncontentCompatibility=unqualified\n");
         atomicWrite(root.resolve("current"), id + "\n");
