@@ -118,12 +118,15 @@ public final class GameDataImporter {
     /** Admission by the memory this process can actually use, not by a fixed size or count. */
     public static final class HeapHeadroom {
         private HeapHeadroom() { }
-        /** Throws when less than an eighth of the heap limit (at least 32 MiB) stays free after a collection. */
+        /**
+         * Throws when, after a collection, less stays free than an eighth of the heap limit, or a quarter
+         * of it up to 32 MiB if that is more (32 MiB of a 256 MiB heap, 64 MiB of 512 MiB).
+         */
         public static void require(String activity) throws IOException {
             Runtime runtime = Runtime.getRuntime();
             long maximum = runtime.maxMemory();
             if (maximum == Long.MAX_VALUE) return;
-            long reserve = Math.max(32L << 20, maximum / 8);
+            long reserve = Math.max(maximum / 8, Math.min(32L << 20, maximum / 4));
             if (free(runtime, maximum) >= reserve) return;
             System.gc();
             if (free(runtime, maximum) >= reserve) return;
