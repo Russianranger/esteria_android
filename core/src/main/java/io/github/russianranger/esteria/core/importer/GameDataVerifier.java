@@ -16,9 +16,13 @@ public final class GameDataVerifier {
     private static final String[] BASE_ARCHIVES = {"common.MPQ", "common-2.MPQ", "expansion.MPQ", "lichking.MPQ", "patch.MPQ", "patch-2.MPQ", "patch-3.MPQ"};
     private GameDataVerifier() {}
 
-    /** Cheap filename-layout preflight only; header and version checks still run while importing. */
+    /**
+     * Cheap filename-layout preflight: the 3.3.5a base archives and a locale. The executable is not
+     * part of it. Custom clients ship their own (often without version resources or under another
+     * name), and the game runs the bundled reconstructed client, never the folder's executable.
+     */
     static void verifyBaseLayout(Iterable<String> paths) throws IOException {
-        Set<String> missing = new HashSet<>(); missing.add("wow.exe");
+        Set<String> missing = new HashSet<>();
         for (String archive : BASE_ARCHIVES) missing.add("data/" + archive.toLowerCase(Locale.ROOT));
         boolean locale = false;
         for (String original : paths) {
@@ -28,14 +32,12 @@ public final class GameDataVerifier {
                 if (parts.length == 3 && parts[1].matches("[a-z]{4}") && parts[2].equals("locale-" + parts[1] + ".mpq")) locale = true;
             }
         }
-        if (!missing.isEmpty()) throw new IOException("Incomplete conventional build 12340 client layout; missing " + String.join(", ", new java.util.TreeSet<>(missing)));
+        if (!missing.isEmpty()) throw new IOException("Incomplete 3.3.5a client data; missing " + String.join(", ", new java.util.TreeSet<>(missing)));
         if (!locale) throw new IOException("Missing Data/<locale>/locale-<locale>.MPQ");
     }
 
+    /** The basic client tree: Data with the base archives and a locale, each opening as MPQ v0/v1. Any executable. */
     public static void verifyBaseClient(Path root) throws IOException {
-        Path wow = childIgnoringCase(root, "Wow.exe");
-        if (wow == null) throw new IOException("Missing Wow.exe: import the 3.3.5a build 12340 client folder");
-        verifyWowVersion(wow);
         Path data = childIgnoringCase(root, "Data");
         if (data == null || !Files.isDirectory(data)) throw new IOException("Missing Data directory");
         for (String name : BASE_ARCHIVES) {
@@ -61,10 +63,46 @@ public final class GameDataVerifier {
         EsteriaCatalogVerifier.verifyKnown(file, relativePath);
     }
 
-    /** What every client file must pass: archives the client opens are MPQ v0/v1, and Wow.exe is build 12340. */
+    /**
+     * The basic 3.3.5a tree's archives: Data/&lt;base archive&gt; and Data/&lt;locale&gt;/locale-&lt;locale&gt;.MPQ.
+     * These must open as MPQ v0/v1 in every client; any other archive belongs to the client that reads it.
+     */
+    static boolean baseArchive(String relativePath) {
+        String[] parts = relativePath.split("/");
+        if (parts.length < 2 || !parts[0].equalsIgnoreCase("Data")) return false;
+        if (parts.length == 2) {
+            for (String archive : BASE_ARCHIVES) if (parts[1].equalsIgnoreCase(archive)) return true;
+            return false;
+        }
+        return parts.length == 3 && parts[1].matches("[a-zA-Z]{4}") && parts[2].equalsIgnoreCase("locale-" + parts[1] + ".MPQ");
+    }
+
+    /**
+     * The header rule for one file of a whole client. A base archive must open as MPQ v0/v1 and throws
+     * otherwise. Any other archive whose header this check does not recognise is kept as it is, because
+     * custom clients read their own archives with their own executables; the reason is returned so the
+     * caller can note it. Returns null when there is nothing to note.
+     */
+    public static String clientHeaderNote(Path file, String relativePath) throws IOException {
+        if (!ContentPackageLayout.isEffectiveClientProvider(relativePath)) return null;
+        // A file that went missing or cannot be opened is a storage problem, never a format to keep.
+        if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw new IOException("Client file is no longer a readable file: " + relativePath);
+        try { verifyMpq(file); return null; }
+        catch (java.io.FileNotFoundException | java.nio.file.FileSystemException storage) { throw storage; }
+        catch (IOException unrecognised) {
+            if (baseArchive(relativePath)) throw unrecognised;
+            String reason = unrecognised.getMessage();
+            return reason == null || reason.isEmpty() ? unrecognised.getClass().getSimpleName() : reason;
+        }
+    }
+
+    /**
+     * What every client file must pass: archives the client opens are MPQ v0/v1. The executable's
+     * version is not checked here (custom clients use custom executables); the stock profile's own
+     * content check still reports it as evidence for a stock client.
+     */
     public static void verifyKnownHeaders(Path file, String relativePath) throws IOException {
         if (ContentPackageLayout.isEffectiveClientProvider(relativePath)) verifyMpq(file);
-        if (relativePath.toLowerCase(Locale.ROOT).equals("wow.exe")) verifyWowVersion(file);
     }
 
     private static Path childIgnoringCase(Path parent, String name) throws IOException {

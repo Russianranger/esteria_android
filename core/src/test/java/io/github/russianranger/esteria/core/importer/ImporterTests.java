@@ -32,6 +32,8 @@ public final class ImporterTests {
         run("folder and ZIP preserve mixed-case client paths", ImporterTests::mixedCaseImports);
         run("wrapped document imports keep opaque source identifiers", ImporterTests::opaqueDocumentImport);
         run("Data-only roots identify the parent client root", ImporterTests::dataOnlyImports);
+        run("whole custom clients import with their own executable and archives; overlays keep the header check", ImporterTests::customClientImports);
+        run("client layout summary names the map step's inputs and stays bounded", ImporterTests::layoutSummary);
         run("multiple complete client roots reject before staging", ImporterTests::ambiguousClientRoots);
         run("malformed essential archives preserve active data in both routes", ImporterTests::essentialArchiveRollback);
         run("stock selection preserves source and essential patches, excludes only confirmed overlays and loose UI", ImporterTests::stockSelection);
@@ -183,9 +185,46 @@ public final class ImporterTests {
         for(boolean useZip:List.of(false,true)) {
             GameDataImporter im=new GameDataImporter(root.resolve(useZip?"zip-store":"folder-store"));
             try{if(useZip)zip(im,archive);else folder(im,source,GameDataImporter.ImportKind.BASE_CLIENT);throw new AssertionError("Data-only selection accepted");}
-            catch(IOException failure){String text=failure.getMessage().toLowerCase(java.util.Locale.ROOT);check(text.contains("parent")&&text.contains("wow.exe")&&text.contains("data"),"parent-selection guidance: "+failure.getMessage());check(!text.contains("custom archives"),"Data-only standard archives are not misplaced custom content");}
+            catch(IOException failure){String text=failure.getMessage().toLowerCase(java.util.Locale.ROOT);check(text.contains("parent")&&text.contains("data"),"parent-selection guidance: "+failure.getMessage());check(!text.contains("custom archives"),"Data-only standard archives are not misplaced custom content");}
             check(im.resolveCurrent()==null,"Data-only selection cannot publish");
         }
+    }
+    /** Custom clients bring their own executable (here without VERSIONINFO) and archives other tools wrote. */
+    private static void customClientImports() throws Exception {
+        Path root = temp(), source = client(root);
+        byte[] exe = pe(12340); ByteBuffer.wrap(exe).order(ByteOrder.LITTLE_ENDIAN).putInt(0x98 + 112, 0).putInt(0x98 + 116, 0);
+        write(source.resolve("Wow.exe"), exe);
+        fails(() -> GameDataVerifier.verifyWowVersion(source.resolve("Wow.exe")), "fixture executable has no version resource");
+        byte[] unknown = new byte[96]; Arrays.fill(unknown, (byte) 0x5a);
+        write(source.resolve("Data/patch-Z.MPQ"), unknown);
+        List<String> notes = new ArrayList<>();
+        GameDataImporter.ProgressListener listener = new GameDataImporter.ProgressListener() {
+            @Override public void onProgress(String path, long completedBytes, long totalBytes, int completedFiles, int totalFiles) { }
+            @Override public void onNote(String phase, String note) { notes.add(phase + ": " + note); }
+        };
+        GameDataImporter im = importer(root);
+        Path imported = im.importFolder(source, GameDataImporter.ImportKind.BASE_CLIENT, listener, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        check(Arrays.equals(Files.readAllBytes(imported.resolve("Data/patch-Z.MPQ")), unknown) && Arrays.equals(Files.readAllBytes(imported.resolve("Wow.exe")), exe),
+            "the custom executable and archive are imported unchanged");
+        check(notes.stream().anyMatch(note -> note.contains("Data/patch-Z.MPQ kept as this client's own archive")), "and the unrecognised archive is noted: " + notes);
+        Path overlay = root.resolve("overlay"); write(overlay.resolve("Data/patch-Y.MPQ"), unknown);
+        fails(() -> folder(im, overlay, GameDataImporter.ImportKind.CONTENT_OVERLAY), "custom content packages keep the archive header check");
+        check(im.resolveCurrent().equals(imported), "the failed package leaves the client active");
+    }
+    private static void layoutSummary() throws Exception {
+        List<String> paths = List.of("Wow.exe", "Data/common.MPQ", "Data/patch-Z.MPQ", "Data/patch-Y.MPQ/World/Maps/Custom/Custom.wdt",
+            "Data/patch-Y.MPQ/Interface/\u0427\u0438\u0442\u0430\u0442\u044c.txt", "Data/World/Textures/a.blp", "Data/enUS/locale-enUS.MPQ", "SC2/readme.txt");
+        List<Long> sizes = List.of(7L << 20, 3L << 30, 5L << 30, 1024L, 10L, 4096L, 1L << 30, 9L);
+        String text = ClientLayoutSummary.describe(paths, sizes, Map.of("Data/patch-Z.MPQ", "Missing MPQ header: patch-Z.MPQ"));
+        check(text.contains("client layout: 8 files") && text.contains("Wow.exe (7.0 MiB)") && text.contains("SC2/ 1 files"), "root and top level: " + text);
+        check(text.contains("patch-Z.MPQ 5.0 GiB (kept; header not read: Missing MPQ header") && text.contains("common.MPQ 3.0 GiB\n"), "archive files: " + text);
+        check(text.contains("patch-Y.MPQ/ [folder archive]") && text.contains("World/ [loose, outside archives]") && text.contains("enUS/ [locale]"), "Data folders: " + text);
+        check(text.contains("at least 15 entries under Data") && text.contains("2 files in folder archives")
+            && text.contains("1 Data names outside the extractors' ASCII name rule, for example Data/patch-Y.MPQ/Interface/"), "extractor facts: " + text);
+        List<String> many = new ArrayList<>(); List<Long> manySizes = new ArrayList<>();
+        for (int i = 0; i < 5000; i++) { many.add("Data/patch-" + i + ".MPQ"); manySizes.add(1L); many.add("Data/Folder" + i + "/x.blp"); manySizes.add(1L); }
+        String bounded = ClientLayoutSummary.describe(many, manySizes, Map.of());
+        check(bounded.length() <= ClientLayoutSummary.MAX_BYTES && bounded.contains("client layout: 10000 files"), "the summary stays bounded: " + bounded.length());
     }
     private static void ambiguousClientRoots()throws Exception {
         Path root=temp(),selected=root.resolve("selected");Files.createDirectories(selected);Files.move(client(root),selected.resolve("ClientA"));Path other=temp();Files.move(client(other),selected.resolve("ClientB"));Path archive=zipTree(root,selected);

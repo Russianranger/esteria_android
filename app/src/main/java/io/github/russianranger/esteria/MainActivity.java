@@ -111,7 +111,7 @@ public final class MainActivity extends Activity {
         profileLabel=text("Server profile: …",15,RealmLauncher.GOLD);layout.addView(profileLabel);
         button(layout,"Switch server profile",this::chooseProfile);
         layout.addView(text("Each profile has its own client, database, world and settings. Switching keeps the other profile exactly as it was.",13,Color.rgb(145,163,177)));
-        layout.addView(text("Import your build 12340 client folder or ZIP, or link a client folder on an SD card to use it where it is. Then prepare the local world.",15,RealmLauncher.PAPER));
+        layout.addView(text("Import your 3.3.5a client folder or ZIP (a custom client with its own executable is fine), or link a client folder on an SD card to use it where it is. Then prepare the local world.",15,RealmLauncher.PAPER));
         button(layout, "Import client folder", () -> chooseFolder(BASE_FOLDER));
         button(layout, "Import client ZIP", () -> chooseArchive(BASE));
         button(layout, "Link client folder · SD card, no copy", this::explainLinkedFolder);
@@ -397,9 +397,10 @@ public final class MainActivity extends Activity {
             return;
         }
         new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Link client folder")
-            .setMessage("Esteria will use your build 12340 client where it is, for example on an SD card, instead of copying it into app storage.\n\n"
+            .setMessage("Esteria will use your 3.3.5a client where it is, for example on an SD card, instead of copying it into app storage. "
+                +"Choose the folder that contains Data; a custom client's own executable and archives are kept as they are.\n\n"
                 +"Android asks you to allow All files access so Esteria can read the folder directly. Esteria only reads it and never changes it.\n\n"
-                +"Every file is read once to check it, which can take a few minutes on an SD card. Keep the card inserted while you prepare and play. "
+                +"Every file is read once to check it: a few minutes for a stock client, about half an hour for a 100 GB custom client. Keep the card inserted while you prepare and play. "
                 +"Your current client stays in use until the check finishes, and your saves are not affected.")
             .setPositiveButton("Choose folder",(dialog,which)->linkFolderWithAccess())
             .setNegativeButton("Cancel",null).show();

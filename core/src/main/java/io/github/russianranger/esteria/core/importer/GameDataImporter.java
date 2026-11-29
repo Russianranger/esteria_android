@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -402,15 +403,22 @@ public final class GameDataImporter {
         if (cover.wholeFolders) listener.onNote(context.phase,
                 "whole-folder view: " + cover.binds.size() + " binds; client-written files show through them");
         // The basic client and every archive header are checked before the long read, so a missing
-        // or broken base file is reported in seconds.
+        // or broken base file is reported in seconds. Other archives belong to the client that reads
+        // them: one this check does not recognise is noted and kept. The executable is never checked.
         context.phase("header-check", null);
         GameDataVerifier.verifyBaseClient(clientRoot);
+        HeaderNotes unrecognised = new HeaderNotes(listener, context.phase);
         for (Entry entry : entries) {
             checkCancelled(cancellation);
             context.entry = entry;
-            GameDataVerifier.verifyKnownHeaders(clientRoot.resolve(entry.path), entry.path);
+            unrecognised.check(clientRoot.resolve(entry.path), entry.path);
         }
+        unrecognised.finish();
         context.entry = null;
+        // What the map step will meet, recorded before the long read: names and sizes only.
+        List<String> layoutPaths = new ArrayList<>(entries.size()); List<Long> layoutSizes = new ArrayList<>(entries.size());
+        for (Entry entry : entries) { layoutPaths.add(entry.path); layoutSizes.add(entry.size); }
+        listener.onNote("link-summary", ClientLayoutSummary.describe(layoutPaths, layoutSizes, unrecognised.reasons));
         MessageDigest identity = sha256();
         identity.update(("esteria-link-v1\n" + ImportKind.BASE_CLIENT + "\n" + clientRoot + "\n").getBytes(StandardCharsets.UTF_8));
         for (Entry entry : entries) identity.update((entry.path + "\0" + entry.size + "\0" + entry.modified + "\n").getBytes(StandardCharsets.UTF_8));
@@ -472,7 +480,8 @@ public final class GameDataImporter {
             if (bytes != entry.size) throw new IOException("Truncated or changed source: " + entry.path);
             context.phase("file-verification", entry);
             source.verifyUnchanged(entry);
-            GameDataVerifier.verifyKnownHeaders(file, entry.path);
+            // Base archives must still open; other unrecognised archives were noted at header-check.
+            GameDataVerifier.clientHeaderNote(file, entry.path);
             // A selection catalog in another format belongs to the client that reads it; it is kept.
             try { EsteriaCatalogVerifier.verifyKnown(file, entry.path); }
             catch (IOException other) { listener.onNote(context.phase, entry.path + " kept: " + other.getMessage()); }
@@ -657,6 +666,7 @@ public final class GameDataImporter {
         int copied = 0, reused = 0, finished = 0;
         byte[] buffer = new byte[128 * 1024];
         ByteBuffer block = ByteBuffer.wrap(buffer);
+        HeaderNotes unrecognised = new HeaderNotes(listener, "file-verification");
         for (Entry entry : entries) {
             context.phase("staging", entry);
             checkCancelled(cancellation);
@@ -689,7 +699,12 @@ public final class GameDataImporter {
             } catch (IOException | RuntimeException failure) { Files.deleteIfExists(partial); throw failure; }
             context.phase("file-verification", entry);
             source.verifyUnchanged(entry);
-            GameDataVerifier.verifyKnownFile(partial, entry.path);
+            if (kind == ImportKind.BASE_CLIENT) {
+                // As for a link: a whole client keeps archives and catalogs this check does not recognise.
+                unrecognised.check(partial, entry.path);
+                try { EsteriaCatalogVerifier.verifyKnown(partial, entry.path); }
+                catch (IOException other) { listener.onNote(context.phase, entry.path + " kept: " + other.getMessage()); }
+            } else GameDataVerifier.verifyKnownFile(partial, entry.path);
             Files.move(partial, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             syncDirectory(target.getParent());
             long modified = Files.getLastModifiedTime(target, LinkOption.NOFOLLOW_LINKS).toMillis();
@@ -697,6 +712,7 @@ public final class GameDataImporter {
             copied++; copiedBytes += bytes; completed += bytes; finished++;
             listener.onProgress(entry.path, completed, total, finished, entries.size());
         }
+        unrecognised.finish();
         context.phase("final-validation", null);
         checkCancelled(cancellation);
         source.verifyUnchanged(null);
@@ -817,10 +833,10 @@ public final class GameDataImporter {
         for (Entry entry : entries) {
             String path = entry.path;
             if (path.equalsIgnoreCase("common.mpq") || dataOnlyLocale(path)) dataOnly = true;
-            int executable = path.length() - "Wow.exe".length();
-            if (executable < 0 || !path.regionMatches(true, executable, "Wow.exe", 0, 7) ||
-                    (executable > 0 && path.charAt(executable - 1) != '/') || metadataPath(path)) continue;
-            String prefix = entry.path.substring(0, entry.path.length() - "Wow.exe".length());
+            // A client root holds Data/common.MPQ; Wow.exe is a second anchor, never a requirement,
+            // because custom clients bring their own executables.
+            String prefix = clientRootFor(path);
+            if (prefix == null || metadataPath(path) || candidates.contains(prefix)) continue;
             if (prefix.chars().filter(character -> character == '/').count() > 8)
                 throw new IOException("Client root discovery exceeds eight enclosing folders: " + entry.path);
             if (candidates.size() >= 128) throw new IOException("Too many possible client roots in selected source");
@@ -831,22 +847,59 @@ public final class GameDataImporter {
             try { GameDataVerifier.verifyBaseLayout(relativePaths(entries, prefix)); complete.add(prefix); }
             catch (IOException incomplete) { /* Use exact missing-data reason after unique root selection. */ }
         }
-        if (complete.size() > 1) throw new IOException("Ambiguous selected source contains multiple complete clients: " + roots(complete) + "; select exactly one client root containing Wow.exe and Data");
-        String prefix;
-        if (complete.size() == 1) prefix = complete.get(0);
-        else if (candidates.size() == 1) prefix = candidates.get(0);
-        else if (candidates.size() > 1) throw new IOException("Ambiguous selected source contains multiple possible clients: " + roots(candidates) + "; select exactly one client root containing Wow.exe and Data");
-        else {
+        // A client may carry copies of Data in its own subfolders; the folder that contains every
+        // other candidate is the client. Separate clients side by side remain ambiguous.
+        String prefix = outermost(complete);
+        if (prefix == null && !complete.isEmpty()) throw new IOException("Ambiguous selected source contains multiple complete clients: " + roots(complete) + "; select exactly one client folder (the one containing Data)");
+        if (prefix == null) prefix = outermost(candidates);
+        if (prefix == null && !candidates.isEmpty()) throw new IOException("Ambiguous selected source contains multiple possible clients: " + roots(candidates) + "; select exactly one client folder (the one containing Data)");
+        if (prefix == null) {
             if (dataOnly)
-                throw new IOException("Selected source appears to be Data itself. Select its parent client folder containing Wow.exe and Data; ordinary MPQs remain inside Data");
-            throw new IOException("No client root found in selected source; choose the folder containing Wow.exe and Data (or its complete ZIP)");
+                throw new IOException("Selected source appears to be Data itself. Select its parent client folder; ordinary MPQs remain inside Data");
+            throw new IOException("No client found in the selected folder; choose the client folder that contains Data with common.MPQ (or its complete ZIP)");
         }
         for (Entry entry : entries) if (!entry.path.startsWith(prefix) && !metadataPath(entry.path) && !wrapperDocument(entry.path))
-            throw new IOException("Observed path '" + entry.path + "' is outside detected client root '" + (prefix.isEmpty() ? "." : prefix) + "'; select the exact client parent containing Wow.exe and Data");
+            throw new IOException("Observed path '" + entry.path + "' is outside detected client root '" + (prefix.isEmpty() ? "." : prefix) + "'; select the client folder itself (the one containing Data)");
         String selected = prefix;
         entries.removeIf(entry -> !entry.path.startsWith(selected) || metadataPath(entry.path));
         for (Entry entry : entries) entry.path = entry.path.substring(prefix.length());
         return prefix.isEmpty() ? "." : prefix.substring(0, prefix.length() - 1);
+    }
+    /** The candidate folder that contains every other candidate, or null (none, or side by side). */
+    private static String outermost(List<String> candidates) {
+        String outer = null;
+        for (String candidate : candidates) if (outer == null || candidate.length() < outer.length()) outer = candidate;
+        if (outer == null) return null;
+        for (String candidate : candidates) if (!candidate.startsWith(outer)) return null;
+        return outer;
+    }
+    /** Notes the archives a whole client keeps unrecognised: the first few by name, then how many in all. */
+    private static final class HeaderNotes {
+        private static final int NAMED = 16;
+        private final ProgressListener listener;
+        private final String phase;
+        private int count;
+        final Map<String, String> reasons = new LinkedHashMap<>();
+        HeaderNotes(ProgressListener listener, String phase) { this.listener = listener; this.phase = phase; }
+        void check(Path file, String path) throws IOException {
+            String reason = GameDataVerifier.clientHeaderNote(file, path);
+            if (reason == null) return;
+            reasons.put(path, reason);
+            if (++count <= NAMED)
+                listener.onNote(phase, path + " kept as this client's own archive; its header is not one this check reads (" + reason + ")");
+        }
+        void finish() {
+            if (count > NAMED) listener.onNote(phase, count + " archives kept as this client's own in all; " + (count - NAMED) + " more than named above");
+        }
+    }
+    /** The client root a path anchors ("" for the selection itself), or null: X/Data/common.MPQ or X/Wow.exe. */
+    private static String clientRootFor(String path) {
+        for (String anchor : new String[]{"Data/common.MPQ", "Wow.exe"}) {
+            int at = path.length() - anchor.length();
+            if (at >= 0 && path.regionMatches(true, at, anchor, 0, anchor.length()) && (at == 0 || path.charAt(at - 1) == '/'))
+                return path.substring(0, at);
+        }
+        return null;
     }
     private static Iterable<String> relativePaths(List<Entry> entries, String prefix) {
         return () -> new Iterator<String>() {

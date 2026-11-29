@@ -1,6 +1,7 @@
 package io.github.russianranger.esteria.core.runtime.install;
 
 import io.github.russianranger.esteria.core.importer.GameDataImporter;
+import io.github.russianranger.esteria.core.importer.GameDataVerifier;
 import io.github.russianranger.esteria.core.importer.ImportedClientView;
 import io.github.russianranger.esteria.core.importer.LinkedClient;
 import io.github.russianranger.esteria.core.importer.StockClientCompatibility;
@@ -52,9 +53,11 @@ public final class LinkedClientTests {
         largeCustomClientsLinkWithoutSizeRules();
         layoutsBeyondTheBindLimitUseWholeFolders();
         unusableServerDataIsLeftOut();
+        customExecutablesAndArchivesLink();
         System.out.println("Linked client host tests passed: in-place link without copy, shared-folder settings, re-link reuse, filtered stock view, "
             + "availability, PRoot binds, short game launch binds, launch view, helper mounts, unchanged imports, unused-copy removal, "
-            + "large clients without size rules, whole-folder fallback and unusable server data left out; synthetic headers only, no device storage or gameplay");
+            + "large clients without size rules, whole-folder fallback, unusable server data left out, and custom executables and archives; "
+            + "synthetic headers only, no device storage or gameplay");
     }
 
     /**
@@ -136,6 +139,61 @@ public final class LinkedClientTests {
         check(record.fileNames().stream().noneMatch(name -> name.startsWith("EsteriaServerData/")), "unusable server data is not linked");
         check(ImportedClientView.of(data).serverManifest() == null, "and is not offered to server preparation");
         check(notes.stream().anyMatch(note -> note.contains("EsteriaServerData left out")), "the link log says why: " + notes);
+    }
+
+    /**
+     * Owner Thor report at v33: the Esteria client's own Wow.exe has no VERSIONINFO resource, and the link
+     * stopped at header-check. A custom client brings its own executable (or one under another name) and
+     * its own archives; the link needs only the basic tree: Data with the base archives and a locale.
+     */
+    private static void customExecutablesAndArchivesLink() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/Esteria");
+        client(clientRoot);
+        write(clientRoot.resolve("Wow.exe"), customExe());
+        fails(() -> GameDataVerifier.verifyWowVersion(clientRoot.resolve("Wow.exe")), "the fixture has no version resource, as the Esteria executable");
+        for (int i = 0; i < 20; i++) write(clientRoot.resolve("Data/patch-" + (char) ('D' + i) + ".MPQ"), unknownArchive(i));
+        write(clientRoot.resolve("Data/enUS/patch-enUS-4.MPQ"), newerMpq());
+        List<String> notes = new ArrayList<>();
+        GameDataImporter.ProgressListener listener = new GameDataImporter.ProgressListener() {
+            @Override public void onProgress(String path, long completedBytes, long totalBytes, int completedFiles, int totalFiles) { }
+            @Override public void onNote(String phase, String note) { notes.add(phase + ": " + note); }
+        };
+        Path data = new GameDataImporter(temp.resolve("store/game")).linkFolder(clientRoot, "SD card", listener, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        LinkedClient record = LinkedClient.forData(data);
+        check(record.visible("Wow.exe") && record.visible("Data/patch-D.MPQ") && record.visible("Data/enUS/patch-enUS-4.MPQ"),
+            "the custom executable and every archive of the client stay in the view");
+        check(notes.stream().filter(note -> note.startsWith("header-check: ") && note.contains("kept as this client's own archive")).count() == 16
+            && notes.stream().anyMatch(note -> note.contains("21 archives kept as this client's own in all; 5 more")), "unrecognised archives are noted, few by name: " + notes);
+        check(notes.stream().anyMatch(note -> note.contains("Data/enUS/patch-enUS-4.MPQ") && note.contains("Unsupported or invalid MPQ header")), "the note says why: " + notes);
+        check(notes.stream().anyMatch(note -> note.startsWith("link-summary: client layout: ") && note.contains("patch-D.MPQ 96 B (kept; header not read")
+            && note.contains("21 archives kept")), "the layout summary is logged before the long read: " + notes);
+
+        // No Wow.exe at all, and the client one folder below the selection: Data marks the client root.
+        Path games = temp.resolve("card/Games"), custom = games.resolve("Custom");
+        client(custom);
+        Files.delete(custom.resolve("Wow.exe"));
+        write(custom.resolve("Custom.exe"), customExe());
+        LinkedClient other = LinkedClient.forData(new GameDataImporter(temp.resolve("store-2/game")).linkFolder(games, "SD card",
+            GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory);
+        check(other.root.equals(custom.toRealPath()) && other.visible("Custom.exe") && other.visible("Data/common.MPQ"), "a client without Wow.exe links from its Data");
+
+        // A copy of Data inside the client is content of that client, not a second client.
+        Path nested = temp.resolve("card/Nested");
+        client(nested);
+        for (String name : new String[]{"common", "common-2", "expansion", "lichking", "patch", "patch-2", "patch-3"}) write(nested.resolve("Backup/Data/" + name + ".MPQ"), mpq());
+        write(nested.resolve("Backup/Data/enUS/locale-enUS.MPQ"), mpq());
+        LinkedClient outer = LinkedClient.forData(new GameDataImporter(temp.resolve("store-3/game")).linkFolder(nested, "SD card",
+            GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory);
+        check(outer.root.equals(nested.toRealPath()) && outer.visible("Backup/Data/common.MPQ"), "the enclosing folder is the client");
+
+        // The basic tree still has to open: a broken base archive stops the link in seconds, by name.
+        write(clientRoot.resolve("Data/patch-3.MPQ"), unknownArchive(99));
+        try {
+            new GameDataImporter(temp.resolve("store-4/game")).linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+            throw new AssertionError("a broken base archive was linked");
+        } catch (IOException expected) {
+            check(expected.getMessage().contains("phase=header-check") && expected.getMessage().contains("patch-3.MPQ"), "base archives stay checked: " + expected.getMessage());
+        }
     }
 
     private static void linksInPlaceWithoutCopying() throws Exception {
@@ -499,6 +557,24 @@ public final class LinkedClientTests {
         ByteBuffer b = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(0, 0x1a51504d); b.putInt(4, 32); b.putInt(8, 64); b.putShort(14, (short) 3);
         b.putInt(16, 32); b.putInt(20, 48); b.putInt(24, 1); b.putInt(28, 1); return b.array();
+    }
+    /** A PE executable without a resource directory, as custom client executables often are. */
+    private static byte[] customExe() {
+        byte[] bytes = pe(12340);
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(0x98 + 112, 0).putInt(0x98 + 116, 0);
+        return bytes;
+    }
+    /** Bytes without an MPQ header where this check looks for one (a protected or other-format archive). */
+    private static byte[] unknownArchive(int seed) {
+        byte[] bytes = new byte[96];
+        for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) (seed * 31 + i * 7 + 1);
+        return bytes;
+    }
+    /** An MPQ header of a later format version (v3) than the 3.3.5a client reads. */
+    private static byte[] newerMpq() {
+        ByteBuffer b = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0, 0x1a51504d); b.putInt(4, 208); b.putInt(8, 512); b.putShort(12, (short) 3); b.putShort(14, (short) 3);
+        return b.array();
     }
 
     // ---- helpers ----
