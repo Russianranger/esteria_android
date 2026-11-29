@@ -22,6 +22,7 @@ coverage or gameplay. JSON events go to stdout, one per line.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -296,6 +297,21 @@ def build_navigation(data, at, *, generator, config, threads, deadline, stock, p
 
 # ---------------------------------------------------------------- the pack
 
+@contextlib.contextmanager
+def any_archive_size():
+    """A whole custom client may hold archives above the stock planner's 16 GiB file bound.
+
+    Hashing is paced and constant-memory, so this profile accepts any archive size. The bound is
+    restored afterwards; the stock helper files are unchanged.
+    """
+    saved = order.MAX_FILE
+    order.MAX_FILE = max(saved, 1 << 50)
+    try:
+        yield
+    finally:
+        order.MAX_FILE = saved
+
+
 def helper_identity():
     root = Path(__file__).resolve().parent
     return {name: storage.identity(root / name, 1 << 20) for name in HELPERS}
@@ -339,7 +355,8 @@ def generate(store, game, generation, tools, selection, navigation, navigation_s
             require(storage.read(work / 'order.tsv', order.MAX_MANIFEST) == wire, 'cached provider order changed')
         else:
             report('extraction-provider-order')
-            plan = order.plan(source, locale, profile=gen.PROFILE)
+            with any_archive_size():
+                plan = order.plan(source, locale, profile=gen.PROFILE)
             wire = order.wire(plan)
             storage.atomic(work / 'order.tsv', wire)
             storage.atomic(plan_path, order.canonical(plan))

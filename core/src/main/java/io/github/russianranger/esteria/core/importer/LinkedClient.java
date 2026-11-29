@@ -29,16 +29,24 @@ import java.util.TreeSet;
  * SHA-256 {@code journal.tsv}; every file was hashed and header-checked in place.
  * Its {@code data/} directory holds only mount points. A PRoot launch binds the
  * journal's files from the folder over those mount points, so guest helpers and the
- * client see exactly the selected files and nothing else in the folder. Java readers
+ * client see the selected files and no other file in the folder (a whole-directory bind
+ * may also show empty folders). Java readers
  * use {@link ImportedClientView} for the same filtered view. Nothing is ever written
  * to the linked folder: client state stays in app storage.</p>
  */
 public final class LinkedClient {
     public static final String RECORD = "linked.tsv";
-    static final int MAX_BINDS = 512;
+    /**
+     * PRoot binds per helper launch: two process arguments each, within the launcher's argument
+     * bounds. A whole-directory bind covers any number of files, so this limits layout shapes, not
+     * client size; a layout that needs more falls back to whole folders (see {@link #wholeFolders}).
+     */
+    public static final int MAX_BINDS = 512;
     private static final String HEADER = "esteria-linked-client=1";
+    private static final String WHOLE_FOLDERS = "whole-folders";
     private static final long MAX_RECORD_BYTES = 1L << 20;
-    private static final int MAX_JOURNAL_FILES = 200_000;
+    // No file-count cap: journals and directory listings are bounded by the memory the app can use.
+    private static final int HEADROOM_INTERVAL = 4096;
 
     /** One host path that PRoot binds over its mount point, as a whole directory or one file. */
     public static final class Bind {
@@ -60,16 +68,32 @@ public final class LinkedClient {
 
     public final Path generation, skeleton, root;
     public final String id, volume;
+    /**
+     * True when the exact view needed more than {@link #MAX_BINDS} binds, so folders are bound whole
+     * although they hold client-written files (settings, caches, realm lists). Those then show in
+     * the guest; Java readers and the journal still see only the linked files.
+     */
+    public final boolean wholeFolders;
     private final SortedMap<String, FileState> files;
     private final Set<String> directories;
     private final List<Bind> binds;
 
     private LinkedClient(Path generation, Path root, String volume, SortedMap<String, FileState> files, List<Bind> binds) {
+        this(generation, root, volume, files, binds, false);
+    }
+    private LinkedClient(Path generation, Path root, String volume, SortedMap<String, FileState> files, List<Bind> binds, boolean wholeFolders) {
         this.generation = generation; this.skeleton = generation.resolve("data"); this.root = root;
-        this.id = generation.getFileName().toString(); this.volume = volume;
+        this.id = generation.getFileName().toString(); this.volume = volume; this.wholeFolders = wholeFolders;
         this.files = Collections.unmodifiableSortedMap(files);
         this.directories = Collections.unmodifiableSet(ancestors(files.keySet()));
         this.binds = Collections.unmodifiableList(binds);
+    }
+
+    /** The binds of a new link and whether they had to fall back to whole folders. */
+    public static final class Cover {
+        public final List<Bind> binds;
+        public final boolean wholeFolders;
+        Cover(List<Bind> binds, boolean wholeFolders) { this.binds = binds; this.wholeFolders = wholeFolders; }
     }
 
     /**
@@ -105,6 +129,7 @@ public final class LinkedClient {
         List<String> lines = Files.readAllLines(record, StandardCharsets.UTF_8);
         if (lines.isEmpty() || !lines.get(0).equals(HEADER)) throw new IOException("Unsupported linked client record");
         String volume = null; Path root = null; List<Bind> binds = new ArrayList<>(); Set<String> seen = new TreeSet<>();
+        boolean wholeFolders = false, view = false;
         for (int at = 1; at < lines.size(); at++) {
             String line = lines.get(at);
             if (line.isEmpty()) continue;
@@ -114,6 +139,8 @@ public final class LinkedClient {
                 Path value = Paths.get(decode(parts[1]));
                 if (!value.isAbsolute() || !value.normalize().equals(value)) throw new IOException("Linked client root must be absolute");
                 root = value;
+            } else if (parts.length == 2 && parts[0].equals("view") && parts[1].equals(WHOLE_FOLDERS) && !view) {
+                view = true; wholeFolders = true;
             } else if (parts.length == 3 && parts[0].equals("bind") && (parts[1].equals("d") || parts[1].equals("f"))) {
                 String path = GameDataImporter.validatePath(decode(parts[2]));
                 if (!seen.add(path)) throw new IOException("Duplicate linked client bind");
@@ -123,7 +150,7 @@ public final class LinkedClient {
         if (volume == null || root == null || binds.isEmpty() || binds.size() > MAX_BINDS) throw new IOException("Incomplete linked client record");
         SortedMap<String, FileState> files = readJournal(generation.resolve("journal.tsv"));
         if (files.isEmpty()) throw new IOException("Linked client journal is empty");
-        LinkedClient linked = new LinkedClient(generation, root, volume, files, binds);
+        LinkedClient linked = new LinkedClient(generation, root, volume, files, binds, wholeFolders);
         linked.requireCovered();
         return linked;
     }
@@ -185,7 +212,7 @@ public final class LinkedClient {
             catch (IOException missing) { throw changed(bind.path + " is missing"); }
             if (bind.directory != attributes.isDirectory() || (!bind.directory && !attributes.isRegularFile()))
                 throw changed(bind.path + " changed type");
-            if (bind.directory && !complete(host, bind.path, files.keySet(), cancellation))
+            if (bind.directory && !complete(host, bind.path, files.keySet(), wholeFolders, cancellation))
                 throw changed("new or unexpected files appeared in " + bind.path);
         }
     }
@@ -201,33 +228,52 @@ public final class LinkedClient {
 
     // ---- Record, cover and skeleton, used by GameDataImporter when it links or selects ----
 
-    static String record(String volume, Path root, List<Bind> binds) {
+    static String record(String volume, Path root, List<Bind> binds) { return record(volume, root, binds, false); }
+    static String record(String volume, Path root, List<Bind> binds, boolean wholeFolders) {
         StringBuilder out = new StringBuilder(HEADER).append('\n');
         out.append("volume\t").append(encode(volume)).append('\n');
         out.append("root\t").append(encode(root.toString())).append('\n');
+        if (wholeFolders) out.append("view\t").append(WHOLE_FOLDERS).append('\n');
         for (Bind bind : binds) out.append("bind\t").append(bind.directory ? 'd' : 'f').append('\t').append(encode(bind.path)).append('\n');
         return out.toString();
     }
 
     /**
-     * The smallest set of binds that exposes exactly {@code selected}: a directory is
-     * bound whole only when every file below it is selected and it holds no empty
-     * directories; otherwise its selected children are bound one by one. The root
-     * itself is never bound.
+     * The smallest set of binds that exposes {@code selected} and no other file: a directory
+     * is bound whole when every file below it is selected (empty folders inside do not matter);
+     * otherwise its selected children are bound one by one. The root itself is never bound.
      */
     static List<Bind> cover(Path root, Set<String> selected, GameDataImporter.Cancellation cancellation) throws IOException {
+        List<Bind> binds = cover(root, selected, false, cancellation);
+        if (binds.size() > MAX_BINDS) throw new IOException("This folder needs more than " + MAX_BINDS + " separate links; import it instead");
+        return binds;
+    }
+    /**
+     * A new link's binds: the exact view when it fits {@link #MAX_BINDS}, otherwise whole folders that
+     * may also show client-written files. Only a layout with more top-level items than that is refused.
+     */
+    static Cover coverAny(Path root, Set<String> selected, GameDataImporter.Cancellation cancellation) throws IOException {
+        List<Bind> exact = cover(root, selected, false, cancellation);
+        if (exact.size() <= MAX_BINDS) return new Cover(exact, false);
+        List<Bind> whole = cover(root, selected, true, cancellation);
+        if (whole.size() > MAX_BINDS)
+            throw new IOException("This folder has more than " + MAX_BINDS + " separate items to link at its top level; import it instead");
+        return new Cover(whole, true);
+    }
+    private static List<Bind> cover(Path root, Set<String> selected, boolean wholeFolders, GameDataImporter.Cancellation cancellation) throws IOException {
         Set<String> directories = ancestors(selected);
         List<Bind> binds = new ArrayList<>();
-        cover(root, "", selected, directories, binds, cancellation);
-        if (binds.size() > MAX_BINDS) throw new IOException("This folder needs more than " + MAX_BINDS + " separate links; import it instead");
-        new LinkedClient(root, root, "", sortedFiles(selected), binds).requireCovered();
+        cover(root, "", selected, directories, binds, wholeFolders, cancellation);
+        // An exact cover stops early once it is too large; only a cover that is used is checked.
+        if (binds.size() <= MAX_BINDS) new LinkedClient(root, root, "", sortedFiles(selected), binds).requireCovered();
         return binds;
     }
     private static void cover(Path root, String relative, Set<String> selected, Set<String> directories, List<Bind> binds,
-            GameDataImporter.Cancellation cancellation) throws IOException {
+            boolean wholeFolders, GameDataImporter.Cancellation cancellation) throws IOException {
         Path directory = relative.isEmpty() ? root : root.resolve(relative);
         for (Path child : sortedChildren(directory)) {
             check(cancellation);
+            if (!wholeFolders && binds.size() > MAX_BINDS) return;  // the caller falls back to whole folders
             String name = child.getFileName().toString(), path = relative.isEmpty() ? name : relative + "/" + name;
             BasicFileAttributes attributes = Files.readAttributes(child, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             boolean wanted = selected.contains(path) || directories.contains(path);
@@ -238,20 +284,23 @@ public final class LinkedClient {
                 binds.add(new Bind(path, false));
             } else if (attributes.isDirectory()) {
                 if (selected.contains(path)) throw new IOException("Linked client path changed type: " + path);
-                if (complete(child, path, selected, cancellation)) binds.add(new Bind(path, true));
-                else cover(root, path, selected, directories, binds, cancellation);
+                if (complete(child, path, selected, wholeFolders, cancellation)) binds.add(new Bind(path, true));
+                else cover(root, path, selected, directories, binds, wholeFolders, cancellation);
             }
         }
     }
 
-    /** True when {@code directory} holds exactly the selected files below {@code relative}, and nothing else. */
-    private static boolean complete(Path directory, String relative, Set<String> selected, GameDataImporter.Cancellation cancellation) throws IOException {
+    /**
+     * True when {@code directory} holds exactly the selected files below {@code relative} and no other
+     * file, apart from client-written files when {@code clientWritten} allows them.
+     */
+    private static boolean complete(Path directory, String relative, Set<String> selected, boolean clientWritten,
+            GameDataImporter.Cancellation cancellation) throws IOException {
         String prefix = relative + "/";
         int expected = 0;
         for (String name : selected) if (name.startsWith(prefix)) expected++;
         final int[] found = {0};
         final boolean[] exact = {true};
-        // Files per open directory; an empty one would appear through a whole-directory bind.
         final java.util.ArrayDeque<int[]> open = new java.util.ArrayDeque<>();
         Files.walkFileTree(directory, new SimpleFileVisitor<Path>() {
             @Override public FileVisitResult preVisitDirectory(Path path, BasicFileAttributes attributes) throws IOException {
@@ -263,15 +312,20 @@ public final class LinkedClient {
             @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) throws IOException {
                 check(cancellation);
                 String name = prefix + directory.relativize(path).toString().replace('\\', '/');
-                if (!attributes.isRegularFile() || attributes.isSymbolicLink() || !selected.contains(name)) { exact[0] = false; return FileVisitResult.TERMINATE; }
+                if (!attributes.isRegularFile() || attributes.isSymbolicLink()) { exact[0] = false; return FileVisitResult.TERMINATE; }
+                if (!selected.contains(name)) {
+                    if (clientWritten && clientWritten(name)) return FileVisitResult.CONTINUE;
+                    exact[0] = false; return FileVisitResult.TERMINATE;
+                }
                 found[0]++;
                 if (!open.isEmpty()) open.peek()[0]++;
                 return FileVisitResult.CONTINUE;
             }
             @Override public FileVisitResult postVisitDirectory(Path path, IOException failure) throws IOException {
                 if (failure != null) throw failure;
+                // An empty folder is harmless to the client and the tools, and large clients have
+                // many; it no longer splits a directory into one bind per file.
                 int count = open.pop()[0];
-                if (count == 0) { exact[0] = false; return FileVisitResult.TERMINATE; }
                 if (!open.isEmpty()) open.peek()[0] += count;
                 return FileVisitResult.CONTINUE;
             }
@@ -312,7 +366,7 @@ public final class LinkedClient {
 
     /** Parses the importer journal: base64 path, size, modified, sha256; later records win. */
     static SortedMap<String, FileState> readJournal(Path journal) throws IOException {
-        if (!Files.isRegularFile(journal, LinkOption.NOFOLLOW_LINKS) || Files.size(journal) > (long) MAX_JOURNAL_FILES * 2048)
+        if (!Files.isRegularFile(journal, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Invalid linked client journal");
         SortedMap<String, FileState> files = new TreeMap<>();
         try (BufferedReader in = Files.newBufferedReader(journal, StandardCharsets.UTF_8)) {
@@ -325,7 +379,7 @@ public final class LinkedClient {
                     String name = GameDataImporter.validatePath(decode(parts[0]));
                     files.put(name, new FileState(Long.parseLong(parts[1]), Long.parseLong(parts[2]), parts[3]));
                 } catch (NumberFormatException invalid) { throw new IOException("Invalid linked client journal record", invalid); }
-                if (files.size() > MAX_JOURNAL_FILES) throw new IOException("Excessive linked client journal");
+                if (files.size() % HEADROOM_INTERVAL == 0) GameDataImporter.HeapHeadroom.require("reading the linked client's file list");
             }
         }
         return files;
@@ -346,7 +400,10 @@ public final class LinkedClient {
     private static List<Path> sortedChildren(Path directory) throws IOException {
         List<Path> children = new ArrayList<>();
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
-            for (Path child : stream) { children.add(child); if (children.size() > MAX_JOURNAL_FILES) throw new IOException("Linked client directory is too large"); }
+            for (Path child : stream) {
+                children.add(child);
+                if (children.size() % HEADROOM_INTERVAL == 0) GameDataImporter.HeapHeadroom.require("listing a linked client folder");
+            }
         }
         children.sort((a, b) -> a.getFileName().toString().compareTo(b.getFileName().toString()));
         return children;

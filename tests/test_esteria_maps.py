@@ -155,6 +155,13 @@ class EsteriaMapPackTests(unittest.TestCase):
         with self.assertRaises(ValueError): maps.tile_models(b'VMAP_4.7' + b'\x00' * 8)
         with self.assertRaises(ValueError): maps.tile_models(vmtile('../escape'))
 
+    def test_archives_above_the_stock_planner_bound_are_accepted_only_inside_the_override(self):
+        import extractor_order as order
+        before = order.MAX_FILE
+        with maps.any_archive_size():
+            self.assertGreaterEqual(order.MAX_FILE, 1 << 50)
+        self.assertEqual(order.MAX_FILE, before)
+
     def test_map_ids_cover_three_and_four_digit_maps(self):
         self.assertEqual(maps.map_id('maps/0003232.map'), 0)
         self.assertEqual(maps.map_id('maps/11713245.map'), 1171)

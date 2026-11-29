@@ -629,6 +629,7 @@ public final class SessionService extends Service {
                 if (source != null && source.selectedRootName() != null) diagnostics.selectedRoot(source.selectedRootName());
                 diagnostics.phase(phase, detectedRoot, path);
             }
+            @Override public void onNote(String phase, String note) { log("Client " + verb.toLowerCase(java.util.Locale.ROOT) + " note phase=" + phase + ": " + note); }
         };
     }
     private void startLocalGame(String locale) throws Exception {
@@ -1415,10 +1416,17 @@ public final class SessionService extends Service {
         facts.put("buildPin.preparedClient", BuildConfig.CLIENT_REVISION);
         facts.put("buildPin.client", BuildConfig.CLIENT_REVISION); facts.put("buildPin.server", BuildConfig.SERVER_REVISION);
         facts.put("app.versionCode", String.valueOf(BuildConfig.VERSION_CODE));
-        facts.put("content.profile",ContentProfile.ID);
-        facts.put("content.label",ContentProfile.LABEL);
-        try { facts.put("content.compatibility",inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText()); }
-        catch(IOException failure){facts.put("content.compatibility",failure.getMessage());}
+        io.github.russianranger.esteria.core.profile.ServerProfile profile=activeProfile;
+        facts.put("content.profile",ContentProfile.active());
+        facts.put("content.label",profile==null?ContentProfile.LABEL:profile.label);
+        if(profile!=null&&!profile.isStock()) {
+            facts.put("buildPin.esteriaServer",BuildConfig.ESTERIA_SERVER_REVISION);
+            facts.put("buildPin.esteriaClient",BuildConfig.ESTERIA_CLIENT_REVISION);
+            facts.put("content.compatibility","The stock content check does not apply to the "+profile.label+" profile");
+        } else {
+            try { facts.put("content.compatibility",inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText()); }
+            catch(IOException failure){facts.put("content.compatibility",failure.getMessage());}
+        }
         facts.put("android.api", String.valueOf(Build.VERSION.SDK_INT)); facts.put("android.release", Build.VERSION.RELEASE);
         facts.put("device.model", Build.MODEL); facts.put("device.manufacturer", Build.MANUFACTURER);
         facts.put("device.abis", android.text.TextUtils.join(",", Build.SUPPORTED_ABIS));

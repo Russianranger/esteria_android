@@ -48,7 +48,7 @@ public final class ProotLaunch {
         }
     }
     /** At most this many linked-client binds in one process, beside the eight provider mounts. */
-    public static final int MAX_LINKED_MOUNTS = 512;
+    public static final int MAX_LINKED_MOUNTS = io.github.russianranger.esteria.core.importer.LinkedClient.MAX_BINDS;
     /**
      * Binds a linked client's selected files over the mount points in its generation's
      * data directory, after a fast availability check. Empty for an ordinary import.

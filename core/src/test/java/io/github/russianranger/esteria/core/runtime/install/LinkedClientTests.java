@@ -49,8 +49,93 @@ public final class LinkedClientTests {
         importsAndOverlaysUnchanged();
         unusedCopiesAreReclaimable();
         overlayAncestorsAndSharedFilesAreKept();
+        largeCustomClientsLinkWithoutSizeRules();
+        layoutsBeyondTheBindLimitUseWholeFolders();
+        unusableServerDataIsLeftOut();
         System.out.println("Linked client host tests passed: in-place link without copy, shared-folder settings, re-link reuse, filtered stock view, "
-            + "availability, PRoot binds, short game launch binds, launch view, helper mounts, unchanged imports and unused-copy removal; synthetic headers only, no device storage or gameplay");
+            + "availability, PRoot binds, short game launch binds, launch view, helper mounts, unchanged imports, unused-copy removal, "
+            + "large clients without size rules, whole-folder fallback and unusable server data left out; synthetic headers only, no device storage or gameplay");
+    }
+
+    /**
+     * Owner Thor report at cdd957a: a 104 GiB custom client (52,446 files, 16,864 folders) was refused at
+     * inventory by the fixed 16 MiB metadata estimate. Defaults now carry no size, count or estimate cap,
+     * and empty folders no longer split a folder into one bind per file.
+     */
+    private static void largeCustomClientsLinkWithoutSizeRules() throws Exception {
+        GameDataImporter.Limits defaults = GameDataImporter.Limits.defaults();
+        check(defaults.maxFiles == Integer.MAX_VALUE && defaults.maxFileBytes == Long.MAX_VALUE && defaults.maxTotalBytes == Long.MAX_VALUE
+            && defaults.maxMetadataBytes == GameDataImporter.MetadataBudget.UNBOUNDED, "default link and import limits carry no size or count cap");
+        Path temp = temp(), clientRoot = temp.resolve("card/Esteria");
+        client(clientRoot);
+        write(clientRoot.resolve("Data/enUS/realmlist.wtf"), "set realmlist 127.0.0.1\n".getBytes(StandardCharsets.UTF_8));
+        int files = 0;
+        for (int set = 0; set < 60; set++) for (int item = 0; item < 100; item++, files++)
+            write(clientRoot.resolve("Data/patch-Z.MPQ/Textures/HighDefinition/Set" + set + "/Folder" + (item % 7) + "/texture_" + item + ".blp"), new byte[]{(byte) item});
+        for (int empty = 0; empty < 25; empty++) Files.createDirectories(clientRoot.resolve("Data/patch-Z.MPQ/Textures/Unused" + empty + "/Empty"));
+        Files.createDirectories(clientRoot.resolve("SC2/Empty"));
+        write(clientRoot.resolve("SC2/readme.txt"), new byte[]{9});
+        write(clientRoot.resolve("Esteria/Catalog.bin"), new byte[]{8});
+        GameDataImporter.MetadataBudget old = new GameDataImporter.MetadataBudget(GameDataImporter.MetadataBudget.DEFAULT_MAX_BYTES);
+        try {
+            for (int set = 0; set < 60; set++) for (int item = 0; item < 100; item++)
+                old.add("Data/patch-Z.MPQ/Textures/HighDefinition/Set" + set + "/Folder" + (item % 7) + "/texture_" + item + ".blp", "", false);
+            throw new AssertionError("fixture must exceed the former fixed metadata estimate");
+        } catch (IOException expected) { check(expected.getMessage().contains("memory budget"), "former estimate refusal reproduced"); }
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        GameDataImporter.Result linked = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED);
+        LinkedClient record = LinkedClient.forData(linked.gameDirectory);
+        check(linked.reusedFiles == files + 13 + 2 && record.fileNames().contains("Esteria/Catalog.bin"), "every client file is linked, any folder kept: " + linked.reusedFiles);
+        check(!record.wholeFolders, "this layout fits the exact view");
+        Set<String> binds = describe(record.binds());
+        check(binds.contains("d:Data/patch-Z.MPQ") && binds.contains("d:SC2") && binds.size() < 32,
+            "folders with empty subfolders bind whole: " + binds.size());
+        record.verifyAvailable(GameDataImporter.NEVER_CANCELLED);
+        Files.createDirectories(clientRoot.resolve("Data/patch-Z.MPQ/Textures/Later/Empty"));
+        record.verifyAvailable(GameDataImporter.NEVER_CANCELLED);
+    }
+
+    /** More separate items than the bind limit: the link binds folders whole and records that view. */
+    private static void layoutsBeyondTheBindLimitUseWholeFolders() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        write(clientRoot.resolve("Data/enUS/realmlist.wtf"), "set realmlist 127.0.0.1\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Data/realmlist.wtf"), "set realmlist 127.0.0.1\n".getBytes(StandardCharsets.UTF_8));
+        for (int i = 0; i < LinkedClient.MAX_BINDS + 40; i++) write(clientRoot.resolve("Data/extra-" + i + ".dat"), new byte[]{(byte) i});
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        Path data = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        LinkedClient record = LinkedClient.forData(data);
+        check(record.wholeFolders && describe(record.binds()).equals(new TreeSet<>(List.of("d:Data", "d:Interface", "f:Wow.exe"))),
+            "the whole-folder view binds Data whole: " + describe(record.binds()));
+        check(!record.fileNames().contains("Data/realmlist.wtf") && !record.visible("Data/enUS/realmlist.wtf"), "client-written files stay out of the journal");
+        record.verifyAvailable(GameDataImporter.NEVER_CANCELLED);
+        Files.writeString(clientRoot.resolve("Data/enUS/realmlist.wtf"), "set realmlist other.example\n");
+        record.verifyAvailable(GameDataImporter.NEVER_CANCELLED);
+        write(clientRoot.resolve("Data/unexpected.MPQ"), mpq());
+        unavailable(() -> record.verifyAvailable(GameDataImporter.NEVER_CANCELLED), "new or unexpected files appeared in Data");
+        Files.delete(clientRoot.resolve("Data/unexpected.MPQ"));
+        check(LinkedClient.read(data.getParent()).wholeFolders, "the view survives a reread of its record");
+        List<ProotLaunch.Mount> mounts = ProotLaunch.linkedMounts(data, "/esteria-data");
+        check(mounts.size() == 3, "whole folders keep the helper binds few");
+    }
+
+    /** A server data package made for another setup is server data, not client data: it is left out, not refused. */
+    private static void unusableServerDataIsLeftOut() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        write(clientRoot.resolve("EsteriaServerData/manifest.properties"), "format=1\nserverRevision=other\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("EsteriaServerData/data/maps/0000000.map"), new byte[]{1, 2, 3});
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        List<String> notes = new ArrayList<>();
+        GameDataImporter.ProgressListener listener = new GameDataImporter.ProgressListener() {
+            @Override public void onProgress(String path, long completedBytes, long totalBytes, int completedFiles, int totalFiles) { }
+            @Override public void onNote(String phase, String note) { notes.add(phase + ": " + note); }
+        };
+        Path data = importer.linkFolder(clientRoot, "SD card", listener, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        LinkedClient record = LinkedClient.forData(data);
+        check(record.fileNames().stream().noneMatch(name -> name.startsWith("EsteriaServerData/")), "unusable server data is not linked");
+        check(ImportedClientView.of(data).serverManifest() == null, "and is not offered to server preparation");
+        check(notes.stream().anyMatch(note -> note.contains("EsteriaServerData left out")), "the link log says why: " + notes);
     }
 
     private static void linksInPlaceWithoutCopying() throws Exception {

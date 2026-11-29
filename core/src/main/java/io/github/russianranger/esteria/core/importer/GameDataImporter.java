@@ -46,6 +46,8 @@ public final class GameDataImporter {
         void onProgress(String path, long completedBytes, long totalBytes, int completedFiles, int totalFiles);
         /** Relative detected root only; provider document identifiers remain opaque. */
         default void onDiagnostic(String phase, String detectedRoot, String path) { }
+        /** Something the import or link accepted with a caveat the owner should see in the log. */
+        default void onNote(String phase, String note) { }
     }
     public interface Cancellation { boolean isCancelled(); }
     /** An observed source document. IDs are opaque tokens, never destination paths. */
@@ -101,10 +103,34 @@ public final class GameDataImporter {
         }
         public Limits(int maxFiles, long maxFileBytes, long maxTotalBytes, long maxMetadataBytes) {
             if (maxFiles < 1 || maxFileBytes < 1 || maxTotalBytes < maxFileBytes) throw new IllegalArgumentException("Invalid import limits");
-            if (maxMetadataBytes < 1 || maxMetadataBytes > MetadataBudget.DEFAULT_MAX_BYTES) throw new IllegalArgumentException("Invalid metadata budget");
+            if (maxMetadataBytes < 1 || (maxMetadataBytes > MetadataBudget.DEFAULT_MAX_BYTES && maxMetadataBytes != MetadataBudget.UNBOUNDED))
+                throw new IllegalArgumentException("Invalid metadata budget");
             this.maxFiles = maxFiles; this.maxFileBytes = maxFileBytes; this.maxTotalBytes = maxTotalBytes; this.maxMetadataBytes = maxMetadataBytes;
         }
-        public static Limits defaults() { return new Limits(200_000, 32L << 30, 256L << 30); }
+        /**
+         * No size, count or fixed-estimate cap: a client of any size is accepted when its file tree
+         * is valid. Listing it is bounded only by the memory the app can actually use
+         * ({@link HeapHeadroom}); copying an import, by the space the copy needs.
+         */
+        public static Limits defaults() { return new Limits(Integer.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, MetadataBudget.UNBOUNDED); }
+        boolean metadataUnbounded() { return maxMetadataBytes == MetadataBudget.UNBOUNDED; }
+    }
+    /** Admission by the memory this process can actually use, not by a fixed size or count. */
+    public static final class HeapHeadroom {
+        private HeapHeadroom() { }
+        /** Throws when less than an eighth of the heap limit (at least 32 MiB) stays free after a collection. */
+        public static void require(String activity) throws IOException {
+            Runtime runtime = Runtime.getRuntime();
+            long maximum = runtime.maxMemory();
+            if (maximum == Long.MAX_VALUE) return;
+            long reserve = Math.max(32L << 20, maximum / 8);
+            if (free(runtime, maximum) >= reserve) return;
+            System.gc();
+            if (free(runtime, maximum) >= reserve) return;
+            throw new IOException("The app ran short of memory while " + activity + " (" + (maximum >> 20) +
+                    " MiB available to it); close other apps and try again");
+        }
+        private static long free(Runtime runtime, long maximum) { return maximum - (runtime.totalMemory() - runtime.freeMemory()); }
     }
     /**
      * Conservative cap for all simultaneously live source/validation/journal bookkeeping.
@@ -112,12 +138,17 @@ public final class GameDataImporter {
      * with generous object/string/map overhead, not a measurement of JVM heap bytes.
      */
     public static final class MetadataBudget {
+        /** The largest fixed estimate a caller may ask for; the defaults ask for none. */
         public static final long DEFAULT_MAX_BYTES = 16L << 20;
+        /** No fixed estimate: listing is bounded by the memory this process can actually use. */
+        public static final long UNBOUNDED = Long.MAX_VALUE;
+        private static final int HEADROOM_INTERVAL = 2048;
         private final long maximum;
         private long used;
-        public MetadataBudget() { this(DEFAULT_MAX_BYTES); }
+        private int sinceHeadroom;
+        public MetadataBudget() { this(UNBOUNDED); }
         public MetadataBudget(long maximum) {
-            if (maximum < 1 || maximum > DEFAULT_MAX_BYTES) throw new IllegalArgumentException("Invalid metadata budget");
+            if (maximum < 1 || (maximum > DEFAULT_MAX_BYTES && maximum != UNBOUNDED)) throw new IllegalArgumentException("Invalid metadata budget");
             this.maximum = maximum;
         }
         public void add(String relativePath, String documentId, boolean directory) throws IOException {
@@ -141,6 +172,7 @@ public final class GameDataImporter {
         void reserve(long bytes) throws IOException {
             if (bytes < 0 || bytes > maximum - used) throw new IOException("Source metadata exceeds the import memory budget (" + maximum + " estimated bytes); use a smaller content package");
             used += bytes;
+            if (++sinceHeadroom >= HEADROOM_INTERVAL) { sinceHeadroom = 0; HeapHeadroom.require("listing the client's files"); }
         }
         public long estimatedBytes() { return used; }
     }
@@ -339,6 +371,10 @@ public final class GameDataImporter {
         validateEntries(entries);
         context.phase("root-discovery", null);
         context.detectedRoot = stripClientWrapper(entries);
+        Path clientRoot = context.detectedRoot.equals(".") ? source.source : source.source.resolve(context.detectedRoot).normalize();
+        rejectSymlinkAncestors(clientRoot);
+        context.phase("server-data-check", null);
+        boolean serverData = keepUsableServerData(entries, clientRoot, listener, context);
         context.phase("layout-validation", null);
         ContentPackageLayout.inspect(() -> entries.stream().map(entry -> {
             context.entry = entry; listener.onDiagnostic(context.phase, context.detectedRoot, entry.path); return entry.path;
@@ -351,11 +387,27 @@ public final class GameDataImporter {
         entries.removeIf(entry -> LinkedClient.clientWritten(entry.path));
         if (entries.isEmpty()) throw new IOException("No client files to link");
         entries.sort(Comparator.comparing(e -> e.path));
-        Path clientRoot = context.detectedRoot.equals(".") ? source.source : source.source.resolve(context.detectedRoot).normalize();
-        rejectSymlinkAncestors(clientRoot);
         if (!clientRoot.startsWith(source.source) || !clientRoot.toRealPath().equals(clientRoot)) throw new IOException("Linked client root must be an ordinary folder");
         for (Entry entry : entries) if (!source.source.resolve(entry.original).normalize().equals(clientRoot.resolve(entry.path).normalize()))
             throw new IOException("This folder layout needs an import; its files do not map directly below the client root");
+        // The view's binds are settled before any file is read, so a layout problem shows in seconds,
+        // not after the whole client was checked.
+        Set<String> names = new HashSet<>();
+        for (Entry entry : entries) names.add(entry.path);
+        context.phase("link-view-plan", null);
+        LinkedClient.Cover cover = LinkedClient.coverAny(clientRoot, names, cancellation);
+        if (cover.wholeFolders) listener.onNote(context.phase,
+                "whole-folder view: " + cover.binds.size() + " binds; client-written files show through them");
+        // The basic client and every archive header are checked before the long read, so a missing
+        // or broken base file is reported in seconds.
+        context.phase("header-check", null);
+        GameDataVerifier.verifyBaseClient(clientRoot);
+        for (Entry entry : entries) {
+            checkCancelled(cancellation);
+            context.entry = entry;
+            GameDataVerifier.verifyKnownHeaders(clientRoot.resolve(entry.path), entry.path);
+        }
+        context.entry = null;
         MessageDigest identity = sha256();
         identity.update(("esteria-link-v1\n" + ImportKind.BASE_CLIENT + "\n" + clientRoot + "\n").getBytes(StandardCharsets.UTF_8));
         for (Entry entry : entries) identity.update((entry.path + "\0" + entry.size + "\0" + entry.modified + "\n").getBytes(StandardCharsets.UTF_8));
@@ -417,7 +469,10 @@ public final class GameDataImporter {
             if (bytes != entry.size) throw new IOException("Truncated or changed source: " + entry.path);
             context.phase("file-verification", entry);
             source.verifyUnchanged(entry);
-            GameDataVerifier.verifyKnownFile(file, entry.path);
+            GameDataVerifier.verifyKnownHeaders(file, entry.path);
+            // A selection catalog in another format belongs to the client that reads it; it is kept.
+            try { EsteriaCatalogVerifier.verifyKnown(file, entry.path); }
+            catch (IOException other) { listener.onNote(context.phase, entry.path + " kept: " + other.getMessage()); }
             appendJournal(journal, entry.path, entry.size, entry.modified, hex(digest.digest()));
             completed += bytes; finished++;
             listener.onProgress(entry.path, completed, total, finished, entries.size());
@@ -427,14 +482,11 @@ public final class GameDataImporter {
         // Only linked files must stay unchanged; client-written folders beside them may change.
         for (Entry entry : entries) { checkCancelled(cancellation); source.verifyUnchanged(entry); }
         GameDataVerifier.verifyBaseClient(clientRoot);
-        ContentPackageLayout.validateFinal(clientRoot);
-        Set<String> names = new HashSet<>();
-        for (Entry entry : entries) names.add(entry.path);
+        if (serverData) ContentPackageLayout.validateFinal(clientRoot);
         context.phase("link-view", null);
-        List<LinkedClient.Bind> binds = LinkedClient.cover(clientRoot, names, cancellation);
-        LinkedClient.writeSkeleton(data, binds);
+        LinkedClient.writeSkeleton(data, cover.binds);
         syncDirectory(generation);
-        atomicWrite(generation.resolve(LinkedClient.RECORD), LinkedClient.record(volume, clientRoot, binds));
+        atomicWrite(generation.resolve(LinkedClient.RECORD), LinkedClient.record(volume, clientRoot, cover.binds, cover.wholeFolders));
         LinkedClient linked = LinkedClient.read(generation);
         linked.verifyAvailable(cancellation);
         atomicWrite(generation.resolve(StockClientCompatibility.REPORT_NAME), StockClientCompatibility.inspect(clientRoot, "enUS", linked::visible).toText());
@@ -442,6 +494,28 @@ public final class GameDataImporter {
         atomicWrite(generation.resolve("complete"), "format=1\nclientBuild=12340\nrequest=" + id + "\nsource=" + sourceId + "\ndirectorySync=" + directorySyncSupported + "\ncontentCompatibility=unqualified\n");
         atomicWrite(root.resolve("current"), id + "\n");
         return new Result(data, id, 0, entries.size(), 0);
+    }
+
+    /**
+     * A client folder may carry an {@code EsteriaServerData/} package made for another server or
+     * setup. That is server data, not client data: when it does not validate, the link leaves it
+     * out (unseen and unchecked) instead of refusing the client. Returns whether it is kept.
+     */
+    private static boolean keepUsableServerData(List<Entry> entries, Path clientRoot, ProgressListener listener, ImportContext context) throws IOException {
+        List<String> names = new ArrayList<>();
+        for (Entry entry : entries) if (ContentPackageLayout.reserved(entry.path)) names.add(entry.path);
+        if (names.isEmpty()) return false;
+        try {
+            ContentPackageLayout.inspect(names, false);
+            ContentPackageLayout.validateFinal(clientRoot);
+            return true;
+        } catch (ImportCancelledException cancelled) {
+            throw cancelled;
+        } catch (IOException unusable) {
+            entries.removeIf(entry -> ContentPackageLayout.reserved(entry.path));
+            listener.onNote(context.phase, ContentPackageLayout.SERVER_DIRECTORY + " left out: " + unusable.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -878,7 +952,9 @@ public final class GameDataImporter {
     private Map<String, Saved> readJournal(Path path) throws IOException {
         Map<String, Saved> entries = new HashMap<>();
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return entries;
-        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > Math.min(limits.maxFiles * 2048L, limits.maxMetadataBytes * 2)) throw new IOException("Invalid or excessive import journal");
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) ||
+                (!limits.metadataUnbounded() && Files.size(path) > Math.min(limits.maxFiles * 2048L, limits.maxMetadataBytes * 2)))
+            throw new IOException("Invalid or excessive import journal");
         MetadataBudget budget = new MetadataBudget(limits.maxMetadataBytes);
         try (BufferedReader in = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
             String line; while ((line = boundedLine(in)) != null) {

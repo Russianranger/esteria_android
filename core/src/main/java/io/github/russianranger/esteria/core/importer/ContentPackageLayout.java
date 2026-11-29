@@ -66,9 +66,7 @@ public final class ContentPackageLayout {
                 !Files.isDirectory(importedRoot, LinkOption.NOFOLLOW_LINKS) || !importedRoot.toRealPath().equals(importedRoot))
             throw new IOException("A canonical imported client directory is required");
         try (java.nio.file.DirectoryStream<Path> children = Files.newDirectoryStream(importedRoot)) {
-            int count = 0;
             for (Path child : children) {
-                if (++count > 200_000) throw new IOException("Imported root entry bound exceeded");
                 String name = child.getFileName().toString();
                 if (name.equalsIgnoreCase(SERVER_DIRECTORY) && !name.equals(SERVER_DIRECTORY))
                     throw new IOException("Server data must use the exact EsteriaServerData/ directory name");
@@ -98,7 +96,9 @@ public final class ContentPackageLayout {
             if (first.equals("data") || first.equals("interface") || first.equals("fonts") ||
                     (parts.length == 1 && first.matches("esteria[a-z0-9_.-]*\\.bin"))) supportedRoot = true;
             if (overlay && first.endsWith(".mpq")) throw new IOException("Place custom archives and folder MPQs under Data/ (for example Data/patch-Z.MPQ); select the package parent, not Data itself");
-            if (first.equals("esteria") && parts[parts.length - 1].toLowerCase(Locale.ROOT).endsWith(".bin"))
+            // Placement advice for custom content packages. A whole client may keep any folder;
+            // one the client does not load is simply not loaded.
+            if (overlay && first.equals("esteria") && parts[parts.length - 1].toLowerCase(Locale.ROOT).endsWith(".bin"))
                 throw new IOException("Loose Esteria*.bin catalogs belong beside Wow.exe at the package root, or inside Data/patch-*.MPQ/Esteria/; a root Esteria/ directory is not loaded");
             if (overlay) {
                 for (int i = 1; i < parts.length - 1; i++) if (parts[i].equalsIgnoreCase("Data")) wrappedData = true;

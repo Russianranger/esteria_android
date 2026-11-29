@@ -64,7 +64,7 @@ public final class ImporterTests {
         run("document metadata changes reject publication", ImporterTests::documentMutation);
         run("document paths IDs sizes and unknown times are bounded", ImporterTests::documentValidation);
         run("incomplete client inventory fails before any asset is copied", ImporterTests::incompleteInventory);
-        run("metadata budget stops long-name inventories before heap pressure", ImporterTests::metadataBudget);
+        run("no fixed metadata estimate by default; explicit budgets still stop long-name inventories", ImporterTests::metadataBudget);
         System.out.println("Importer tests passed: " + passed);
     }
     private interface Test { void run() throws Exception; }
@@ -776,8 +776,13 @@ public final class ImporterTests {
         check(incomplete.opened == 0 && im.resolveCurrent() == null, "no partial copy for a visibly incomplete client");
     }
     private static void metadataBudget() throws Exception {
-        GameDataImporter.MetadataBudget budget = new GameDataImporter.MetadataBudget();
+        // Owner report at cdd957a: the fixed 16 MiB estimate refused a 52,446-file custom client. The
+        // default now admits any inventory the app's memory holds; explicit budgets keep their cap.
         StringBuilder longName = new StringBuilder(); for (int i = 0; i < 200; i++) longName.append('a');
+        GameDataImporter.MetadataBudget unbounded = new GameDataImporter.MetadataBudget();
+        for (int i = 0; i < 10_000; i++) unbounded.add("Data/" + longName + "/asset-" + i + ".bin", "provider:" + longName + i, false);
+        check(unbounded.estimatedBytes() > GameDataImporter.MetadataBudget.DEFAULT_MAX_BYTES, "the default admits more than the former fixed estimate");
+        GameDataImporter.MetadataBudget budget = new GameDataImporter.MetadataBudget(GameDataImporter.MetadataBudget.DEFAULT_MAX_BYTES);
         int accepted = 0;
         try {
             for (; accepted < 10_000; accepted++) budget.add("Data/" + longName + "/asset-" + accepted + ".bin", "provider:" + longName + accepted, false);
@@ -786,6 +791,8 @@ public final class ImporterTests {
             check(expected.getMessage().contains("memory budget") && accepted < 5000, "long names trigger a clear bounded inventory error");
             check(budget.estimatedBytes() <= GameDataImporter.MetadataBudget.DEFAULT_MAX_BYTES, "budget never overruns");
         }
+        try { new GameDataImporter.MetadataBudget(GameDataImporter.MetadataBudget.DEFAULT_MAX_BYTES + 1); throw new AssertionError("odd fixed budgets stay invalid"); }
+        catch (IllegalArgumentException expected) { }
         Path root = temp(), source = client(root);
         GameDataImporter.Limits small = new GameDataImporter.Limits(200_000, 32L << 30, 256L << 30, 8192);
         GameDataImporter folder = new GameDataImporter(root.resolve("small-folder"), small);

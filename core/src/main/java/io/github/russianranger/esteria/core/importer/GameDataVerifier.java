@@ -57,10 +57,14 @@ public final class GameDataVerifier {
     }
 
     public static void verifyKnownFile(Path file, String relativePath) throws IOException {
-        String lower = relativePath.toLowerCase(Locale.ROOT);
-        if (ContentPackageLayout.isEffectiveClientProvider(relativePath)) verifyMpq(file);
-        if (lower.equals("wow.exe")) verifyWowVersion(file);
+        verifyKnownHeaders(file, relativePath);
         EsteriaCatalogVerifier.verifyKnown(file, relativePath);
+    }
+
+    /** What every client file must pass: archives the client opens are MPQ v0/v1, and Wow.exe is build 12340. */
+    public static void verifyKnownHeaders(Path file, String relativePath) throws IOException {
+        if (ContentPackageLayout.isEffectiveClientProvider(relativePath)) verifyMpq(file);
+        if (relativePath.toLowerCase(Locale.ROOT).equals("wow.exe")) verifyWowVersion(file);
     }
 
     private static Path childIgnoringCase(Path parent, String name) throws IOException {
