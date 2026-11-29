@@ -153,8 +153,10 @@ public final class EsteriaServer {
                 "--locale", locale, "--threads", String.valueOf(threads), "--android-low-memory"));
         Path stock = parkedStockGeneration(root);
         if (stock != null) {
-            mounts.add(new ProotLaunch.Mount(stock.toRealPath(), "/esteria-terrain"));
-            command.addAll(Arrays.asList("--stock-world", "/esteria-terrain"));
+            // Mounted under a fixed name, so the generation's own name (its receipt's) is passed too.
+            Path parked = stock.toRealPath();
+            mounts.add(new ProotLaunch.Mount(parked, "/esteria-terrain"));
+            command.addAll(Arrays.asList("--stock-world", "/esteria-terrain", "--stock-world-generation", parked.getFileName().toString()));
         }
         mounts.addAll(ProotLaunch.linkedMounts(data, "/esteria-data/generations/" + generation + "/data"));
         Path session = session(root);
@@ -302,7 +304,11 @@ public final class EsteriaServer {
                 return "Navigation: map " + event.optInt("map") + " (" + event.optInt("index") + " of " + event.optInt("total") + " to build)";
             if (phase.equals("navigation-plan"))
                 return "Navigation: " + event.optInt("copy") + " maps match the stock world and are copied, " + event.optInt("build") + " are built";
-            return phase;
+            if (phase.equals("archives-left-out"))
+                return "Archives the map extractors cannot open, left out (" + event.optInt("count") + "): " + event.optString("detail");
+            // A phase with a reason keeps it, so the log says why (for example why the stock world was not used).
+            String detail = event.optString("detail");
+            return detail.isEmpty() ? phase : phase + ": " + detail.substring(0, Math.min(300, detail.length()));
         }
         private static String navigation(JSONObject event) {
             return "Navigation: map " + event.optInt("map") + ", tile " + event.optInt("tileX") + "," + event.optInt("tileY")
@@ -347,7 +353,7 @@ public final class EsteriaServer {
         try {
             while (process.isAlive()) {
                 if (cancelled != null && cancelled.isCancelled()) throw new RuntimeWork.CancelledException();
-                if (System.nanoTime() > deadline) throw new IOException("Esteria " + name + " exceeded its time limit; outputs retained");
+                if (System.nanoTime() > deadline) throw new Failure("Esteria " + name + " exceeded its time limit; outputs retained", session);
                 reader.poll(progress);
                 try { Thread.sleep(250); } catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException("Interrupted; outputs retained", error); }
             }
@@ -358,8 +364,14 @@ public final class EsteriaServer {
         reader.poll(null);
         RuntimeWork.checkMemoryPressureExit(process.exitCode());
         if (process.exitCode() != 0 || reader.done == null)
-            throw new IOException("Esteria " + name + " failed" + (reader.failure == null ? " (exit " + process.exitCode() + ")" : ": " + reader.failure.trim()));
+            throw new Failure("Esteria " + name + " failed" + (reader.failure == null ? " (exit " + process.exitCode() + ")" : ": " + reader.failure.trim()), session);
         return new Outcome(reader.done, session);
+    }
+
+    /** A helper run that ended without its result; its session logs stay readable for the support bundle. */
+    public static final class Failure extends IOException {
+        public final Path session;
+        Failure(String message, Path session) { super(message); this.session = session; }
     }
 
     private static List<String> command(String generation, List<String> arguments) {

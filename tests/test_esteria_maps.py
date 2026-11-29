@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
@@ -44,6 +45,58 @@ def map_tile(seed):
     return b'MAPS' + struct.pack('<II', 9, 12340) + seed.encode() * 8
 
 
+def mpq_encrypt(words, key):
+    seed2, out = 0xEEEEEEEE, []
+    for plain in words:
+        seed2 = (seed2 + maps.CRYPT[0x400 + (key & 0xFF)]) & maps.MASK32
+        out.append(plain ^ ((key + seed2) & maps.MASK32))
+        key = ((((~key) << 0x15) + 0x11111111) & maps.MASK32) | (key >> 0x0B)
+        seed2 = (plain + seed2 + (seed2 << 5) + 3) & maps.MASK32
+    return struct.pack('<%dI' % len(out), *out)
+
+
+def mpq(files=None, *, listfile=True, listfile_flags=None, version=0, names=None, sectored=False):
+    """A small MPQ written the way archive editors write one: members, then the hash and block tables."""
+    files = dict(files or {'DBFilesClient\\Map.dbc': b'WDBC' + b'\x00' * 16})
+    if listfile:
+        listed = names if names is not None else list(files)
+        files['(listfile)'] = b''.join(name.encode('latin-1') + b'\r\n' for name in listed)
+    header = 32 if version == 0 else 44
+    body, blocks = bytearray(), []
+    for name, raw in files.items():
+        flags = maps.MPQ_EXISTS | maps.MPQ_SINGLE_UNIT
+        packed = b'\x02' + zlib.compress(raw)
+        if sectored and name == '(listfile)':
+            # 4096-byte sectors behind their offset table, each zlib compressed when that is smaller.
+            flags = maps.MPQ_EXISTS | maps.MPQ_COMPRESS
+            sectors = [raw[at:at + 4096] for at in range(0, len(raw), 4096)]
+            units = [b'\x02' + zlib.compress(part) if len(zlib.compress(part)) + 1 < len(part) else part for part in sectors]
+            offsets = [4 * (len(units) + 1)]
+            for unit in units: offsets.append(offsets[-1] + len(unit))
+            data = struct.pack('<%dI' % len(offsets), *offsets) + b''.join(units)
+        elif len(packed) < len(raw):
+            flags |= maps.MPQ_COMPRESS; data = packed
+        else:
+            data = raw
+        if name == '(listfile)' and listfile_flags is not None: flags = listfile_flags
+        blocks.append((header + len(body), len(data), len(raw), flags)); body += data
+    count = 16
+    while count < 2 * len(files): count *= 2
+    table = [0xFFFFFFFF] * (4 * count)
+    for index, name in enumerate(files):
+        slot = maps.mpq_hash(name, 0) & (count - 1)
+        while table[4 * slot + 3] != 0xFFFFFFFF: slot = (slot + 1) & (count - 1)
+        table[4 * slot:4 * slot + 4] = [maps.mpq_hash(name, 1), maps.mpq_hash(name, 2), 0, index]
+    hash_offset = header + len(body)
+    block_offset = hash_offset + 16 * count
+    size = block_offset + 16 * len(blocks)
+    head = struct.pack('<4sIIHHIIII', b'MPQ\x1a', header, size, version, 3, hash_offset, block_offset, count, len(blocks))
+    if version == 1: head += struct.pack('<QHH', 0, 0, 0)
+    flat = [value for row in blocks for value in row]
+    return head + bytes(body) + mpq_encrypt(table, maps.mpq_hash('(hash table)', 3)) + \
+        mpq_encrypt(flat, maps.mpq_hash('(block table)', 3))
+
+
 EXTRACTOR = r'''#!/usr/bin/env python3
 import os, sys, json, struct
 from pathlib import Path
@@ -56,6 +109,9 @@ log = Path(os.environ['FAKE_SPEC']).parent / 'calls.log'
 with log.open('a') as calls: calls.write(name + ' ' + ' '.join(a for a in args if not a.startswith('/')) + '\n')
 def put(rel, hexdata):
     path = Path(rel); path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(bytes.fromhex(hexdata))
+if '--esteria-order' in args:
+    order = Path(args[args.index('--esteria-order') + 1])
+    (Path(os.environ['FAKE_SPEC']).parent / 'order.tsv').write_bytes(order.read_bytes())
 if name == 'map_extractor':
     assert '--esteria-order' in args and args[-4:] == ['-o', '.', '-e', '7'], args
     for rel, data in spec['maps'].items(): put(rel, data)
@@ -88,7 +144,9 @@ class EsteriaMapPackTests(unittest.TestCase):
         self.game = self.root / 'game'
         data = self.game / 'generations' / GENERATION / 'data'
         for name in ('Data/common.MPQ', 'Data/enUS/locale-enUS.MPQ', 'Data/enUS/speech-enUS.MPQ', 'Data/patch-A.MPQ'):
-            (data / name).parent.mkdir(parents=True, exist_ok=True); (data / name).write_bytes(b'MPQ\x1a' + name.encode())
+            (data / name).parent.mkdir(parents=True, exist_ok=True)
+            (data / name).write_bytes(mpq({'DBFilesClient\\Map.dbc': name.encode() * 3}))
+        self.data = data
         (self.game / 'current').write_text(GENERATION + '\n')
         (self.game / 'generations' / GENERATION / 'complete').write_text(
             'format=1\nclientBuild=12340\nrequest=%s\nsource=%s\n' % (GENERATION, 'b' * 64))
@@ -249,6 +307,111 @@ class EsteriaMapPackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'capability'):
             self.generate()
         self.assertEqual(self.calls(), [])
+
+    # ------------------------------------------------------------ custom client archives
+
+    def archive(self, raw, name='probe.MPQ'):
+        path = self.root / name; path.write_bytes(raw); return path
+
+    def test_the_archive_check_accepts_what_the_ordered_reader_opens(self):
+        self.assertIsNone(maps.archive_problem(self.archive(mpq())))
+        many = ['World\\Maps\\Custom\\Custom_%02d_%02d.adt' % (x, y) for x in range(20) for y in range(20)]
+        self.assertIsNone(maps.archive_problem(self.archive(mpq(sectored=True, names=many))))
+        self.assertIn('ASCII path rule', maps.archive_problem(self.archive(mpq(sectored=True, names=many + ['World\\\xe9.blp']))))
+        self.assertIsNone(maps.archive_problem(self.archive(mpq(version=1))))
+        # libmpq finds a header at a later 512-byte step, behind user data.
+        self.assertIsNone(maps.archive_problem(self.archive(b'MPQ\x1b' + b'\x00' * 508 + mpq())))
+        # An empty listfile lists nothing and is accepted.
+        self.assertIsNone(maps.archive_problem(self.archive(mpq({'a.txt': b'x'}, names=[]))))
+
+    def test_the_archive_check_names_what_the_ordered_reader_refuses(self):
+        cases = {
+            'no MPQ v0/v1 header': os.urandom(4096).replace(b'MPQ', b'mpq'),
+            'no (listfile)': mpq(listfile=False),
+            'encrypted (listfile)': mpq(listfile_flags=maps.MPQ_EXISTS | maps.MPQ_SINGLE_UNIT | maps.MPQ_ENCRYPTED),
+            '(listfile) is marked deleted': mpq(listfile_flags=maps.MPQ_EXISTS | maps.MPQ_DELETE_MARKER),
+            "ASCII path rule": mpq(names=['Interface\\\xc9t\xe9.blp']),
+            '260 bytes': mpq(names=['a' * 300]),
+        }
+        newer = bytearray(mpq()); struct.pack_into('<H', newer, 12, 2); cases['no MPQ v0/v1 header where'] = bytes(newer)
+        odd = bytearray(mpq()); struct.pack_into('<I', odd, 24, 12); cases['hash table size'] = bytes(odd)
+        for expected, raw in cases.items():
+            with self.subTest(expected):
+                self.assertIn(expected, maps.archive_problem(self.archive(raw)) or '')
+        saved = maps.READER_MAX_ARCHIVE; maps.READER_MAX_ARCHIVE = 64
+        try:
+            self.assertIn('16 GiB', maps.archive_problem(self.archive(mpq())))
+        finally:
+            maps.READER_MAX_ARCHIVE = saved
+
+    def test_archives_and_folders_the_reader_refuses_are_left_out_and_loose_folders_ignored(self):
+        (self.data / 'Data/patch-B.MPQ').write_bytes(os.urandom(2048).replace(b'MPQ', b'mpq'))
+        bad = self.data / 'Data/patch-C.MPQ/Interface'; bad.mkdir(parents=True)
+        (bad / '\u0422\u0435\u0441\u0442.blp').write_bytes(b'x')
+        good = self.data / 'Data/patch-D.MPQ/World/Maps/Custom'; good.mkdir(parents=True)
+        (good / 'Custom.wdt').write_bytes(b'MVER')
+        loose = self.data / 'Data/World/\u041a\u0430\u0440\u0442\u0430'; loose.mkdir(parents=True)
+        (loose / 'x.blp').write_bytes(b'loose')
+        import contextlib, io
+        events = io.StringIO()
+        with contextlib.redirect_stdout(events):
+            receipt = self.generate()
+        inventory = [json.loads(line) for line in events.getvalue().splitlines() if '"provider-inventory"' in line]
+        self.assertEqual(len(inventory), 1)
+        self.assertIn('4 archives', inventory[0]['detail']); self.assertIn('1 folder archives (1 files)', inventory[0]['detail'])
+        self.assertIn('2 left out', inventory[0]['detail']); self.assertIn('1 other Data entries', inventory[0]['detail'])
+        self.assertTrue(any('"archives-left-out"' in line for line in events.getvalue().splitlines()))
+        left = {row['path']: row['reason'] for row in receipt['providerOrder']['leftOut']}
+        self.assertEqual(set(left), {'Data/patch-B.MPQ', 'Data/patch-C.MPQ'})
+        self.assertIn('no MPQ v0/v1 header', left['Data/patch-B.MPQ'])
+        self.assertIn('ASCII path rule inside: Interface/', left['Data/patch-C.MPQ'])
+        manifest = (self.root / 'order.tsv').read_text()
+        self.assertIn('P\tdirectory\tData/patch-D.MPQ\t', manifest)
+        self.assertIn('F\tWorld/Maps/Custom/Custom.wdt\t4\t', manifest)
+        self.assertIn('P\tmpq\tData/patch-A.MPQ\t', manifest)
+        self.assertNotIn('patch-B', manifest); self.assertNotIn('patch-C', manifest); self.assertNotIn('World/', manifest.replace('World/Maps/Custom', ''))
+
+    def test_a_mandatory_base_archive_that_does_not_open_stops_with_its_reason(self):
+        (self.data / 'Data/common.MPQ').write_bytes(b'\x00' * 4096)
+        with self.assertRaisesRegex(ValueError, r'common\.MPQ.*left out: Data/common\.MPQ \(no MPQ v0/v1 header'):
+            self.generate()
+
+    def test_content_identity_survives_a_new_inode_number_but_not_new_bytes(self):
+        path = self.root / 'archive.MPQ'; path.write_bytes(b'stable bytes')
+        real = path.lstat()
+
+        class Moving(type(path)):
+            stamps = []
+            def lstat(self):
+                info = os.lstat(self)
+                shift = Moving.stamps.pop(0) if Moving.stamps else (0, 0)
+                values = list(info); values[1] += shift[0]; values[9] += shift[1]  # st_ino, st_ctime
+                result = os.stat_result(values)
+                return result if shift[1] == 0 else os.stat_result(values[:8] + [values[8] + 1] + values[9:])
+        moving = Moving(path)
+        Moving.stamps = [(0, 0), (7, 0)]  # the inode number moves while reading
+        self.assertEqual(maps.content_identity(moving, 'archive.MPQ'), {'bytes': real.st_size, 'sha256': hashlib.sha256(b'stable bytes').hexdigest()})
+        Moving.stamps = [(0, 0), (0, 1), (0, 1)]  # the modification time moved; the bytes read twice are equal
+        self.assertEqual(maps.content_identity(moving, 'archive.MPQ')['sha256'], hashlib.sha256(b'stable bytes').hexdigest())
+
+        class Growing(type(path)):
+            def lstat(self):
+                info = os.lstat(self)
+                if not hasattr(Growing, 'seen'): Growing.seen = True; return info
+                return os.stat_result(list(info)[:6] + [info.st_size + 1] + list(info)[7:])
+        with self.assertRaisesRegex(ValueError, 'changed while hashing: archive.MPQ'):
+            maps.content_identity(Growing(path), 'archive.MPQ')
+
+    def test_a_stock_world_mounted_under_another_name_is_read_with_its_own_name(self):
+        _, root = self.stock_world()
+        mounted = self.root / 'esteria-terrain'; os.rename(root, mounted)
+        stock = maps.StockWorld(mounted, self.selection_digest, 'd' * 64)
+        self.assertTrue(stock.comparable); self.assertEqual(stock.generation, 'd' * 64)
+        with self.assertRaisesRegex(ValueError, 'generation name required'):
+            maps.StockWorld(mounted, self.selection_digest)
+        receipt = self.generate(stock)
+        self.assertEqual(receipt['navigation']['copied'], [0])
+        self.assertEqual(receipt['stockWorld'], {'generation': 'd' * 64, 'comparable': True})
 
     def test_the_navigation_configuration_must_be_the_pinned_source_file(self):
         self.selection = {'files': {'etc/mmaps-config.yaml': {'bytes': 1, 'sha256': '0' * 64}}}

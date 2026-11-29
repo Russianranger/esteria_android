@@ -121,6 +121,8 @@ public final class SessionService extends Service {
     private volatile String operationIdForLog="none";
     private volatile long operationBeganNanos;
     private String lastLoggedPreparationPhase="";
+    private static final java.util.Set<String> RUNTIME_FILE_PHASES=new java.util.HashSet<>(java.util.Arrays.asList("extract-runtime","verify-runtime","runtime-file-prepared"));
+    private final java.util.Set<String> loggedRuntimeFilePhases=java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private volatile SafTreeSource activeFolderSource;
     private volatile ImportDiagnostics lastImport;
     private volatile ImportIoController activeImportIo;
@@ -286,7 +288,7 @@ public final class SessionService extends Service {
         keepAwake();
         main.removeCallbacks(wakeHeartbeat);main.postDelayed(wakeHeartbeat,60*1000L);
         String operationId = UUID.randomUUID().toString();
-        operationIdForLog=operationId;operationBeganNanos=System.nanoTime();lastLoggedPreparationPhase="";
+        operationIdForLog=operationId;operationBeganNanos=System.nanoTime();lastLoggedPreparationPhase="";loggedRuntimeFilePhases.clear();
         log("Operation began id="+operationId+" action="+activeAction);
         getSharedPreferences("session", MODE_PRIVATE).edit().putString("operation", operationId)
                 .putString("operationAction", intent.getAction()).putBoolean("interrupted", true).commit();
@@ -428,7 +430,9 @@ public final class SessionService extends Service {
         if(owner!=null){rememberLogs(owner.diagnosticLogs());if(diagnostics!=null)owner.diagnosticUsage().forEach(diagnostics::child);}
         ImportIoController io=activePreparationIo;
         if(io!=null&&io.pressureLevel()>=2){if(diagnostics!=null)diagnostics.checkpoint();throw new WorldPreparationDiagnostics.MemoryPause();}
-        if(!phase.equals(lastLoggedPreparationPhase)){
+        // Per-file runtime phases alternate for every runtime file; the first of each is enough
+        // and keeps the bounded log tail for what happens next.
+        if(!phase.equals(lastLoggedPreparationPhase)&&(!RUNTIME_FILE_PHASES.contains(phase)||loggedRuntimeFilePhases.add(phase))){
             lastLoggedPreparationPhase=phase;
             log("Preparation phase id="+operationIdForLog+" phase="+phase+" elapsedSeconds="
                 +java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-operationBeganNanos));
@@ -634,8 +638,28 @@ public final class SessionService extends Service {
                 if (source != null && source.selectedRootName() != null) diagnostics.selectedRoot(source.selectedRootName());
                 diagnostics.phase(phase, detectedRoot, path);
             }
-            @Override public void onNote(String phase, String note) { log("Client " + verb.toLowerCase(java.util.Locale.ROOT) + " note phase=" + phase + ": " + note); }
+            @Override public void onNote(String phase, String note) {
+                log("Client " + verb.toLowerCase(java.util.Locale.ROOT) + " note phase=" + phase + ": " + note);
+                // The layout summary outlives the log, which keeps only its recent tail in a bundle.
+                if (phase.equals("link-summary")) rememberClientLayout(note);
+            }
         };
+    }
+    private static final int CLIENT_LAYOUT_BYTES = 8192;
+    private void rememberClientLayout(String summary) {
+        try {
+            Path state = Files.createDirectories(root.resolve("state")), partial = state.resolve(".client-layout.txt.partial");
+            byte[] bytes = summary.getBytes(StandardCharsets.UTF_8);
+            Files.write(partial, java.util.Arrays.copyOf(bytes, Math.min(bytes.length, CLIENT_LAYOUT_BYTES)));
+            Files.move(partial, state.resolve("client-layout.txt"), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException | RuntimeException unavailable) { log("Client layout summary not kept: " + unavailable.getMessage()); }
+    }
+    private String clientLayout() {
+        try {
+            Path summary = root.resolve("state/client-layout.txt");
+            if (!Files.isRegularFile(summary, java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.size(summary) > CLIENT_LAYOUT_BYTES) return null;
+            return new String(Files.readAllBytes(summary), StandardCharsets.UTF_8);
+        } catch (IOException unavailable) { return null; }
     }
     private void startLocalGame(String locale) throws Exception {
         clearSelectedLogs("game.");
@@ -1015,7 +1039,9 @@ public final class SessionService extends Service {
         status="Installing the Esteria server programs, content and map tools…";
         profile.prepare(this::preparationProgress,cancelled::get);
         status="Setting up the Esteria database. The first time, dbimport applies every Esteria update; this can take a while…";
-        EsteriaServer.Outcome database=EsteriaServer.prepareDatabase(this,root,server,profile,this::preparationProgress,cancelled::get);
+        EsteriaServer.Outcome database;
+        try{database=EsteriaServer.prepareDatabase(this,root,server,profile,this::preparationProgress,cancelled::get);}
+        catch(EsteriaServer.Failure failed){rememberEsteriaLogs(failed.session);throw failed;}
         rememberEsteriaLogs(database.logs);
         log("Esteria database ready "+database.result.toString().replaceAll("\"(password|username)\":\"[^\"]*\"","\"$1\":\"<redacted>\""));
         EsteriaServer.configure(this,root,server,profile,java.util.Collections.emptyMap(),this::preparationProgress,cancelled::get);
@@ -1057,9 +1083,11 @@ public final class SessionService extends Service {
             status="Checking Data.zip and installing its terrain with the Esteria DBCs…";
         } else throw new IOException("Choose a terrain source");
         try {
-            EsteriaServer.Outcome world=EsteriaServer.composeWorld(this,root,server,profile,terrain,zip,false,(phase,path,done,total)->{
+            EsteriaServer.Outcome world;
+            try{world=EsteriaServer.composeWorld(this,root,server,profile,terrain,zip,false,(phase,path,done,total)->{
                 preparationProgress(phase,path,done,total);
-            },cancelled::get);
+            },cancelled::get);}
+            catch(EsteriaServer.Failure failed){rememberEsteriaLogs(failed.session);throw failed;}
             rememberEsteriaLogs(world.logs);
             log("Esteria world data published "+world.result.optString("generation")+" terrainFiles="+world.result.optInt("terrainFiles")
                 +" serverMapsWithoutTerrain="+world.result.optJSONArray("serverMapsWithoutTerrain"));
@@ -1088,8 +1116,12 @@ public final class SessionService extends Service {
             if(phase.startsWith("Navigation: map ")&&phase.contains(", tile ")){status="Generating Esteria maps…\n"+phase;return;}
             preparationProgress(phase,path,done,total);
         };
-        EsteriaServer.Outcome pack=EsteriaServer.generateMaps(this,root,server,profile,dataTools,chosen,2,progress,cancelled::get);
+        EsteriaServer.Outcome pack;
+        try{pack=EsteriaServer.generateMaps(this,root,server,profile,dataTools,chosen,2,progress,cancelled::get);}
+        catch(EsteriaServer.Failure failed){rememberEsteriaLogs(failed.session);throw failed;}
         rememberEsteriaLogs(pack.logs);
+        int leftOut=pack.result.optInt("archivesLeftOut");
+        if(leftOut>0)log("Esteria map pack left out "+leftOut+" archives the map extractors cannot open: "+pack.result.optString("archivesLeftOutText"));
         JSONObject navigation=pack.result.optJSONObject("navigation");
         log("Esteria map pack ready "+pack.result.optString("generation")+" files="+pack.result.optInt("files")
             +" bytes="+pack.result.optLong("bytes")+" seconds="+pack.result.optDouble("seconds")
@@ -1097,14 +1129,17 @@ public final class SessionService extends Service {
         Path data=EsteriaServer.currentMapPack(root);
         if(data==null)throw new IOException("The generated map pack was not published");
         status="Installing the generated maps into the Esteria server…";
-        EsteriaServer.Outcome world=EsteriaServer.composeWorld(this,root,server,profile,data,null,true,progress,cancelled::get);
+        EsteriaServer.Outcome world;
+        try{world=EsteriaServer.composeWorld(this,root,server,profile,data,null,true,progress,cancelled::get);}
+        catch(EsteriaServer.Failure failed){rememberEsteriaLogs(failed.session);throw failed;}
         rememberEsteriaLogs(world.logs);
         log("Esteria world data published "+world.result.optString("generation")+" terrainFiles="+world.result.optInt("terrainFiles")
             +" serverMapsWithoutTerrain="+world.result.optJSONArray("serverMapsWithoutTerrain"));
         int copied=navigation==null||navigation.optJSONArray("copied")==null?0:navigation.optJSONArray("copied").length();
         int built=navigation==null||navigation.optJSONArray("built")==null?0:navigation.optJSONArray("built").length();
         status="Maps generated from the Esteria client and installed: "+world.result.optInt("terrainFiles")+" terrain files. Navigation: "
-            +built+" maps built, "+copied+" copied from the Stock 3.3.5a world. "+uncovered(world.result);
+            +built+" maps built, "+copied+" copied from the Stock 3.3.5a world. "+uncovered(world.result)
+            +(leftOut>0?" "+leftOut+" archives the map extractors cannot open were left out, as desktop extractors skip them; the log lists them.":"");
     }
     private static String uncovered(JSONObject world) {
         org.json.JSONArray missing=world.optJSONArray("serverMapsWithoutTerrain");
@@ -1423,6 +1458,8 @@ public final class SessionService extends Service {
         facts.put("app.versionCode", String.valueOf(BuildConfig.VERSION_CODE));
         io.github.russianranger.esteria.core.profile.ServerProfile profile=activeProfile;
         facts.put("content.profile",ContentProfile.active());
+        String layout=clientLayout();
+        if(layout!=null)facts.put("client.layout",layout);
         facts.put("content.label",profile==null?ContentProfile.LABEL:profile.label);
         if(profile!=null&&!profile.isStock()) {
             facts.put("buildPin.esteriaServer",BuildConfig.ESTERIA_SERVER_REVISION);

@@ -22,6 +22,8 @@ coverage or gameplay. JSON events go to stdout, one per line.
 from __future__ import annotations
 
 import argparse
+import array
+import bz2
 import contextlib
 import fcntl
 import hashlib
@@ -30,9 +32,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import struct
 import time
 import uuid
+import zlib
 
 import server_data_generation as gen
 import extractor_order as order
@@ -174,19 +178,24 @@ def maps_in(rows):
 # ---------------------------------------------------------------- the stock world
 
 class StockWorld:
-    """The stock profile's prepared world, read where that profile is parked."""
+    """The stock profile's prepared world, read where that profile is parked.
 
-    def __init__(self, generation, tool_selection):
+    The app mounts the generation directory under another name, so it passes the generation's own
+    name, which its receipt must carry; without one the directory name is used.
+    """
+
+    def __init__(self, generation, tool_selection, name=None):
         self.root = storage.canonical(generation)
         self.data = storage.canonical(self.root / 'data')
+        self.generation = self.root.name if name is None else name
+        require(re.fullmatch('[0-9a-f]{64}', self.generation) is not None, 'stock world generation name required')
         receipt = gen.document(self.root / 'receipt.json')
         require(type(receipt) is dict and receipt.get('scope') == gen.SCOPE and
-                receipt.get('generation') == self.root.name and type(receipt.get('files')) is dict,
+                receipt.get('generation') == self.generation and type(receipt.get('files')) is dict,
                 'stock world receipt differs')
         # Same stock tools, so its navigation came from the same generator source and settings.
         self.comparable = receipt.get('inputs', {}).get('toolSelectionSha256') == tool_selection
         self.files = receipt['files']
-        self.generation = self.root.name
 
     def navigation(self, value):
         stem = prefix(value)
@@ -295,6 +304,387 @@ def build_navigation(data, at, *, generator, config, threads, deadline, stock, p
     return summary
 
 
+# ---------------------------------------------------------------- the provider order of a custom client
+#
+# The stock planner (extractor_order.py, unchanged) is run with this profile's inventory: archives are
+# hashed with an identity that survives SD card storage, only what the classical reader opens is
+# inventoried, and an archive the ordered reader would refuse is left out with its reason, as the
+# desktop extractors skip an archive they cannot open. The ordered reader itself is unchanged and
+# still checks every archive it opens.
+
+# The ordered reader's own bounds (runtime/server/extractor-order/EsteriaArchiveOrder.h).
+READER_MAX_ARCHIVE = 16 << 30
+READER_MAX_MEMBER = 1 << 30
+READER_MAX_LISTFILE = 16 << 20
+READER_MAX_LISTED = 100000
+HEADER_SEARCH = 64 << 20
+MASK32 = 0xFFFFFFFF
+MPQ_IMPLODE, MPQ_COMPRESS, MPQ_ENCRYPTED, MPQ_PATCH = 0x100, 0x200, 0x10000, 0x100000
+MPQ_SINGLE_UNIT, MPQ_DELETE_MARKER, MPQ_SECTOR_CRC, MPQ_EXISTS = 0x1000000, 0x2000000, 0x4000000, 0x80000000
+LIBMPQ_METHODS = 0x01 | 0x02 | 0x08 | 0x10 | 0x40 | 0x80
+LOCALE_FOLDERS = frozenset(value.lower() for value in order.LOCALES)
+
+
+def _crypt_table():
+    table, seed = [0] * 0x500, 0x00100001
+    for first in range(0x100):
+        index = first
+        for _ in range(5):
+            seed = (seed * 125 + 3) % 0x2AAAAB
+            high = (seed & 0xFFFF) << 16
+            seed = (seed * 125 + 3) % 0x2AAAAB
+            table[index] = high | (seed & 0xFFFF)
+            index += 0x100
+    return table
+
+
+CRYPT = _crypt_table()
+
+
+def mpq_hash(name, kind):
+    """Storm's name hash (libmpq__hash_string): kind 0 the table index, 1 and 2 the checks, 3 a key."""
+    seed1, seed2 = 0x7FED7FED, 0xEEEEEEEE
+    for value in name.upper().encode('ascii'):
+        seed1 = (CRYPT[(kind << 8) + value] ^ (seed1 + seed2)) & MASK32
+        seed2 = (value + seed1 + seed2 + (seed2 << 5) + 3) & MASK32
+    return seed1
+
+
+WORDS = next(code for code in ('I', 'L') if array.array(code).itemsize == 4)
+
+
+def mpq_decrypt(raw, key, seed2=0xEEEEEEEE):
+    """libmpq__decrypt_block; returns the words and the state that continues the stream."""
+    out = array.array(WORDS)
+    for value in struct.unpack('<%dI' % (len(raw) // 4), raw):
+        seed2 = (seed2 + CRYPT[0x400 + (key & 0xFF)]) & MASK32
+        plain = value ^ ((key + seed2) & MASK32)
+        key = ((((~key) << 0x15) + 0x11111111) & MASK32) | (key >> 0x0B)
+        seed2 = (plain + seed2 + (seed2 << 5) + 3) & MASK32
+        out.append(plain)
+    return out, key, seed2
+
+
+def _table(source, offset, entries, key, each=None):
+    """An encrypted MPQ table read a megabyte at a time: kept whole, or only passed to each()."""
+    kept, seed2, position, remaining = array.array(WORDS), 0xEEEEEEEE, offset, 16 * entries
+    while remaining:
+        count = min(remaining, 1 << 20)
+        words, key, seed2 = mpq_decrypt(_read_at(source, position, count), key, seed2)
+        if each is None: kept.extend(words)
+        else: each(words)
+        position += count; remaining -= count
+    return kept
+
+
+class _Refused(Exception):
+    pass
+
+
+def _read_at(source, offset, count):
+    source.seek(offset)
+    raw = source.read(count)
+    if len(raw) != count: raise _Refused('MPQ data outside the archive')
+    return raw
+
+
+def _find_header(source, size):
+    """The first v0/v1 header at a 512-byte step, where libmpq 0.4 looks (it skips other versions)."""
+    position = 0
+    while position < min(size, HEADER_SEARCH):
+        source.seek(position)
+        block = source.read(min(1 << 20, size - position))
+        if not block: break
+        for at in range(0, len(block) - 31, 512):
+            if block[at:at + 4] == b'MPQ\x1a':
+                fields = struct.unpack_from('<4sIIHHIIII', block, at)
+                if fields[3] in (0, 1): return position + at, fields
+        position += len(block)
+    return None, None
+
+
+def _decompress(chunk):
+    """One compressed unit; None when only libmpq's other methods decode it."""
+    if not chunk: raise _Refused('empty compressed (listfile) unit')
+    mask, payload = chunk[0], chunk[1:]
+    if mask == 0x12: raise _Refused('LZMA-compressed (listfile), which libmpq does not decode')
+    if mask & ~LIBMPQ_METHODS: raise _Refused('(listfile) compressed with a method libmpq does not decode')
+    try:
+        if mask == 0x02: return zlib.decompress(payload)
+        if mask == 0x10: return bz2.decompress(payload)
+    except (zlib.error, OSError, ValueError, EOFError):
+        raise _Refused('(listfile) does not decompress')
+    return None
+
+
+def _member(source, position, packed, unpacked, flags, sector):
+    """A member's bytes as libmpq reads them; None when it is compressed a way this check skips."""
+    data = _read_at(source, position, packed)
+    if not flags & (MPQ_COMPRESS | MPQ_IMPLODE):
+        if packed < unpacked: raise _Refused('(listfile) shorter than its size')
+        return data[:unpacked]
+    if flags & MPQ_IMPLODE: return None
+    if flags & MPQ_SINGLE_UNIT: return data[:unpacked] if packed >= unpacked else _decompress(data)
+    count = (unpacked + sector - 1) // sector
+    entries = count + 1 + (1 if flags & MPQ_SECTOR_CRC else 0)
+    if len(data) < 4 * entries: raise _Refused('(listfile) sector table outside its data')
+    table = struct.unpack_from('<%dI' % entries, data)
+    out = bytearray()
+    for index in range(count):
+        if not table[index] <= table[index + 1] <= len(data): raise _Refused('(listfile) sector outside its data')
+        chunk, expected = data[table[index]:table[index + 1]], min(sector, unpacked - index * sector)
+        if len(chunk) >= expected: out += chunk[:expected]; continue
+        part = _decompress(chunk)
+        if part is None: return None
+        out += part
+    return bytes(out)
+
+
+def _listed_problem(raw):
+    """The ordered reader's rules for listfile names (FileList and Relative)."""
+    scanned = 0
+    for line in raw.split(b'\n'):
+        if line.endswith(b'\r'): line = line[:-1]
+        if line.endswith(b'\0'): line = line[:-1]
+        if not line or line[:1] == b'(': continue
+        scanned += 1
+        if scanned > READER_MAX_LISTED: return '(listfile) names more than 100000 files'
+        if len(line) >= 260: return '(listfile) holds a name of 260 bytes or more'
+        name = line.replace(b'\\', b'/')
+        shown = name[:96].decode('latin-1')
+        if (name.startswith(b'/') or name.endswith(b'/') or any(part in (b'', b'.', b'..') for part in name.split(b'/')) or
+                any(value < 32 or value >= 127 or value == 58 for value in name)):
+            return "(listfile) name outside the ordered reader's ASCII path rule: " + shown.encode('ascii', 'backslashreplace').decode()
+    return None
+
+
+def archive_problem(path):
+    """Why the ordered reader would refuse this archive, or None.
+
+    Mirrors what EsteriaArchiveOrder.h and libmpq 0.4 require: the archive size bound, a v0/v1
+    header, the hash table bound, no delta-patch blocks, and a neutral (listfile) that is present,
+    unencrypted, within its bounds and made of names the reader accepts. A listfile compressed with
+    another method libmpq decodes is not decoded here; the reader checks that one itself. Storage
+    errors are raised, never reported as a format.
+    """
+    size = path.stat().st_size
+    if size == 0: return 'empty archive'
+    if size > READER_MAX_ARCHIVE: return "larger than the ordered reader's 16 GiB archive bound"
+    with path.open('rb') as source:
+        try:
+            return _archive_problem(source, size)
+        except _Refused as refused:
+            return str(refused)
+        except struct.error:
+            return 'truncated MPQ structure'
+
+
+def _archive_problem(source, size):
+    offset, header = _find_header(source, size)
+    if header is None: return 'no MPQ v0/v1 header where libmpq looks (the first 64 MiB, at 512-byte steps)'
+    _, _, _, version, shift, hash_offset, block_offset, hash_count, block_count = header
+    hi_blocks = hash_high = block_high = 0
+    if version == 1:
+        hi_blocks, hash_high, block_high = struct.unpack('<QHH', _read_at(source, offset + 32, 12))
+    if not (0 < hash_count <= 1 << 24 and hash_count & (hash_count - 1) == 0):
+        return 'hash table size the ordered reader refuses (%d)' % hash_count
+    if block_count > 1 << 24: return 'block table larger than this check reads (%d entries)' % block_count
+    hashes = _table(source, offset + (hash_high << 32 | hash_offset), hash_count, mpq_hash('(hash table)', 3))
+    start = mpq_hash('(listfile)', 0) & (hash_count - 1)
+    check_a, check_b = mpq_hash('(listfile)', 1), mpq_hash('(listfile)', 2)
+    index, block = start, None
+    while True:
+        name_a, name_b, locale_platform, found = hashes[4 * index:4 * index + 4]
+        if found == 0xFFFFFFFF: break
+        if (found != 0xFFFFFFFE and name_a == check_a and name_b == check_b and locale_platform & 0xFFFF == 0 and
+                (locale_platform >> 16) & 0xFF == 0):
+            block = found; break
+        index = (index + 1) & (hash_count - 1)
+        if index == start: break
+    if block is None: return 'no (listfile), which the ordered reader needs to list DBC files'
+    if block >= block_count: return '(listfile) points outside the block table'
+    del hashes
+    seen, wanted = [0, False], []
+
+    def blocks(words):
+        for index in range(0, len(words), 4):
+            if words[index + 3] & MPQ_PATCH: seen[1] = True
+            if seen[0] == block: wanted.extend(words[index:index + 4])
+            seen[0] += 1
+    _table(source, offset + (block_high << 32 | block_offset), block_count, mpq_hash('(block table)', 3), blocks)
+    if seen[1]: return 'MPQ delta-patch members, which the ordered reader refuses'
+    low, packed, unpacked, flags = wanted
+    if flags & MPQ_DELETE_MARKER: return '(listfile) is marked deleted'
+    if not flags & MPQ_EXISTS: return '(listfile) has no block'
+    if flags & MPQ_ENCRYPTED: return 'encrypted (listfile), which the ordered reader refuses'
+    if unpacked > READER_MAX_LISTFILE: return '(listfile) larger than 16 MiB'
+    high = struct.unpack('<H', _read_at(source, offset + hi_blocks + 2 * block, 2))[0] if hi_blocks else 0
+    raw = _member(source, offset + (high << 32 | low), packed, unpacked, flags, 512 << shift)
+    return None if raw is None else _listed_problem(raw)
+
+
+def content_identity(path, name):
+    """The planner's file identity for SD card storage.
+
+    Android's FUSE layer over an exFAT or FAT card reports the inode number and change time cached
+    when the file was looked up; when the card's inode is reloaded during a long read, the same file
+    gets another number. Type, size and modification time mark a change; when only the time moved,
+    equal bytes on a second read show the content did not change.
+    """
+    def stamp(info):
+        return stat.S_IFMT(info.st_mode), info.st_size, info.st_mtime_ns
+
+    def digest():
+        value = hashlib.sha256()
+        with path.open('rb') as source:
+            while block := source.read(order.BLOCK): value.update(block)
+        return value.hexdigest()
+
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_size <= order.MAX_FILE, 'extractor input must be a bounded regular file: ' + name)
+    first = digest()
+    after = path.lstat()
+    if stamp(after) != stamp(info):
+        require(stamp(after)[:2] == stamp(info)[:2], 'extractor input changed while hashing: ' + name)
+        second, final = digest(), path.lstat()
+        require(second == first and stamp(final) == stamp(after), 'extractor input changed while hashing: ' + name)
+    return dict(bytes=info.st_size, sha256=first)
+
+
+def _safe(relative):
+    try:
+        order.safe(relative); return True
+    except order.OrderError:
+        return False
+
+
+class ClientInventory(order.Inventory):
+    """The stock planner's inventory, scoped to what the classical reader opens.
+
+    Data's own archives, its locale folders and its folder archives are listed: the planner and the
+    ordered reader consume nothing else, so loose folders elsewhere in Data (whatever their names or
+    counts) cannot stop the order. An archive or folder archive the ordered reader would refuse is
+    left out with the reason. A mandatory base archive left out still stops the planner, which then
+    says why.
+    """
+
+    def __init__(self, root):  # noqa: the stock __init__ walks all of Data
+        self.root = Path(os.path.abspath(root))
+        require(self.root == self.root.resolve() and self.root.is_dir(), 'owned canonical extractor input root required')
+        self.entries, self.identities, self.children = {}, {}, {}
+        self.left_out, self.ignored, self.archives, self.folders, self.members, self.bytes = [], 0, 0, 0, 0, 0
+        data = [path for path in self.root.iterdir() if path.name.lower() == 'data']
+        require(len(data) == 1 and stat.S_ISDIR(data[0].lstat().st_mode), 'one unlinked Data directory required')
+        data_name = order.safe(data[0].name)
+        self.entries[data_name] = 'directory'; self.children['.'] = {'data': data_name}
+        for name, path, is_directory in self._level(data[0], locales=True):
+            if is_directory and name.lower() in LOCALE_FOLDERS:
+                for inner, inner_path, inner_directory in self._level(path, locales=False):
+                    self._provider(inner, inner_path, inner_directory)
+            else:
+                self._provider(name, path, is_directory)
+        require(len(self.entries) <= order.MAX_FILES, 'extractor input inventory bound')
+
+    def _level(self, directory, *, locales):
+        """One directory's entries the planner may consume: archives, folder archives, locale folders."""
+        relative_directory = directory.relative_to(self.root).as_posix()
+        children, kept = self.children.setdefault(relative_directory, {}), []
+        folded_names = set(children)
+        for name in sorted(os.listdir(directory)):
+            path = directory / name
+            info = path.lstat()
+            is_directory = stat.S_ISDIR(info.st_mode)
+            relative = path.relative_to(self.root).as_posix()
+            folded = name.lower()
+            wanted = folded.endswith('.mpq') or (locales and is_directory and folded in LOCALE_FOLDERS)
+            if not wanted:
+                self.ignored += 1; continue
+            if not (is_directory or stat.S_ISREG(info.st_mode)):
+                self.leave(relative, 'a link or special file'); continue
+            if not _safe(relative):
+                self.leave(relative, "a name outside the ordered reader's ASCII path rule"); continue
+            require(folded not in folded_names, 'case-insensitive extractor input collision: ' + relative)
+            folded_names.add(folded)
+            kept.append((name, path, is_directory))
+            if is_directory and not folded.endswith('.mpq'):
+                children[folded] = relative; self.entries[relative] = 'directory'
+                self.children.setdefault(relative, {})
+        return kept
+
+    def _provider(self, name, path, is_directory):
+        relative = path.relative_to(self.root).as_posix()
+        parent = path.parent.relative_to(self.root).as_posix()
+        if is_directory:
+            problem, members, folders = self._folder(path)
+            if problem: self.leave(relative, problem); return
+            self.children[parent][name.lower()] = relative; self.entries[relative] = 'directory'
+            for member, kind in members: self.entries[member] = kind
+            self.children.update(folders)
+            self.folders += 1; self.members += sum(kind == 'mpq' for _, kind in members)
+        else:
+            problem = archive_problem(path)
+            if problem: self.leave(relative, problem); return
+            self.children[parent][name.lower()] = relative; self.entries[relative] = 'mpq'
+            self.archives += 1; self.bytes += path.stat().st_size
+
+    def describe(self):
+        return ('%d archives (%.1f GiB) and %d folder archives (%d files) checked for the ordered reader; %d left out; '
+                '%d other Data entries are not read by map extraction' %
+                (self.archives, self.bytes / (1 << 30), self.folders, self.members, len(self.left_out), self.ignored))
+
+    def _folder(self, path):
+        """A folder archive: every entry, or the first reason the ordered reader would refuse it."""
+        members, folders = [], {}
+        for parent, names, files in os.walk(path, followlinks=False):
+            parent = Path(parent); children = {}
+            for name in sorted(names + files):
+                child = parent / name
+                info = child.lstat()
+                relative, member = child.relative_to(self.root).as_posix(), child.relative_to(path).as_posix()
+                if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                    return 'a link or special file inside: ' + member, (), {}
+                if not _safe(relative):
+                    return "a name outside the ordered reader's ASCII path rule inside: " + member.encode('ascii', 'backslashreplace').decode(), (), {}
+                if name.lower() in children: return 'names differing only in case inside: ' + member, (), {}
+                if stat.S_ISREG(info.st_mode) and info.st_size > READER_MAX_MEMBER:
+                    return "a file above the ordered reader's 1 GiB member bound inside: " + member, (), {}
+                children[name.lower()] = relative
+                members.append((relative, 'directory' if stat.S_ISDIR(info.st_mode) else 'mpq'))
+                if len(members) > order.MAX_FILES: return 'more than 100000 entries', (), {}
+            folders[parent.relative_to(self.root).as_posix()] = children
+        return None, members, folders
+
+    def leave(self, relative, reason):
+        self.left_out.append(dict(path=relative, reason=reason[:240]))
+
+    def identity(self, name):
+        if name not in self.identities: self.identities[name] = content_identity(self.root / name, name)
+        return self.identities[name]
+
+
+@contextlib.contextmanager
+def client_planner(inventoried=lambda inventory: None):
+    """The stock planner with ClientInventory and any archive size; the stock files are unchanged."""
+    saved, made = order.Inventory, []
+
+    class Recorded(ClientInventory):
+        def __init__(self, root):
+            made.append(self); super().__init__(root); inventoried(self)
+
+    order.Inventory = Recorded
+    try:
+        with any_archive_size():
+            yield made
+    finally:
+        order.Inventory = saved
+
+
+def left_out_text(left_out, limit=300):
+    shown = '; '.join(row['path'] + ' (' + row['reason'] + ')' for row in left_out[:8])
+    more = len(left_out) - 8
+    return (shown + ('; and %d more' % more if more > 0 else ''))[:limit]
+
+
 # ---------------------------------------------------------------- the pack
 
 @contextlib.contextmanager
@@ -348,18 +738,29 @@ def generate(store, game, generation, tools, selection, navigation, navigation_s
             return dict(receipt, reused=True)
         source = storage.canonical(game / 'generations' / generation / 'data')
         work = storage.canonical(store / 'staging' / key, create=True)
-        plan_path = work / 'order.json'
+        plan_path, left_out_path = work / 'order.json', work / 'left-out.json'
         if plan_path.exists():
             plan = gen.document(plan_path)
             wire = order.wire(plan)
             require(storage.read(work / 'order.tsv', order.MAX_MANIFEST) == wire, 'cached provider order changed')
+            left_out = gen.document(left_out_path)['leftOut']
         else:
             report('extraction-provider-order')
-            with any_archive_size():
-                plan = order.plan(source, locale, profile=gen.PROFILE)
+            # The inventory and archive checks take minutes; hashing the archives then reads each once.
+            with client_planner(lambda inventory: emit(event='phase', phase='provider-inventory', detail=inventory.describe())) as made:
+                try:
+                    plan = order.plan(source, locale, profile=gen.PROFILE)
+                except order.OrderError as refused:
+                    found = made[-1].left_out if made else []
+                    raise order.OrderError(str(refused) + ('; left out: ' + left_out_text(found, 1500) if found else '')) from refused
+            left_out = made[-1].left_out
             wire = order.wire(plan)
+            # The plan is reused only with its record of what was left out, so that is written first.
+            storage.atomic(left_out_path, storage.encoded(dict(formatVersion=1, leftOut=left_out)))
             storage.atomic(work / 'order.tsv', wire)
             storage.atomic(plan_path, order.canonical(plan))
+        if left_out:
+            emit(event='phase', phase='archives-left-out', count=len(left_out), detail=left_out_text(left_out))
         ordered = ['--esteria-order', str(work / 'order.tsv'), '--esteria-order-sha256', hashlib.sha256(wire).hexdigest(),
                    '--esteria-input-root', str(source)]
         archives = tuple(source / row['path'] for row in plan['providers'] if row['kind'] == 'mpq')
@@ -410,7 +811,7 @@ def generate(store, game, generation, tools, selection, navigation, navigation_s
         rows = gen.inventory(data)
         receipt = dict(formatVersion=1, scope=SCOPE, generation=key, inputs=inputs, files=rows, formats=checked,
                        providerOrder=dict(effectiveLocale=plan['effectiveLocale'],
-                                          manifest=storage.identity(plan_path, order.MAX_MANIFEST)),
+                                          manifest=storage.identity(plan_path, order.MAX_MANIFEST), leftOut=left_out),
                        navigation=summary, stockWorld=None if stock is None else
                            dict(generation=stock.generation, comparable=stock.comparable),
                        seconds=round(time.monotonic() - started, 1), worldQualified=False, gameplayQualified=False)
@@ -483,6 +884,7 @@ def main():
     parser.add_argument('--navigation', type=Path, required=True, help="the Esteria profile's map tools")
     parser.add_argument('--navigation-sha256', required=True)
     parser.add_argument('--stock-world', type=Path, help="the stock profile's prepared world generation, read only")
+    parser.add_argument('--stock-world-generation', help="that generation's own name, when it is mounted under another")
     parser.add_argument('--locale', required=True)
     parser.add_argument('--threads', type=int, default=2, choices=(1, 2))
     parser.add_argument('--android-low-memory', action='store_true')
@@ -493,7 +895,7 @@ def main():
             stock = None
             if args.stock_world is not None:
                 try:
-                    stock = StockWorld(args.stock_world, gen.tools_verified(args.tools, selection))
+                    stock = StockWorld(args.stock_world, gen.tools_verified(args.tools, selection), args.stock_world_generation)
                 except (OSError, ValueError) as unusable:
                     emit(event='phase', phase='stock-world-not-comparable', detail=str(unusable)[:300])
             return generate(args.store, args.game, args.generation, args.tools, selection, args.navigation,
@@ -504,6 +906,9 @@ def main():
         else:
             receipt = run()
         result = {k: receipt[k] for k in ('generation', 'formats', 'navigation', 'seconds', 'stockWorld') if k in receipt}
+        left_out = receipt.get('providerOrder', {}).get('leftOut', [])
+        result['archivesLeftOut'] = len(left_out)
+        if left_out: result['archivesLeftOutText'] = left_out_text(left_out, 1500)
         result['data'] = str(Path(args.store) / 'generations' / receipt['generation'] / 'data')
         result['files'] = len(receipt['files'])
         result['bytes'] = sum(row['bytes'] for row in receipt['files'].values())
