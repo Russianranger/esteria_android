@@ -45,6 +45,16 @@ public final class ShaderSetup {
             "60584deae493d314e347cc25818e75122029d0daa5789c81256cfed123d274cc", // v12
             "7234a79084dcdf524e239fe93cf62d779d2052793d1bc8b8a78d4c5371ad85a0"); // v13
     private static final String V14_HELPER_FILES_SHA256="31a2073b5145571c88febb57437d6cffbdc232c8ab7ac080673ba59b17680c7d";
+    private static final String[] STOCK_HELPER_FILES={"stock_content_inspection.py","stock_shader_generation.py","stock_shader_translate.py",
+            "shader_generation.py","extractor_order.py","server_data_preflight.py","world_io.py"};
+    /** runtime/esteria_shaders.py PREPARATION_HELPERS: its coordinator and the stock helpers it uses as libraries. */
+    private static final String[] ESTERIA_HELPER_FILES={"esteria_shaders.py","stock_content_inspection.py","stock_shader_translate.py",
+            "shader_generation.py","extractor_order.py","world_io.py"};
+    /** The run plan for these tools' profile: the stock helpers, or the Esteria set with its own coordinator. */
+    private static ShaderRunPlan plan(Context context,Path root,Path toolsRoot,Path work,ShaderToolsSetup tools,String locale)throws IOException {
+        Path helpers=tools.esteria()?EsteriaServer.shaderHelpers(context,root):StockClientSetup.installHelpers(context,root);
+        return new ShaderRunPlan(root.resolve("game"),toolsRoot,work,helpers,tools.revision(),locale,tools.contentProfile());
+    }
 
     public static final class Result {
         public final String generation,importGeneration,clientRevision,requestedLocale,locale,toolManifestSha256;
@@ -142,7 +152,7 @@ public final class ShaderSetup {
                     checkCancelled(stop);
                     if(progress!=null)progress.update("shaders-selecting-prepared","",0,-1);
                     if(!wineRoot.equals(wine.current())||!toolsRoot.equals(tools.current()))throw new IOException("Shader providers changed after allocation");
-                    ShaderRunPlan plan=new ShaderRunPlan(root.resolve("game"),toolsRoot,work,StockClientSetup.installHelpers(context,root),tools.revision(),locale);
+                    ShaderRunPlan plan=plan(context,root,toolsRoot,work,tools,locale);
                     Result result=validatePrepared(plan,tools.toolManifestSha256(),null,false);
                     checkCancelled(stop);state=State.SUCCEEDED;
                     if(progress!=null)progress.update("shaders-reused-bound-receipt-payload-verification-at-client-admission","",result.outputFiles,result.outputFiles);
@@ -180,7 +190,7 @@ public final class ShaderSetup {
             checkCancelled(cancelled);
             if(progress!=null)progress.update("shaders-provider-admission","",0,-1);
             if(!wineRoot.equals(wine.current())||!toolsRoot.equals(tools.current()))throw new IOException("Shader providers changed after allocation");
-            ShaderRunPlan plan=new ShaderRunPlan(root.resolve("game"),toolsRoot,work,StockClientSetup.installHelpers(context,root),tools.revision(),locale);
+            ShaderRunPlan plan=plan(context,root,toolsRoot,work,tools,locale);
             if(progress!=null)progress.update("shaders-locale-selected","requested "+plan.requestedLocale+"; effective "+plan.locale,0,-1);
             Result retained=verifyCompatibleCompleted(plan,tools.toolManifestSha256(),progress,cancelled);
             if(retained!=null)return retained;
@@ -193,7 +203,10 @@ public final class ShaderSetup {
             if(progress!=null)progress.update("shaders-generating","",0,-1);
             List<String> arguments=plan.arguments;
             List<ProotLaunch.Mount> mounts=plan.mounts;
-            if(repair) {
+            if(repair&&!plan.repairUsesDriver()) {
+                // The Esteria coordinator sets a damaged generation aside and rebuilds it itself.
+                arguments=plan.repairArguments();
+            } else if(repair) {
                 Path helpers=directories(root,"state/shader-repair-helpers");
                 String selection=GuestHelperAssets.install(context,"shader-repair",helpers,Set.of("stock_shader_repair.py"));
                 arguments=plan.repairArguments();
@@ -253,7 +266,7 @@ public final class ShaderSetup {
         if(expected==null||!root.equals(context.getFilesDir().getCanonicalFile().toPath()))throw new IOException("Private prepared shaders required");
         tools.requireWineArchive(wine.archiveSha256());
         if(wine.current()==null||tools.current()==null)throw new IOException("Prepared shader providers required");
-        ShaderRunPlan plan=new ShaderRunPlan(root.resolve("game"),tools.current(),root.resolve("state/shader-work"),StockClientSetup.installHelpers(context,root),tools.revision(),expected.requestedLocale);
+        ShaderRunPlan plan=plan(context,root,tools.current(),root.resolve("state/shader-work"),tools,expected.requestedLocale);
         if(progress!=null)progress.update("shaders-session-integrity","Verifying prepared shaders under current session ownership",0,expected.outputBytes);
         Result current=validatePrepared(plan,tools.toolManifestSha256(),expected.processLogs,false,true,cancellation);
         if(progress!=null)progress.update("shaders-session-integrity-complete","Prepared shaders match their bound receipt",current.outputBytes,current.outputBytes);
@@ -322,9 +335,11 @@ public final class ShaderSetup {
             JSONObject inputs=receipt.getJSONObject("inputs");
             requireKeys(inputs,"formatVersion","contentProfile","importGeneration","clientRevision","locale","importMetadata","toolManifestSha256","preparationHelperSha256","preparationHelperFiles");
             JSONObject helperFiles=inputs.getJSONObject("preparationHelperFiles");
-            requireKeys(helperFiles,"stock_content_inspection.py","stock_shader_generation.py","stock_shader_translate.py","shader_generation.py","extractor_order.py","server_data_preflight.py","world_io.py");
+            boolean stockRecipe=plan.repairUsesDriver();
+            requireKeys(helperFiles,stockRecipe?STOCK_HELPER_FILES:ESTERIA_HELPER_FILES);
             String receiptRecipe=sha256((canonical(helperFiles)+"\n").getBytes(StandardCharsets.UTF_8));
-            boolean previous=COMPATIBLE_PREVIOUS_HELPER_FILES.contains(receiptRecipe);
+            // The compatible donor recipes are stock ones; the Esteria recipe has no predecessor.
+            boolean previous=stockRecipe&&COMPATIBLE_PREVIOUS_HELPER_FILES.contains(receiptRecipe);
             if(previousOnly&&!previous)return null;
             JSONObject installed=new JSONObject();
             for(Iterator<String> names=helperFiles.keys();names.hasNext();){
@@ -338,9 +353,9 @@ public final class ShaderSetup {
             boolean compatible=previous&&V14_HELPER_FILES_SHA256.equals(installedRecipe);
             if(!receiptRecipe.equals(installedRecipe)&&!compatible)throw new IOException("Prepared shader helper closure changed");
             if(previousOnly&&!compatible)return null;
-            String coordinator=helperFiles.getJSONObject("stock_shader_generation.py").getString("sha256");
+            String coordinator=helperFiles.getJSONObject(plan.coordinator).getString("sha256");
             if(!coordinator.equals(inputs.get("preparationHelperSha256"))||
-                !io.github.russianranger.esteria.core.content.ContentProfile.ID.equals(inputs.get("contentProfile"))||
+                !plan.contentProfile.equals(inputs.get("contentProfile"))||
                 integer(inputs,"formatVersion")!=1||!plan.importGeneration.equals(inputs.get("importGeneration"))||
                 !plan.clientRevision.equals(inputs.get("clientRevision"))||!plan.locale.equals(inputs.get("locale"))||
                 !manifest.equals(inputs.get("toolManifestSha256"))||!sha256((canonical(inputs)+"\n").getBytes(StandardCharsets.UTF_8)).equals(generation))

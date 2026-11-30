@@ -34,11 +34,12 @@ import org.json.JSONObject;
  * parked with the profile. Nothing here claims gameplay.
  */
 public final class EsteriaServer {
-    /** The whole bundled set; map packs reuse the stock preparation helpers byte for byte, as libraries. */
+    /** The whole bundled set; map packs and shaders reuse the stock preparation helpers byte for byte, as libraries. */
     static final Set<String> HELPERS = Collections.unmodifiableSet(new java.util.HashSet<>(Arrays.asList(
             "esteria_server.py", "mysql_bootstrap.py", "provision_local_realm.py", "provision_local_account.py",
             "owned_process_group.py", "esteria_maps.py", "server_data_generation.py", "server_data_preflight.py",
-            "shader_generation.py", "extractor_order.py", "world_io.py")));
+            "shader_generation.py", "extractor_order.py", "world_io.py", "esteria_shaders.py", "stock_content_inspection.py",
+            "stock_shader_translate.py")));
     /** Guest mount of the Esteria profile's own map tools (its navigation generator). */
     static final String NAVIGATION_MOUNT = "/esteria-navigation";
     static final String DATABASE_RECEIPT = "state/esteria-database.json";
@@ -51,6 +52,12 @@ public final class EsteriaServer {
     }
 
     public static Path work(Path root) throws IOException { return GuestHelperAssets.directory(root, "state/server-work"); }
+    /** This profile's helper set, installed for its shader coordinator (runtime/esteria_shaders.py). */
+    static Path shaderHelpers(Context context, Path root) throws IOException {
+        if (!root.equals(context.getFilesDir().getCanonicalFile().toPath())) throw new IOException("Private canonical helper storage required");
+        Path generations = GuestHelperAssets.directory(root, "state/esteria-shader-helpers");
+        return generations.resolve(GuestHelperAssets.install(context, "esteria-server", generations, HELPERS));
+    }
     public static Path worldStore(Path root) throws IOException { return GuestHelperAssets.directory(root, "server-data-work/esteria-world"); }
     /** Private staging for a Data.zip the owner picked; removed after its terrain is installed. */
     public static Path terrainImport(Path root) throws IOException { return GuestHelperAssets.directory(root, "server-data-work/esteria-terrain-import"); }
@@ -315,6 +322,8 @@ public final class EsteriaServer {
                     + " (" + event.optInt("percent") + "% of this map)";
         }
         public void stop(Duration timeout) throws IOException { process.stop(timeout); }
+        /** True when the servers had to be terminated instead of stopping on request. */
+        public boolean wasForced() { return process.wasForced(); }
     }
 
     public static Session startServers(Context context, Path root, ServerRuntimeSetup runtime, EsteriaProfileSetup profile,

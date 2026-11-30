@@ -388,7 +388,7 @@ public final class SessionService extends Service {
                 if (IMPORT.equals(intent.getAction())) importData(intent);
                 else if (LINK_CLIENT.equals(intent.getAction())) linkClient(intent);
                 else if (EXPORT.equals(intent.getAction())) exportBundle(intent.getData());
-                else if (START.equals(intent.getAction())&&!activeProfile.isStock()) startEsteriaGame();
+                else if (START.equals(intent.getAction())&&!activeProfile.isStock()) startEsteriaGame(intent.getStringExtra(WORLD_LOCALE));
                 else if (START.equals(intent.getAction())) startLocalGame(intent.getStringExtra(WORLD_LOCALE));
                 else if (PREPARE_WORLD.equals(intent.getAction())&&!activeProfile.isStock()) prepareEsteria(intent.getStringExtra(WORLD_LOCALE));
                 else if (PREPARE_RUNTIME.equals(intent.getAction())) prepareRuntime();
@@ -678,16 +678,24 @@ public final class SessionService extends Service {
         if(cancelled.get())throw new RuntimeWork.CancelledException();
         LocalWorldSetup.Result setup=preparedWorld;
         if(setup==null)throw new IOException("Local world setup did not complete");
+        GameSession.Handle owner=GameSession.begin(this,root,setup,new ClientRuntimeSetup(this,root),new GuestBridgeSetup(this,root),
+            new TurnipSetup(this,root),sessionEvents());
+        playGame(owner);
+    }
+    /** The presentation relay and the session callbacks both profiles' sessions report to. */
+    private GameSession.Events sessionEvents() {
         GamePresentationPanel.SessionEvents relay=new GamePresentationPanel.SessionEvents(code->{
             cancelled.set(true);status="A local session component stopped. Export the support bundle after shutdown.";log("Game component failure="+code);
         });
         gameEvents=relay;
-        GameSession.Handle owner=GameSession.begin(this,root,setup,new ClientRuntimeSetup(this,root),new GuestBridgeSetup(this,root),
-            new TurnipSetup(this,root),new GameSession.Events(){
-                public void frameSize(int width,int height){relay.frameSize(width,height);}
-                public void failed(String code){relay.failed(code);}
-                public void clientExited(int exitCode,boolean forced){cancelled.set(true);log("Client process exited code="+exitCode+" forced="+forced+" saveQualified=false");}
-            });
+        return new GameSession.Events(){
+            public void frameSize(int width,int height){relay.frameSize(width,height);}
+            public void failed(String code){relay.failed(code);}
+            public void clientExited(int exitCode,boolean forced){cancelled.set(true);log("Client process exited code="+exitCode+" forced="+forced+" saveQualified=false");}
+        };
+    }
+    /** Starts a game owner, keeps it while the client runs, and closes it; shared by both profiles. */
+    private void playGame(GameSession.Handle owner) throws Exception {
         // A record still marked live belongs to a session that never reached cleanup (for example a
         // low-memory kill); keep it as the interrupted session before this one starts writing.
         android.content.SharedPreferences sessionRecord=getSharedPreferences("session",MODE_PRIVATE);
@@ -1046,8 +1054,17 @@ public final class SessionService extends Service {
         log("Esteria database ready "+database.result.toString().replaceAll("\"(password|username)\":\"[^\"]*\"","\"$1\":\"<redacted>\""));
         EsteriaServer.configure(this,root,server,profile,java.util.Collections.emptyMap(),this::preparationProgress,cancelled::get);
         Path world=EsteriaServer.currentWorld(root);
-        status="Esteria server prepared: programs, content, database ("+database.result.optJSONObject("appliedUpdates")+" updates) and configuration."+
-            (world==null?" Next: Maps → install maps into the Esteria server.":" Maps are installed; use Test-start Esteria servers.");
+        String prepared="Esteria server prepared: programs, content, database ("+database.result.optJSONObject("appliedUpdates")+" updates) and configuration.";
+        // The client side too, once this profile has a client: its runtime, translator and shaders, fully checked.
+        String client="";
+        if(BuildConfig.ESTERIA_CLIENT_PACKAGED&&new GameDataImporter(root.resolve("game")).resolveCurrent()!=null) {
+            String chosen=locale!=null?locale:getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS");
+            ShaderSetup.Result shaders=prepareEsteriaClient(chosen,true);
+            String leftOut=esteriaShadersLeftOut(shaders);
+            client=" Esteria client prepared with "+shaders.outputFiles+" shader files ("+shaders.locale+")"
+                +(leftOut.isEmpty()?".":"; left out, as the log lists: "+leftOut+".");
+        } else if(BuildConfig.ESTERIA_CLIENT_PACKAGED) client=" Link the Esteria client to prepare its side.";
+        status=prepared+client+(world==null?" Next: Maps → install maps into the Esteria server.":" Maps are installed; Start local game launches Esteria.");
     }
     /**
      * Maps for Esteria: generated from this profile's own client (custom maps included), or for a quick
@@ -1168,7 +1185,7 @@ public final class SessionService extends Service {
             servers.awaitReady((phase,path,done,total)->status="Esteria servers: "+phase+"…",cancelled::get,java.util.concurrent.TimeUnit.MINUTES.toNanos(15));
             long seconds=java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-began);
             log("Esteria servers ready seconds="+seconds);
-            status="Esteria servers started and listened on 3724 and 8085 after "+seconds+" s. Stopping them now; the client launch comes in a later build.";
+            status="Esteria servers started and listened on 3724 and 8085 after "+seconds+" s. Stopping them now; Start local game runs them with the Esteria client.";
         } finally {
             if(servers!=null)try{servers.stop(Duration.ofSeconds(30));}catch(IOException error){log("Esteria server stop: "+error.getMessage());}
             database.stop(Duration.ofSeconds(30));
@@ -1184,8 +1201,113 @@ public final class SessionService extends Service {
             rememberLogs(logs);
         }catch(IOException|RuntimeException unavailable){log("Esteria logs unavailable for the support bundle");}
     }
-    private void startEsteriaGame() throws IOException {
-        throw new IOException("The Esteria client launch is not in this build yet. Use Play → Test-start Esteria servers to check the server side.");
+    /**
+     * The Esteria game: its client prepared on first use (the Esteria client, its shader translator
+     * and the shaders translated from this profile's own client), then its database, authserver,
+     * worldserver and client as one session, closed as the stock session is.
+     */
+    private void startEsteriaGame(String locale) throws Exception {
+        clearSelectedLogs("game.");
+        EsteriaProfileSetup profile=esteriaProfile();
+        if(!profile.prepared()||!EsteriaServer.databasePrepared(root))throw new IOException("Prepare the Esteria server first (Setup → Prepare).");
+        Path world=EsteriaServer.currentWorld(root);
+        if(world==null)throw new IOException("Install maps into the Esteria server first (Setup → Maps).");
+        String chosen=locale!=null?locale:getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS");
+        final ShaderSetup.Result[] shaders={null};
+        runPreparation(START,()->{shaders[0]=prepareEsteriaClient(chosen,false);});
+        if(cancelled.get())throw new RuntimeWork.CancelledException();
+        GameSession.EsteriaSetup setup=new GameSession.EsteriaSetup(new RuntimeSetup(this,root),ShaderToolsSetup.esteria(this,root),
+            shaders[0],new ServerRuntimeSetup(this,root),profile,world);
+        log("Esteria game starting world="+world.getFileName()+" shaders="+shaders[0].generation+" locale="+shaders[0].locale);
+        GameSession.Handle owner=GameSession.beginEsteria(this,root,setup,ClientRuntimeSetup.esteria(this,root),new GuestBridgeSetup(this,root),
+            new TurnipSetup(this,root),sessionEvents());
+        try{playGame(owner);}
+        finally{rememberEsteriaLogs(null);}
+    }
+    /**
+     * The Esteria client side: the shared Wine, display and graphics support, the Esteria client and its
+     * shader translator, then the client's shaders. A generation already prepared for this client, tools
+     * and language is selected without translating; otherwise (or with {@code rebuild}) the translator
+     * runs, and a damaged generation is set aside and rebuilt.
+     */
+    private ShaderSetup.Result prepareEsteriaClient(String locale,boolean rebuild) throws IOException {
+        if(!BuildConfig.ESTERIA_CLIENT_PACKAGED)throw new IOException("This build does not include the Esteria client. Install a build that includes it.");
+        if(!BuildConfig.PROOT_PACKAGED||!BuildConfig.GUEST_BRIDGES_PACKAGED||!BuildConfig.TURNIP_PACKAGED)
+            throw new IOException("This build does not include the complete local game profile");
+        if(locale==null||!java.util.Set.of("deDE","enGB","enUS","esES","frFR","koKR","zhCN","zhTW","enCN","enTW","esMX","ruRU").contains(locale))
+            throw new IOException("Select the client language first");
+        if(new GameDataImporter(root.resolve("game")).resolveCurrent()==null)
+            throw new IOException("Link or import the Esteria client first (Setup → Link client folder).");
+        RuntimeSetup wine=new RuntimeSetup(this,root);
+        GuestBridgeSetup bridges=new GuestBridgeSetup(this,root);
+        TurnipSetup graphics=new TurnipSetup(this,root);
+        ClientRuntimeSetup client=ClientRuntimeSetup.esteria(this,root);
+        ShaderToolsSetup tools=ShaderToolsSetup.esteria(this,root);
+        // Every provider must pair with the one Wine before any of them is installed.
+        bridges.requireWineArchive(wine.archiveSha256());graphics.requireWineArchive(wine.archiveSha256());
+        client.requireWineArchive(wine.archiveSha256());tools.requireWineArchive(wine.archiveSha256());
+        preparationProgress("esteria-client-runtime","",0,-1);
+        installRuntime("Preparing the Wine runtime…",wine::prepare);
+        installRuntime("Preparing display, input and audio support…",bridges::prepare);
+        installRuntime("Preparing graphics support…",graphics::prepare);
+        RuntimeInstaller.Result installed=installRuntime("Preparing the Esteria client files…",client::prepare);
+        log("Esteria client prepared generation="+installed.generation+" revision="+client.sourceRevision()+" build="+client.buildId()
+            +" gameRuntimeQualified=false");
+        installed=installRuntime("Preparing the Esteria shader translator…",tools::prepare);
+        log("Esteria shader tools prepared generation="+installed.generation+" revision="+tools.revision()+" archiveSha256="+tools.archiveSha256());
+        preparationProgress("esteria-client-shaders","",0,-1);
+        status="Checking the Esteria client's shaders…";
+        RuntimeWork.Progress progress=(phase,path,completed,total)->{
+            keepAwake();preparationProgress(phase,path,completed,total);
+            status=(phase.startsWith("shaders-generating")||phase.startsWith("shaders-child")||phase.startsWith("shaders-WORLD")
+                ?"Translating the Esteria client's shaders. The first time this takes a while; keep the device charging…"
+                :"Preparing the Esteria client's shaders…")+(path==null||path.isEmpty()?"":"\n"+path);
+        };
+        ShaderSetup.retryPendingCleanup(this,root);
+        // The client stays unchanged while its shaders are selected or translated, as for map packs.
+        try(io.github.russianranger.esteria.core.runtime.ExclusiveFileLease imported=io.github.russianranger.esteria.core.runtime.ExclusiveFileLease
+                .acquire(root.resolve("game/import.lock"),"The client is in use by another operation")) {
+            if(!rebuild) {
+                try(ShaderSetup.Handle owner=ShaderSetup.begin(this,root,wine,tools,locale)) {
+                    ShaderSetup.Result selected=owner.selectPrepared(progress,cancelled::get);
+                    log("Esteria shaders selected generation="+selected.generation+" modules="+selected.outputFiles+" locale="+selected.locale);
+                    return selected;
+                } catch(RuntimeWork.CancelledException stop) {throw stop;}
+                catch(IOException none) {log("Esteria shaders need preparation: "+none.getMessage());}
+            }
+            status="Translating the Esteria client's shaders. The first time this takes a while; keep the device charging…";
+            try(ShaderSetup.Handle owner=ShaderSetup.begin(this,root,wine,tools,locale)) {
+                ShaderSetup.Result prepared;
+                try{prepared=owner.repair(progress,cancelled::get);}
+                finally{rememberLogs(owner.diagnosticLogs());}
+                String leftOut=esteriaShadersLeftOut(prepared);
+                log("Esteria shaders prepared generation="+prepared.generation+" modules="+prepared.outputFiles+" bytes="+prepared.outputBytes
+                    +" locale="+prepared.locale+(leftOut.isEmpty()?"":" leftOut="+leftOut));
+                return prepared;
+            }
+        }
+    }
+    private interface RuntimeStep { RuntimeInstaller.Result prepare(RuntimeWork.Progress progress,RuntimeWork.Cancellation cancelled) throws IOException; }
+    private RuntimeInstaller.Result installRuntime(String label,RuntimeStep step) throws IOException {
+        status=label;final long[] last={0};
+        return step.prepare((phase,path,completed,total)->{
+            keepAwake();long now=android.os.SystemClock.elapsedRealtime();
+            if(now-last[0]>=250||completed==total){last[0]=now;status=label+"\n"+mib(completed)+(total>=0?" / "+mib(total):"")+" MiB";}
+        },cancelled::get);
+    }
+    /** What the shader translation left out, from the report beside its receipt; empty when nothing was. */
+    private String esteriaShadersLeftOut(ShaderSetup.Result shaders) {
+        try {
+            Path report=root.resolve("state/shader-work/shaders/generations").resolve(shaders.generation).resolve("left-out.json");
+            if(!Files.isRegularFile(report,java.nio.file.LinkOption.NOFOLLOW_LINKS)||Files.size(report)>(1<<20))return "";
+            JSONObject counts=new JSONObject(new String(Files.readAllBytes(report),StandardCharsets.UTF_8)).getJSONObject("counts");
+            StringBuilder text=new StringBuilder();
+            for(java.util.Iterator<String> kinds=counts.keys();kinds.hasNext();) {
+                String kind=kinds.next();int count=counts.getInt(kind);
+                if(count>0)text.append(text.length()==0?"":", ").append(count).append(' ').append(kind);
+            }
+            return text.toString();
+        } catch(IOException|org.json.JSONException|RuntimeException unavailable) {return "";}
     }
     private void prepareServerRuntime() throws IOException { prepareServerRuntime(true); }
     /**

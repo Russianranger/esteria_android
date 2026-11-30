@@ -66,6 +66,50 @@ public final class GameSession {
             return owner;
         }catch(IOException|RuntimeException error){try{leases.close();}catch(IOException cleanup){error.addSuppressed(cleanup);}throw error;}
     }
+    /** What an Esteria session runs: the shared Wine, its shader tools and prepared shaders, its server
+     * runtime and profile, and the world data generation published for its servers. */
+    public static final class EsteriaSetup {
+        final RuntimeSetup wine;
+        final ShaderToolsSetup shaderTools;
+        final ShaderSetup.Result shaders;
+        final ServerRuntimeSetup server;
+        final EsteriaProfileSetup profile;
+        final Path world;
+        public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
+                EsteriaProfileSetup profile,Path world) {
+            this.wine=wine;this.shaderTools=shaderTools;this.shaders=shaders;this.server=server;this.profile=profile;this.world=world;
+        }
+        /** The world pointer and database receipt the session was set up with are still current. */
+        void requireUnchanged(Path root)throws IOException {
+            Path current=EsteriaServer.currentWorld(root);
+            if(current==null||!current.equals(world))throw new IOException("The Esteria world data changed after setup; start again");
+            if(!EsteriaServer.databasePrepared(root))throw new IOException("The Esteria database is not prepared");
+        }
+    }
+    /** The Esteria profile's session: its database, authserver and worldserver, and its own client. */
+    public static Handle beginEsteria(Context context,Path root,EsteriaSetup setup,ClientRuntimeSetup client,
+            GuestBridgeSetup bridges,TurnipSetup turnip,Events events)throws IOException {
+        background();
+        if(context==null||root==null||setup==null||client==null||bridges==null||setup.world==null||!client.esteria()||
+                !setup.shaderTools.esteria()||!root.equals(context.getFilesDir().getCanonicalFile().toPath()))
+            throw new IOException("Typed Esteria setup and private canonical application storage required");
+        client.requireWineArchive(setup.wine.archiveSha256());bridges.requireWineArchive(setup.wine.archiveSha256());
+        setup.shaderTools.requireWineArchive(setup.wine.archiveSha256());
+        if(turnip!=null){turnip.requireWineArchive(setup.wine.archiveSha256());if(turnip.current()==null)throw new IOException("Prepare the selected Turnip provider first");}
+        Path wineRoot=setup.wine.current();
+        if(client.current()==null||bridges.current()==null||wineRoot==null)
+            throw new IOException("Prepare the Esteria client, Wine and presentation providers first");
+        client.requirePreparedShaders(setup.shaders);
+        if(OWNERS.containsKey(root))throw new IOException("Previous game session ownership remains retained");
+        Leases leases=claim(root);
+        try {
+            leases.requireLaunchablePrefix(wineRoot,setup.wine.archiveSha256());
+            setup.requireUnchanged(root);
+            Handle owner=new Handle(context.getApplicationContext(),root,null,client,bridges,turnip,events,leases,setup);
+            if(OWNERS.putIfAbsent(root,owner)!=null)throw new IOException("Previous game session ownership remains retained");
+            return owner;
+        }catch(IOException|RuntimeException error){try{leases.close();}catch(IOException cleanup){error.addSuppressed(cleanup);}throw error;}
+    }
     /** Known cleanup only; never steals an allocated/running caller's session. */
     public static void retryPendingCleanup(Context context,Path root,Duration timeout)throws IOException {
         background();if(!root.equals(context.getFilesDir().getCanonicalFile().toPath()))throw new IOException("Private canonical game storage required");
@@ -132,6 +176,8 @@ public final class GameSession {
         private final TurnipSetup turnip;
         private final Events events;
         private final Leases leases;
+        /** Null for the stock profile's session. */
+        private final EsteriaSetup esteria;
         private final ServiceOperationGuard operations=new ServiceOperationGuard();
         private final AtomicBoolean forceRequested=new AtomicBoolean();
         private volatile State state=State.ALLOCATED;
@@ -140,6 +186,7 @@ public final class GameSession {
         private volatile OwnedProcess process;
         private volatile ServerDatabaseService.Handle database;
         private volatile LocalServerSession.Handle servers;
+        private volatile EsteriaServer.Session esteriaServers;
         private volatile ClientPresentationSession presentation;
         private GameRendererObservation rendererObservation;
         private String selectedVulkanAdapter;
@@ -149,7 +196,17 @@ public final class GameSession {
         private Thread monitor;
         private Handle(Context context,Path root,LocalWorldSetup.Result setup,ClientRuntimeSetup client,
                 GuestBridgeSetup bridges,TurnipSetup turnip,Events events,Leases leases) {
+            this(context,root,setup,client,bridges,turnip,events,leases,null);
+        }
+        private Handle(Context context,Path root,LocalWorldSetup.Result setup,ClientRuntimeSetup client,
+                GuestBridgeSetup bridges,TurnipSetup turnip,Events events,Leases leases,EsteriaSetup esteria) {
             this.context=context;this.root=root;this.setup=setup;this.client=client;this.bridges=bridges;this.turnip=turnip;this.events=events;this.leases=leases;
+            this.esteria=esteria;
+        }
+        private String wineArchiveSha256(){return esteria!=null?esteria.wine.archiveSha256():setup.wine.archiveSha256();}
+        private boolean servicesReady() {
+            if(esteria!=null){EsteriaServer.Session session=esteriaServers;return session!=null&&session.isReady();}
+            LocalServerSession.Handle session=servers;return session!=null&&session.isReady();
         }
         public State state(){return state;}
         public IOException failure(){return failure;}
@@ -173,6 +230,8 @@ public final class GameSession {
             ServerDatabaseService.Handle db=database;LocalServerSession.Handle server=servers;ClientPresentationSession display=presentation;
             if(db!=null)db.diagnosticLogs().forEach((name,path)->result.put("game.database."+name+".log",path));
             if(server!=null)server.diagnosticLogs().forEach((name,path)->result.put("game.server."+name,path));
+            EsteriaServer.Session esteriaServer=esteriaServers;
+            if(esteriaServer!=null)esteriaServer.diagnosticLogs().forEach((name,path)->result.put("game.server.esteria."+name,path));
             if(display!=null)display.diagnosticLogs().forEach((name,path)->result.put("game.presentation."+name,path));
             return java.util.Collections.unmodifiableMap(result);
         }
@@ -184,6 +243,8 @@ public final class GameSession {
             ServerDatabaseService.Handle db=database;if(db!=null)result.put("database-wrapper",db.usage());
             LocalServerSession.Handle server=servers;
             if(server!=null){var observed=server.usage();if(observed!=null)result.put("auth-world-wrapper",observed);}
+            EsteriaServer.Session esteriaServer=esteriaServers;
+            if(esteriaServer!=null){var observed=esteriaServer.usage();if(observed!=null)result.put("auth-world-wrapper",observed);}
             return java.util.Collections.unmodifiableMap(result);
         }
         /** Explicit user policy only, admitted after a graceful timeout/failure.
@@ -198,6 +259,7 @@ public final class GameSession {
                 state=State.STARTING;RuntimeWork.Progress updates=progress==null?RuntimeWork.NONE:progress;
                 RuntimeWork.Cancellation stop=()->operations.isStopRequested()||(cancellation!=null&&cancellation.isCancelled());
                 try {
+                    if(esteria!=null){startEsteria(updates,stop);return null;}
                     check(stop);leases.client.require(root);setup.data.requireUnchanged();
                     var current=ServerInstallationSetup.completed(context,root,setup.server,setup.programs,setup.content);
                     if(!current.proofSha256.equals(setup.installation.proofSha256)||
@@ -238,6 +300,66 @@ public final class GameSession {
                 }catch(IOException|RuntimeException error){remember(error instanceof IOException?(IOException)error:new IOException("Game session startup failed"));state=State.FAILED;throw error;}
             });
         }
+        /** The stock sequence with the Esteria services: its database, its two servers, its account. */
+        private void startEsteria(RuntimeWork.Progress updates,RuntimeWork.Cancellation stop)throws IOException {
+            check(stop);leases.client.require(root);esteria.requireUnchanged(root);
+            updates.update("game-database-starting","",0,-1);
+            database=ServerDatabaseService.start(context,root,esteria.server);
+            long databaseDeadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(3);
+            ShaderSetup.Result shaders=ShaderSetup.requireCurrent(context,root,esteria.wine,esteria.shaderTools,esteria.shaders,updates,stop);
+            ClientLaunchSetup.Prepared view=ClientLaunchSetup.prepareUnderOwnedLease(context,root,client,leases.client,updates,stop);
+            if(view==null||!view.plan.importedGeneration.equals(shaders.importGeneration))
+                throw new IOException("Current client data and shaders differ; prepare the Esteria client again");
+            check(stop);updates.update("game-database-starting","",0,-1);
+            try{ServerDatabaseService.awaitReady(database,databaseDeadline,stop);}
+            catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Database startup interrupted; owner retained",error);}
+            check(stop);updates.update("server-session-starting","",0,-1);
+            esteriaServers=EsteriaServer.startServers(context,root,esteria.server,esteria.profile,esteria.world);
+            StartupCancellation serverStartup=new StartupCancellation(stop);
+            PresentationStart display=new PresentationStart(view.work);
+            Thread displayOwner=new Thread(display,"esteria-presentation-start");displayOwner.setDaemon(true);displayOwner.start();
+            try {
+                esteriaServers.awaitReady((phase,path,completed,total)->updates.update("server-session-esteria",phase,completed,total),
+                        serverStartup,TimeUnit.MINUTES.toNanos(20));
+                serverStartup.handOff();
+            } finally {display.join(displayOwner);}
+            display.rethrow();check(stop);
+            if(!esteriaServers.isReady()||!database.isAlive())throw new IOException("Owned local services exited before client startup");
+            handoff=esteriaLogin(view,database.instanceUuid());
+            check(stop);esteria.requireUnchanged(root);
+            rendererObservation=GameRendererObservation.beforeStart(view.work);
+            clientWork=view.work;
+            process=presentation.startClient(client,view,shaders,turnip);
+            state=State.CLIENT_STARTED;updates.update("client-started-not-gameplay-qualified","",0,-1);
+            monitor=new Thread(this::monitor,"esteria-game-session-owner");monitor.setDaemon(true);monitor.start();
+        }
+        /** The account the Esteria database setup created (runtime/esteria_server.py, the shared account helper). */
+        private LocalAccountHandoff esteriaLogin(ClientLaunchSetup.Prepared view,String uuid)throws IOException {
+            Path state=EsteriaServer.work(root).resolve("state"),journal=state.resolve("accounts/local-player.json");
+            byte[] raw=null;char[] username=null,password=null;
+            try {
+                JSONObject prepared=new JSONObject(new String(read(state.resolve("esteria-database.json"),1<<20),StandardCharsets.UTF_8));
+                String revision=io.github.russianranger.esteria.BuildConfig.ESTERIA_SERVER_REVISION;
+                if(!uuid.equals(prepared.getString("mysqlUuid"))||!revision.equals(prepared.getString("serverRevision")))
+                    throw new IOException("The Esteria database differs from the one its setup prepared");
+                raw=read(journal,8192);
+                StructStat metadata=Os.lstat(journal.toString());
+                if(!OsConstants.S_ISREG(metadata.st_mode)||metadata.st_uid!=android.os.Process.myUid()||metadata.st_nlink!=1||(metadata.st_mode&0777)!=0600)
+                    throw new IOException("Owned account journal must be an unshared private regular file");
+                JSONObject intent=new JSONObject(new String(raw,StandardCharsets.UTF_8));
+                Set<String> fields=new java.util.HashSet<>();intent.keys().forEachRemaining(fields::add);
+                if(!fields.equals(Set.of("formatVersion","serverRevision","mysqlUuid","mysqlVersion","phase","accountId","realmId","expansion","username","password","saltHex","verifierHex"))||
+                        !Integer.valueOf(1).equals(intent.get("formatVersion"))||!"ready".equals(intent.get("phase"))||!uuid.equals(intent.get("mysqlUuid"))||
+                        !esteria.server.expectedMysqlVersion().equals(intent.get("mysqlVersion"))||!Integer.valueOf(1).equals(intent.get("realmId"))||!Integer.valueOf(2).equals(intent.get("expansion"))||
+                        !revision.equals(intent.get("serverRevision"))||intent.getLong("accountId")<=0||intent.getLong("accountId")>=1L<<32||
+                        !intent.getString("username").matches("EST[0-9A-F]{14}")||!intent.getString("password").matches("[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{16}")||
+                        !intent.getString("saltHex").matches("[0-9a-f]{64}")||!intent.getString("verifierHex").matches("[0-9a-f]{64}"))
+                    throw new IOException("Owned account journal is not ready for this Esteria database");
+                username=intent.getString("username").toCharArray();password=intent.getString("password").toCharArray();
+                return client.prepareLocalLogin(view.plan,view.view,username,password);
+            }catch(JSONException|ErrnoException error){throw new IOException("Invalid private owned account journal; preserved");}
+            finally{if(raw!=null)Arrays.fill(raw,(byte)0);if(username!=null)Arrays.fill(username,'\0');if(password!=null)Arrays.fill(password,'\0');}
+        }
         /** Display startup on its own thread while the servers start; failures return to start(). */
         private final class PresentationStart implements Runnable {
             private final Path work;
@@ -248,7 +370,7 @@ public final class GameSession {
                     // Presentation inspect recreates providers from the exact APK metadata;
                     // source compatibility above still binds the retained setup Wine.
                     ClientPresentationSession.Prepared display=ClientPresentationSession.Prepared.inspect(context,work);
-                    if(!display.wineArchiveSha256.equals(setup.wine.archiveSha256())||!display.bridgeArchiveSha256.equals(bridges.archiveSha256()))
+                    if(!display.wineArchiveSha256.equals(wineArchiveSha256())||!display.bridgeArchiveSha256.equals(bridges.archiveSha256()))
                         throw new IOException("Presentation provider selection changed after local setup");
                     presentation=ClientPresentationSession.begin(context,display,new ClientPresentationSession.Events(){
                         public void frameSize(int width,int height){if(events!=null)events.frameSize(width,height);}
@@ -278,7 +400,7 @@ public final class GameSession {
                     if(process==null)return;
                     if(!process.isAlive()){if(events!=null)events.clientExited(process.exitCode(),process.wasForced());return;}
                     if(process.failure()!=null){recovery=true;notifyFailure("game-client-owner-failed");return;}
-                    if(database==null||!database.isAlive()||servers==null||!servers.isReady()||presentation==null||!presentation.isReady()) {
+                    if(database==null||!database.isAlive()||!servicesReady()||presentation==null||!presentation.isReady()) {
                         recovery=true;notifyFailure("game-session-dependency-failed");return;
                     }
                     Thread.sleep(100);
@@ -312,6 +434,15 @@ public final class GameSession {
                     try{servers.close(permit.remaining());}catch(IOException issue){error=add(error,issue);recovery=true;}
                 }
                 if(servers!=null&&servers.state()!=LocalServerSession.State.CLOSED)throw retained("Local server cleanup remains active",error);
+                EsteriaServer.Session esteriaServer=esteriaServers;
+                if(esteriaServer!=null&&esteriaServer.isAlive()) {
+                    if(permit.remaining().compareTo(Duration.ofSeconds(10))<0)
+                        throw retained("World/auth shutdown needs a fresh close budget; live services and database retained",error);
+                    // The servers save and stop on request; the owner forces them only after the budget.
+                    try{esteriaServer.stop(permit.remaining());}catch(IOException issue){error=add(error,issue);recovery=true;}
+                    if(!esteriaServer.isAlive()&&esteriaServer.wasForced()){recovery=true;error=add(error,new IOException("Esteria servers did not stop on request and were terminated"));}
+                }
+                if(esteriaServer!=null&&esteriaServer.isAlive())throw retained("Local server cleanup remains active",error);
                 if(database!=null&&database.isAlive()&&permit.remaining().compareTo(Duration.ofSeconds(5))<0)
                     throw retained("Database shutdown needs a fresh close budget; owned engine retained",error);
                 if(database!=null)try{database.stop(permit.remaining());}catch(IOException issue){error=add(error,issue);recovery=true;}

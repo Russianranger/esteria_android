@@ -23,31 +23,45 @@ import java.util.TreeMap;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Immutable source-backed shader tools. Installation alone executes no compiler. */
+/** Immutable source-backed shader tools. Installation alone executes no compiler.
+ * The stock tools, or the Esteria profile's (its client revision's translator, packaged under
+ * profiles/esteria-custom/ and installed in a store of their own). */
 public final class ShaderToolsSetup {
     private static final String ARCHIVE="shader-tools/shader-tools-arm64.archive";
+    static final String ESTERIA_ASSETS="profiles/esteria-custom/";
     private final AssetManager assets;
     private final Path store,cache;
     private final RuntimePackagePlan plan;
-    private final String revision,wineArchive,manifestHash;
+    private final String revision,wineArchive,manifestHash,prefix,contentProfile;
     private final long freshFreeBytes;
     public ShaderToolsSetup(Context context,Path privateRoot)throws IOException {
-        if(!BuildConfig.SHADER_TOOLS_PACKAGED)throw new IOException("This build has no bundled shader tools");
+        this(context,privateRoot,BuildConfig.SHADER_TOOLS_PACKAGED,"",BuildConfig.SHADER_TOOLS_PIN,BuildConfig.SHADER_TOOLS_REVISION,
+            "shader-tools-arm64",io.github.russianranger.esteria.core.content.ContentProfile.ID);
+    }
+    /** The Esteria profile's shader translator; its own store, so neither profile's tools replace the other's. */
+    public static ShaderToolsSetup esteria(Context context,Path privateRoot)throws IOException {
+        return new ShaderToolsSetup(context,privateRoot,BuildConfig.ESTERIA_CLIENT_PACKAGED,ESTERIA_ASSETS,BuildConfig.ESTERIA_SHADER_TOOLS_PIN,
+            BuildConfig.ESTERIA_SHADER_TOOLS_REVISION,"esteria-shader-tools-arm64",io.github.russianranger.esteria.core.content.ContentProfile.CUSTOM_ID);
+    }
+    private ShaderToolsSetup(Context context,Path privateRoot,boolean packaged,String prefix,String pin,String expectedRevision,
+            String storeKey,String contentProfile)throws IOException {
+        if(!packaged)throw new IOException(prefix.isEmpty()?"This build has no bundled shader tools":"This build has no Esteria shader tools");
         if(!privateRoot.equals(context.getFilesDir().getCanonicalFile().toPath()))
             throw new IOException("Shader tools require private canonical application storage");
+        this.prefix=prefix;this.contentProfile=contentProfile;
         assets=context.getApplicationContext().getAssets();
-        byte[] raw=asset("shader-tools/provider.json",65536);
+        byte[] raw=asset(prefix+"shader-tools/provider.json",65536);
         try {
             JSONObject proof=new JSONObject(new String(raw,StandardCharsets.UTF_8));
             if(proof.getInt("formatVersion")!=1||!"android-shader-tools-install-only".equals(proof.getString("scope"))||
                !"shader-tools-arm64".equals(proof.getString("packageKey"))||!proof.getBoolean("archiveVerified")||
                !proof.getBoolean("elfAbiInspected")||!proof.getBoolean("nativeCompilerFixtureQualified")||
                proof.getBoolean("androidRuntimeQualified")||proof.getBoolean("gameAssetShadersQualified")||
-               proof.getBoolean("gameplayQualified")||!BuildConfig.SHADER_TOOLS_PIN.equals(proof.getString("inputLockSha256")))
+               proof.getBoolean("gameplayQualified")||pin.isEmpty()||!pin.equals(proof.getString("inputLockSha256")))
                 throw new IOException("Shader provider scope or source pin differs");
             revision=proof.getString("clientRevision");wineArchive=proof.getString("requiredWineArchiveSha256");
             manifestHash=proof.getString("toolManifestSha256");
-            if(!revision.equals(BuildConfig.SHADER_TOOLS_REVISION)||!revision.matches("[0-9a-f]{40}")||
+            if(!revision.equals(expectedRevision)||!revision.matches("[0-9a-f]{40}")||
                !wineArchive.matches("[0-9a-f]{64}")||!manifestHash.matches("[0-9a-f]{64}")||
                !guestMount().equals(proof.getString("guestMount")))throw new IOException("Invalid shader provider identities");
             JSONObject archive=proof.getJSONObject("archive"),bounds=proof.getJSONObject("limits"),required=proof.getJSONObject("requiredFiles");
@@ -69,14 +83,14 @@ public final class ShaderToolsSetup {
             freshFreeBytes=proof.getLong("freshSetupFreeBytes");
             if(plan.expectedEntries!=files.size()||freshFreeBytes!=plan.archiveBytes+plan.expectedFileBytes+limits.maxMetadataBytes+(64L<<20))
                 throw new IOException("Invalid shader storage reserve");
-            byte[] receipt=asset("shader-tools/bundle.json",65536);
+            byte[] receipt=asset(prefix+"shader-tools/bundle.json",65536);
             if(!hash(receipt).equals(proof.getString("bundleReceiptSha256"))||
                !hash(receipt).equals(files.get("provenance/bundle.json").sha256))throw new IOException("Shader build receipt differs");
             JSONObject bundled=new JSONObject(new String(receipt,StandardCharsets.UTF_8));
             if(!revision.equals(bundled.getString("clientRevision"))||!wineArchive.equals(bundled.getString("wineRuntimeArchiveSha256")))
                 throw new IOException("Shader compiler Wine ABI/source pin differs");
-            store=privateRoot.resolve("runtimes/shader-tools-arm64");cache=privateRoot.resolve("runtime-embedded-cache/shader-tools-arm64");
-            try(AssetFileDescriptor descriptor=assets.openFd(ARCHIVE)) {
+            store=privateRoot.resolve("runtimes/"+storeKey);cache=privateRoot.resolve("runtime-embedded-cache/"+storeKey);
+            try(AssetFileDescriptor descriptor=assets.openFd(prefix+ARCHIVE)) {
                 if(descriptor.getLength()!=plan.archiveBytes)throw new IOException("Shader archive is not stored as pinned APK bytes");
             }
         }catch(JSONException|IllegalArgumentException error){throw new IOException("Invalid bundled shader tools",error);}
@@ -97,12 +111,15 @@ public final class ShaderToolsSetup {
     public String revision(){return revision;}
     public String toolManifestSha256(){return manifestHash;}
     public String archiveSha256(){return plan.archiveSha256;}
+    /** The content profile whose shaders these tools prepare: it selects the coordinator and receipt. */
+    public String contentProfile(){return contentProfile;}
+    public boolean esteria(){return !prefix.isEmpty();}
     public static String guestMount(){return "/esteria-shader-tools";}
     public void requireWineArchive(String archive)throws IOException {
         if(!wineArchive.equals(archive))throw new IOException("Shader tools require a different pinned Wine runtime");
     }
     private InputStream openArchive(long offset)throws IOException {
-        AssetFileDescriptor descriptor=assets.openFd(ARCHIVE);InputStream stream=null;
+        AssetFileDescriptor descriptor=assets.openFd(prefix+ARCHIVE);InputStream stream=null;
         try {
             if(offset<0||offset>plan.archiveBytes||descriptor.getLength()!=plan.archiveBytes)throw new IOException("Invalid shader archive resume offset");
             stream=descriptor.createInputStream();long remaining=offset;

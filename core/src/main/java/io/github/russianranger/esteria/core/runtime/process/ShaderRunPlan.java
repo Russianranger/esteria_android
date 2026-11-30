@@ -23,11 +23,21 @@ public final class ShaderRunPlan {
     // pinned translator supports ten locales; enCN/enTW cannot be invented.
     private static final List<String> CLIENT_LOCALES=List.of("deDE","enGB","enUS","esES","frFR","koKR","zhCN","zhTW","enCN","enTW","esMX","ruRU");
     private static final List<String> SHADER_LOCALES=List.of("enUS","enGB","koKR","frFR","deDE","zhCN","zhTW","esES","esMX","ruRU");
+    /** The stock coordinator, and the Esteria profile's (its own translator over its many archives). */
+    public static final String STOCK_COORDINATOR="stock_shader_generation.py", ESTERIA_COORDINATOR="esteria_shaders.py";
     public final Path game,tools,work,helpers;
-    public final String importGeneration,clientRevision,requestedLocale,locale;
+    public final String importGeneration,clientRevision,requestedLocale,locale,contentProfile,coordinator;
     public final List<String> arguments;
     public final List<ProotLaunch.Mount> mounts;
     public ShaderRunPlan(Path game,Path tools,Path work,Path helpers,String clientRevision,String locale)throws IOException {
+        this(game,tools,work,helpers,clientRevision,locale,ContentProfile.ID);
+    }
+    /** The same guest paths for either profile; the profile selects the coordinator its helpers hold. */
+    public ShaderRunPlan(Path game,Path tools,Path work,Path helpers,String clientRevision,String locale,String contentProfile)throws IOException {
+        if(!ContentProfile.ID.equals(contentProfile)&&!ContentProfile.CUSTOM_ID.equals(contentProfile))
+            throw new IOException("Unknown shader content profile");
+        this.contentProfile=contentProfile;
+        coordinator=ContentProfile.ID.equals(contentProfile)?STOCK_COORDINATOR:ESTERIA_COORDINATOR;
         this.game=directory(game);this.tools=directory(tools);this.work=directory(work);this.helpers=directory(helpers);
         for(Path[] pair:new Path[][]{{game,tools},{game,work},{tools,work},{game,helpers},{tools,helpers},{work,helpers}})
             if(pair[0].startsWith(pair[1])||pair[1].startsWith(pair[0]))throw new IOException("Shader inputs, tools and work must be separate");
@@ -39,9 +49,9 @@ public final class ShaderRunPlan {
         // A linked client keeps its files in the folder it was linked from; read names there.
         this.locale=effectiveLocale(ImportedClientView.of(imported).root,requestedLocale);
         arguments=Collections.unmodifiableList(Arrays.asList("/usr/bin/python3","-B","-s","-E",
-            HELPER_MOUNT+"/stock_shader_generation.py","--store","/work/shaders","--game","/esteria-data",
+            HELPER_MOUNT+"/"+coordinator,"--store","/work/shaders","--game","/esteria-data",
             "--generation",importGeneration,"--tools",TOOL_MOUNT+"/tools","--client-revision",clientRevision,"--locale",this.locale,
-            "--content-profile",ContentProfile.ID,"--android-low-memory"));
+            "--content-profile",contentProfile,"--android-low-memory"));
         java.util.List<ProotLaunch.Mount> all=new java.util.ArrayList<>(Arrays.asList(new ProotLaunch.Mount(game,"/esteria-data"),
             new ProotLaunch.Mount(tools,TOOL_MOUNT),new ProotLaunch.Mount(helpers,HELPER_MOUNT)));
         all.addAll(ProotLaunch.linkedMounts(imported,"/esteria-data/generations/"+importGeneration+"/data"));
@@ -50,9 +60,13 @@ public final class ShaderRunPlan {
     /** Same source, providers, locale and output recipe. Only explicit repair uses the independent driver. */
     public List<String> repairArguments() {
         java.util.ArrayList<String> adjusted=new java.util.ArrayList<>(arguments);
-        adjusted.set(adjusted.indexOf(HELPER_MOUNT+"/stock_shader_generation.py"),REPAIR_MOUNT+"/stock_shader_repair.py");
+        // The Esteria coordinator repairs itself: it sets a damaged generation aside and rebuilds it.
+        if(ESTERIA_COORDINATOR.equals(coordinator))adjusted.add("--repair");
+        else adjusted.set(adjusted.indexOf(HELPER_MOUNT+"/"+STOCK_COORDINATOR),REPAIR_MOUNT+"/stock_shader_repair.py");
         return Collections.unmodifiableList(adjusted);
     }
+    /** The stock repair runs a separate driver mounted beside the helpers; the Esteria one does not. */
+    public boolean repairUsesDriver(){return STOCK_COORDINATOR.equals(coordinator);}
     public void requireCurrentImport()throws IOException {
         if(!importGeneration.equals(current(game)))throw new IOException("Import changed during shader setup; prepared outputs are retained");
         Path imported=directory(game.resolve("generations").resolve(importGeneration).resolve("data"));

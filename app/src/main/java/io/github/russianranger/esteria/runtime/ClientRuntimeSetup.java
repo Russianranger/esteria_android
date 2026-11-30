@@ -28,20 +28,32 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** Installs the source-matched reconstructed PE files, separately from imported game data. */
+/** Installs the source-matched reconstructed PE files, separately from imported game data.
+ * The stock client, or the Esteria profile's (its client revision's build with the 1000-slot quest
+ * protocol, packaged under profiles/esteria-custom/ and pinned by its bundle descriptor). Both use
+ * runtimes/client-arm64, which the profile store keeps with each profile. */
 public final class ClientRuntimeSetup {
     private static final String ARCHIVE = "client-runtime/client-arm64.archive";
     private final AssetManager assets;
     private final Path store, cache;
     private final RuntimePackagePlan plan;
-    private final String revision, buildId, wineArchive;
+    private final String revision, buildId, wineArchive, prefix;
     private final RendererCompatibility compatibility;
     private final long freshFreeBytes;
     private final boolean localAccountHandoff;
 
-    public ClientRuntimeSetup(Context context, Path privateRoot) throws IOException {
+    public ClientRuntimeSetup(Context context, Path privateRoot) throws IOException { this(context, privateRoot, false); }
+
+    /** The Esteria profile's client, for the Esteria server's 1000 quest slots. */
+    public static ClientRuntimeSetup esteria(Context context, Path privateRoot) throws IOException {
+        return new ClientRuntimeSetup(context, privateRoot, true);
+    }
+
+    private ClientRuntimeSetup(Context context, Path privateRoot, boolean esteria) throws IOException {
+        if (esteria && !BuildConfig.ESTERIA_CLIENT_PACKAGED) throw new IOException("This build does not include the Esteria client");
+        prefix = esteria ? ShaderToolsSetup.ESTERIA_ASSETS : "";
         assets = context.getApplicationContext().getAssets();
-        byte[] raw = asset("client-runtime/provider.json");
+        byte[] raw = asset(prefix + "client-runtime/provider.json");
         try {
             JSONObject proof = new JSONObject(new String(raw, StandardCharsets.UTF_8));
             if (proof.getInt("formatVersion") != 1 || !"android-reconstructed-client-install-only".equals(proof.getString("scope")) ||
@@ -51,15 +63,29 @@ public final class ClientRuntimeSetup {
                 throw new IOException("Unexpected reconstructed client provider scope");
             revision = proof.getString("sourceRevision"); buildId = proof.getString("buildId");
             if (!buildId.matches("[A-Za-z0-9._-]{1,96}")) throw new IOException("Invalid client build identity");
-            String approved = BuildConfig.RENDERER_COMPATIBILITY_SHA256;
-            boolean hasDescriptor = Arrays.asList(assets.list("client-runtime")).contains("renderer-compatibility.json");
-            byte[] compatibilityBytes = hasDescriptor ? asset("client-runtime/renderer-compatibility.json") : null;
-            JSONObject shaderTools = approved.isEmpty() ? null : new JSONObject(new String(asset("shader-tools/provider.json"), StandardCharsets.UTF_8));
-            compatibility = RendererCompatibility.select(BuildConfig.CLIENT_REVISION, hash(asset("sources.lock.json")),
-                    BuildConfig.CONTENT_PROFILE, proof, approved, compatibilityBytes, shaderTools);
+            if (esteria) {
+                // The descriptor this build compiled in pins the provider; its revision and source lock are the client's.
+                byte[] bundle = asset(prefix + "client-bundle.json");
+                if (BuildConfig.ESTERIA_CLIENT_BUNDLE_SHA256.isEmpty() || !hash(bundle).equals(BuildConfig.ESTERIA_CLIENT_BUNDLE_SHA256))
+                    throw new IOException("Esteria client bundle descriptor differs from this build");
+                JSONObject descriptor = new JSONObject(new String(bundle, StandardCharsets.UTF_8));
+                if (descriptor.getInt("formatVersion") != 1 || !"esteria-client-bundle".equals(descriptor.getString("scope")) ||
+                        !"esteria-custom".equals(descriptor.getString("profile")) ||
+                        !hash(raw).equals(descriptor.getJSONObject("files").getJSONObject("client-runtime/provider.json").getString("sha256")))
+                    throw new IOException("Esteria client provider differs from its bundle descriptor");
+                compatibility = RendererCompatibility.select(descriptor.getString("clientRevision"), descriptor.getString("sourceLockSha256"),
+                        io.github.russianranger.esteria.core.content.ContentProfile.CUSTOM_ID, proof, "", null, null);
+            } else {
+                String approved = BuildConfig.RENDERER_COMPATIBILITY_SHA256;
+                boolean hasDescriptor = Arrays.asList(assets.list("client-runtime")).contains("renderer-compatibility.json");
+                byte[] compatibilityBytes = hasDescriptor ? asset("client-runtime/renderer-compatibility.json") : null;
+                JSONObject shaderTools = approved.isEmpty() ? null : new JSONObject(new String(asset("shader-tools/provider.json"), StandardCharsets.UTF_8));
+                compatibility = RendererCompatibility.select(BuildConfig.CLIENT_REVISION, hash(asset("sources.lock.json")),
+                        BuildConfig.CONTENT_PROFILE, proof, approved, compatibilityBytes, shaderTools);
+            }
             JSONObject protocol = proof.getJSONObject("protocol");
             if (protocol.length() != 4 || protocol.getInt("build") != 12340 || protocol.getInt("container_slots") != 254 ||
-                    protocol.getInt("quest_slots") != 25 || protocol.getInt("max_class_id") != 32)
+                    protocol.getInt("quest_slots") != (esteria ? 1000 : 25) || protocol.getInt("max_class_id") != 32)
                 throw new IOException("Reconstructed client protocol does not match the selected server");
             localAccountHandoff = proof.has("capabilities");
             if (localAccountHandoff) requireLocalLoginCapability(proof.getJSONObject("capabilities"));
@@ -93,8 +119,8 @@ public final class ClientRuntimeSetup {
                     freshFreeBytes != plan.archiveBytes + plan.expectedFileBytes + limits.maxMetadataBytes + (64L << 20))
                 throw new IOException("Invalid client inventory or storage reserve");
             store = privateRoot.resolve("runtimes/client-arm64");
-            cache = privateRoot.resolve("runtime-embedded-cache/client-arm64");
-            try (AssetFileDescriptor descriptor = assets.openFd(ARCHIVE)) {
+            cache = privateRoot.resolve(esteria ? "runtime-embedded-cache/esteria-client-arm64" : "runtime-embedded-cache/client-arm64");
+            try (AssetFileDescriptor descriptor = assets.openFd(prefix + ARCHIVE)) {
                 if (descriptor.getLength() != plan.archiveBytes) throw new IOException("Bundled client archive size differs");
             }
         } catch (JSONException | IllegalArgumentException error) { throw new IOException("Invalid reconstructed client provider", error); }
@@ -123,6 +149,7 @@ public final class ClientRuntimeSetup {
         compatibility.requirePreparedShaders(shaders.clientRevision, shaders.toolManifestSha256);
     }
     public String buildId() { return buildId; }
+    public boolean esteria() { return !prefix.isEmpty(); }
 
     /** The live session owner must establish the owned account and both local services first. */
     public LocalAccountHandoff prepareLocalLogin(ClientLaunchView.Plan viewPlan, ClientLaunchView.Result view, char[] username, char[] password) throws IOException {
@@ -170,7 +197,7 @@ public final class ClientRuntimeSetup {
         if (!wineArchive.equals(actual)) throw new IOException("Reconstructed client requires a different pinned Wine runtime");
     }
     private InputStream openArchive(long offset) throws IOException {
-        AssetFileDescriptor descriptor = assets.openFd(ARCHIVE);
+        AssetFileDescriptor descriptor = assets.openFd(prefix + ARCHIVE);
         InputStream input = null;
         try {
             if (offset < 0 || offset > plan.archiveBytes || descriptor.getLength() != plan.archiveBytes)

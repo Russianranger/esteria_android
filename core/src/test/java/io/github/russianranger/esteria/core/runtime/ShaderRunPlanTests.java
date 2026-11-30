@@ -27,6 +27,20 @@ public final class ShaderRunPlanTests {
                     !repair.subList(5,repair.size()).equals(plan.arguments.subList(5,plan.arguments.size())))
                 throw new AssertionError("Named shader repair changed a selected source, provider or recipe argument");
             if(!plan.mounts.get(0).source.equals(game)||!plan.mounts.get(1).source.equals(tools)||!plan.mounts.get(2).source.equals(helpers))throw new AssertionError("Whole import ancestry and separate tools must be bound");
+            if(!plan.repairUsesDriver()||!plan.contentProfile.equals("stock-3.3.5a"))throw new AssertionError("Stock plan selects the stock coordinator");
+            ShaderRunPlan esteria=new ShaderRunPlan(game,tools,work,helpers,revision,"enUS","esteria-custom");
+            if(!esteria.arguments.equals(List.of("/usr/bin/python3","-B","-s","-E","/esteria-stock-client/esteria_shaders.py",
+                "--store","/work/shaders","--game","/esteria-data","--generation",generation,"--tools","/esteria-shader-tools/tools",
+                "--client-revision",revision,"--locale","enUS","--content-profile","esteria-custom","--android-low-memory")))
+                throw new AssertionError("Esteria plan runs its own coordinator on the same guest paths");
+            List<String> esteriaRepair=esteria.repairArguments();
+            if(esteria.repairUsesDriver()||!esteriaRepair.subList(0,esteriaRepair.size()-1).equals(esteria.arguments)||!esteriaRepair.get(esteriaRepair.size()-1).equals("--repair"))
+                throw new AssertionError("Esteria repair reruns its coordinator with --repair");
+            if(esteria.mounts.size()!=plan.mounts.size())throw new AssertionError("Both profiles bind the same import, tools and helpers");
+            for(int i=0;i<plan.mounts.size();i++)
+                if(!esteria.mounts.get(i).source.equals(plan.mounts.get(i).source)||!esteria.mounts.get(i).destination.equals(plan.mounts.get(i).destination))
+                    throw new AssertionError("Both profiles bind the same import, tools and helpers");
+            rejects(()->new ShaderRunPlan(game,tools,work,helpers,revision,"enUS","retail"));
             if(!plan.requestedLocale.equals("enUS")||!plan.locale.equals("enUS"))throw new AssertionError("Requested and effective locale differ unexpectedly");
             ShaderRunPlan fallback=new ShaderRunPlan(game,tools,work,helpers,revision,"deDE");
             if(!fallback.requestedLocale.equals("deDE")||!fallback.locale.equals("enUS")||!fallback.arguments.get(fallback.arguments.indexOf("--locale")+1).equals("enUS"))

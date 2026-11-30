@@ -175,6 +175,9 @@ public final class MainActivity extends Activity {
         TextView mapsHelp=text("The quick options reuse the world your Stock 3.3.5a profile already prepared, or the official client-data v20.0 Data.zip (github.com/wowgaming/client-data, 1.2 GB). They have no terrain for Esteria's custom maps, so use them only to test the server. The Esteria DBCs come with this build.",13,Color.rgb(145,163,177));
         layout.addView(mapsHelp);esteriaOnly.add(mapsHelp);
         layout=launcher.play;
+        TextView esteriaStart=text("Start local game launches Esteria with its own client. The first start installs the Esteria client and translates "
+            +"its shaders from your linked client, which takes a while; later starts reuse them. Setup → Prepare does the same in advance.",13,Color.rgb(145,163,177));
+        layout.addView(esteriaStart);esteriaOnly.add(esteriaStart);
         esteriaOnly.add(button(layout,"Test-start Esteria servers",()->operation(new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_SERVER_TEST))));
         uiReview=text("",14,Color.rgb(220,186,113)); uiReview.setTextIsSelectable(true);
         uiReview.setPadding(0,dp(16),0,dp(8)); uiReview.setVisibility(View.GONE); layout.addView(uiReview);
