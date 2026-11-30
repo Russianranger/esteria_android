@@ -97,6 +97,13 @@ class EsteriaServerHelperTests(unittest.TestCase):
         self.assertEqual(receipt['inputs']['terrain']['source']['kind'], 'esteria-map-pack')
         self.assertTrue(os.path.samefile(current / 'data/maps/0003238.map', self.terrain / 'maps/0003238.map'))
         self.assertEqual(helper.verify_world(current)['generation'], receipt['generation'])
+        # The app mounts the generation as /esteria-data and passes its own name.
+        mounted = self.root / 'esteria-data'; mounted.symlink_to(current, target_is_directory=True)
+        self.assertEqual(helper.verify_world(mounted, receipt['generation'])['generation'], receipt['generation'])
+        with self.assertRaisesRegex(helper.Failure, 'generation name required'):
+            helper.verify_world(mounted)
+        with self.assertRaisesRegex(helper.Failure, 'unexpected Esteria world data receipt'):
+            helper.verify_world(mounted, 'e' * 64)
         write(self.terrain, 'mmaps/0003239.mmtile', mmtile_header(19))
         with self.assertRaisesRegex(helper.Failure, 'mmap version 20'):
             helper.compose_world(self.root / 'other-world', terrain_dir=self.terrain, link=True, source_kind='esteria-map-pack')

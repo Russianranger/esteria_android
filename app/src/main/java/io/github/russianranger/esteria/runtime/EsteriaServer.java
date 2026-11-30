@@ -322,12 +322,15 @@ public final class EsteriaServer {
         background();
         if (world == null) throw new IOException("Install maps into the Esteria server first");
         List<ProotLaunch.Mount> mounts = new ArrayList<>(profile.serverMounts());
-        mounts.add(new ProotLaunch.Mount(world.toRealPath(), "/esteria-data"));
+        // Mounted under a fixed name, so the world generation's own name (its receipt's) is passed too.
+        Path published = world.toRealPath();
+        mounts.add(new ProotLaunch.Mount(published, "/esteria-data"));
         Path work = work(root);
         String generation = GuestHelperAssets.install(context, "esteria-server", GuestHelperAssets.directory(work, "esteria-helpers"), HELPERS);
         Path session = session(root);
         OwnedProcess process = ProotProcess.startInteractive(context, runtime.installer(), runtime.packagePlan(), work, session,
-                command(generation, Arrays.asList("run", "--state", "/work/state", "--data", "/esteria-data/data")),
+                command(generation, Arrays.asList("run", "--state", "/work/state", "--data", "/esteria-data/data",
+                        "--world-generation", published.getFileName().toString())),
                 Collections.emptyMap(), mounts, child -> {
                     if (!child.writeInput("shutdown\n".getBytes(StandardCharsets.US_ASCII), Duration.ofSeconds(1)))
                         throw new IOException("Server shutdown request was not delivered");

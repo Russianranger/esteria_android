@@ -444,9 +444,16 @@ def maps_without_terrain(map_dbc: Path, terrain: dict) -> dict:
     return dict(serverMaps=len(server), withoutTerrain=[value for value in server if value not in covered][:512])
 
 
-def verify_world(generation: Path) -> dict:
+def verify_world(generation: Path, name: str | None = None) -> dict:
+    """The published world data, checked before the servers read it.
+
+    The app mounts the generation directory under a fixed name, so it passes the generation's own name,
+    which the receipt must carry; without one the directory name is used.
+    """
+    name = generation.name if name is None else name
+    require(re.fullmatch('[0-9a-f]{64}', name) is not None, 'Esteria world data generation name required')
     receipt = json.loads((generation / 'receipt.json').read_text())
-    require(receipt.get('scope') == SCOPE + '-world-data' and receipt.get('generation') == generation.name,
+    require(receipt.get('scope') == SCOPE + '-world-data' and receipt.get('generation') == name,
             'unexpected Esteria world data receipt')
     require(receipt['inputs']['serverRevision'] == server_lock()['sources']['server']['commit'],
             'world data was composed for another Esteria server revision')
@@ -499,11 +506,11 @@ class Server:
         return code
 
 
-def run_servers(state: Path, data: Path, timeout: float) -> int:
+def run_servers(state: Path, data: Path, timeout: float, world_generation: str | None = None) -> int:
     """Start authserver, then worldserver; report readiness; stop both on 'shutdown' or EOF."""
     revision = bind_esteria_revision()
     generation = data.parent
-    world = verify_world(generation)
+    world = verify_world(generation, world_generation)
     environment = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'AC_DISABLE_INTERACTIVE': '1',
                    'AC_CLOSE_IDLE_CONNECTIONS': '0', 'MYSQL_TEST_LOGIN_FILE': os.devnull,
                    'AC_MANASTORM_NATIVE_DBCPATH': str(CONTENT / 'data/server/manastorm/Manastorm.dbc')}
@@ -557,6 +564,7 @@ def main() -> int:
     configured.add_argument('--overrides', type=Path, help='JSON object of worldserver settings chosen by the owner')
     servers = commands.add_parser('run'); servers.add_argument('--state', type=Path, required=True)
     servers.add_argument('--data', type=Path, required=True); servers.add_argument('--timeout', type=float, default=600)
+    servers.add_argument('--world-generation', help="the world data generation's own name, when it is mounted under another")
     args = parser.parse_args()
     try:
         if args.command == 'database':
@@ -570,7 +578,7 @@ def main() -> int:
                     'owner settings must be a flat object of configuration keys')
             emit(event='done', result=configure(args.state, args.data, overrides))
         else:
-            return run_servers(args.state, args.data, args.timeout)
+            return run_servers(args.state, args.data, args.timeout, args.world_generation)
         return 0
     except (Failure, db.BootstrapError, OSError, ValueError, KeyError, zipfile.BadZipFile, tarfile.TarError,
             subprocess.SubprocessError, json.JSONDecodeError) as error:
