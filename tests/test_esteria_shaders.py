@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 import zlib
 
@@ -137,12 +138,15 @@ class EsteriaShaderTests(unittest.TestCase):
     # -------------------------------------------------------------- running it
 
     def translate(self, out=None):
+        """The translate child as the coordinator runs it, with its report."""
         out = out or self.root / 'out'
-        report = shaders.Report()
+        report = self.root / 'left-out.json'
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
-            result = shaders.run(self.tools, REVISION, ['--strict', '--client', str(self.client), '--locale', 'enUS',
-                                 '--glslang', str(self.tools / 'bin/glslangValidator'), '--out', str(out)], report)
-        return result, out, report, errors.getvalue()
+            result = shaders.translate_main(['--tools', str(self.tools), '--client-revision', REVISION, '--client', str(self.client),
+                                             '--locale', 'enUS', '--glslang', str(self.tools / 'bin/glslangValidator'),
+                                             '--out', str(out), '--report', str(report)])
+        written = json.loads(report.read_text())
+        return result, out, SimpleNamespace(counts=written['counts'], items=written, KINDS=shaders.Report.KINDS), errors.getvalue()
 
     def records(self, out):
         return {line.split()[1] for line in (out / 'manifest.txt').read_text().splitlines() if line.startswith('record ')}
@@ -209,6 +213,40 @@ class EsteriaShaderTests(unittest.TestCase):
         self.assertEqual(self.records(out), {MD5(VERTEX), MD5(PIXEL), MD5(PIXEL_B)})
         self.assertEqual(report.counts['containers'], 1)
         self.assertEqual(report.items['containers'][0]['path'], ps3_other)
+
+    def test_a_module_the_compiler_rejects_is_left_out_and_the_rest_published(self):
+        self.archive('patch-Z.MPQ', {r'Shaders\Pixel\ps_2_0\Other.bls': container(PIXEL_B)})
+        compiler = self.tools / 'bin/glslangValidator'
+        # The stand-in rejects one module: the one translated from PIXEL_B.
+        compiler.write_text(COMPILER.replace('stage=sys.argv', 'import os\nif "%s" in sys.argv[-1]: print("ERROR: rejected"); sys.exit(2)\nstage=sys.argv' % MD5(PIXEL_B), 1))
+        files = {name: storage.identity(self.tools / name, 64 << 20) for name in storage.TOOL_FILES}
+        (self.tools / 'shader-tools.json').write_bytes(storage.encoded(dict(formatVersion=1, clientRevision=REVISION, files=files)))
+        result, out, report, errors = self.translate()
+        self.assertEqual(result, 0, errors)
+        self.assertEqual(self.records(out), {MD5(VERTEX), MD5(PIXEL)})
+        self.assertEqual(report.counts['records'], 1)
+        self.assertIn('compiler: ', report.items['records'][0]['reason'])
+        self.assertEqual(report.items['records'][0]['md5'], MD5(PIXEL_B))
+        self.assertEqual(report.counts['compiles'], 0)
+        storage.validate_output(out)
+
+    def test_each_module_is_compiled_once_and_companions_come_from_the_trial(self):
+        weather = tokens(0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x02000001, 0xc00f0000, 0x90e40000,
+                         0x02000001, 0xc0010001, 0xa0000000, 0xffff)
+        self.archive('patch-Z.MPQ', {r'Shaders\Vertex\vs_2_0\Weather.bls': container(weather)})
+        calls = self.root / 'compiles.log'
+        compiler = self.tools / 'bin/glslangValidator'
+        record = 'open(%r, "a").write(sys.argv[-1].rsplit("/", 1)[-1] + chr(10))\nstage=sys.argv' % str(calls)
+        compiler.write_text(COMPILER.replace('stage=sys.argv', record, 1))
+        files = {name: storage.identity(self.tools / name, 64 << 20) for name in storage.TOOL_FILES}
+        (self.tools / 'shader-tools.json').write_bytes(storage.encoded(dict(formatVersion=1, clientRevision=REVISION, files=files)))
+        result, out, report, errors = self.translate()
+        self.assertEqual(result, 0, errors)
+        compiled = calls.read_text().split()
+        self.assertEqual(len(compiled), len(set(compiled)))
+        self.assertIn('companion ', (out / 'manifest.txt').read_text())
+        self.assertEqual(len(compiled), sum(1 for name in storage.validate_output(out) if name.endswith('.spv')))
+        self.assertFalse(any(path.name.startswith('.trial-compiles-') for path in self.root.iterdir()))
 
     def test_shader_model_one_and_refused_records_are_left_out_with_their_reason(self):
         self.archive('patch-Z.MPQ', {r'Shaders\Pixel\ps_1_1\Legacy.bls': container(SHADER_MODEL_1),

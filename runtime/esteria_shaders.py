@@ -16,9 +16,11 @@ an archive that holds a container without listing it still wins, as it does in t
 What the engine does with a container it cannot use is kept: a missing or bad container falls
 back one profile, and a delete marker removes that profile's path. What this reader cannot read
 (an archive's tables, a listfile, a winning container) and records it cannot translate (shader
-model 1 streams, which the Vulkan device's 3_0 chain does not select, and records the emitter
-refuses) are left out and listed in left-out.json beside the receipt; the client still loads them
-and draws them with its untranslated fallback.
+model 1 streams, which the Vulkan device's 3_0 chain does not select, records the emitter refuses
+and modules the compiler rejects) are left out and listed in left-out.json beside the receipt; the
+client still loads them and draws them with its untranslated fallback. Each distinct record is
+emitted and compiled once before the translator's own --strict run, which then reuses that
+compiler result for the identical module text, so its strict manifest holds every record kept.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
@@ -70,7 +73,7 @@ def helper_files():
 
 class Report:
     """Bounded record of what the translation could not use; counts are complete."""
-    KINDS = ('archives', 'listfiles', 'containers', 'records')
+    KINDS = ('archives', 'listfiles', 'containers', 'records', 'compiles')
 
     def __init__(self):
         self.counts = {kind: 0 for kind in self.KINDS}
@@ -282,12 +285,50 @@ def open_providers(reader, datadir, locale, report):
 
 # ------------------------------------------------------------------ the translator adapter
 
+# The emitter's second line names every engine name that shares the record's bytes; the strict run
+# knows them all, a record's trial only its own. It is a comment, so the compiler output is the same.
+NAMES_LINE = re.compile(r'// .* (\((?:vs|ps)_\d_\d\), \d+ bytes, md5 [0-9a-f]{32})\Z')
+
+
+def module_key(text):
+    """The identity of a module's compiled form: its text with the names comment set aside."""
+    lines = text.split('\n')
+    if len(lines) > 1:
+        match = NAMES_LINE.match(lines[1])
+        if match:
+            lines[1] = '// ' + match.group(1)
+    return hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest()
+
 @contextmanager
-def esteria_adapter(reader, translate, report):
-    """Install the provider index, bounded records and emitter in this helper process only."""
-    original = (reader.archives, reader.entries, reader.enumerate_records, translate.Emitter)
+def esteria_adapter(reader, translate, report, glslang, scratch):
+    """Install the provider index, bounded records and emitter in this helper process only.
+
+    scratch is an empty private directory for the compiler results of the record trials.
+    """
+    original = (reader.archives, reader.entries, reader.enumerate_records, translate.Emitter, translate.compile_glsl)
     emitter_module = importlib.import_module(reader.__package__ + '.emitter')
     last_emitter, state = [None], {'listed': []}
+    compiled = {}  # sha256 of a module's text -> (its SPIR-V file, its disassembly file)
+
+    def precompile(text, kind, name, stage):
+        """Compile one module once with the original call; None when it compiled, else the log."""
+        key = module_key(text)
+        if key in compiled:
+            return None
+        folder = scratch / kind
+        folder.mkdir(mode=0o700, exist_ok=True)
+        source, module = folder / (name + '.glsl'), folder / (name + '.spv')
+        source.write_text(text, encoding='utf-8', newline='\n')
+        try:
+            ok, listing, log = original[4](str(glslang), str(source), str(module), stage)
+        finally:
+            source.unlink()
+        if not ok:
+            return ' '.join(str(log).split())[:300] or 'rejected'
+        disassembly = folder / (name + '.dis')
+        disassembly.write_text(listing, encoding='utf-8', newline='\n')
+        compiled[key] = (module, disassembly)
+        return None
 
     def archives(datadir, locale=None):
         opened, state['listed'] = open_providers(reader, Path(datadir), locale, report)
@@ -308,10 +349,19 @@ def esteria_adapter(reader, translate, report):
             return None
 
     def trial(record, shader):
-        """Run the original emitter once; a refusal leaves the record out of the strict run."""
+        """Emit and compile the record (and its fixed-function companion) once; '' when both work."""
         try:
             record._active_shader = shader
-            original[3](record).run()
+            emitter = original[3](record)
+            text = emitter.run()
+            problem = precompile(text, record.kind, record.md5, 'vert' if record.kind == 'vertex' else 'frag')
+            if problem:
+                return 'compiler: ' + problem
+            if record.kind == 'vertex' and emitter.flags:
+                companion, _ = emitter_module.companion_module(emitter, record)
+                problem = precompile(companion, 'pixel', hashlib.md5(companion.encode('utf-8')).hexdigest(), 'frag')
+                if problem:
+                    return 'fixed-function companion compiler: ' + problem
             return ''
         except emitter_module.Refused as error:
             return 'refused: ' + str(error)
@@ -426,18 +476,34 @@ def esteria_adapter(reader, translate, report):
                     for name in ('body', 'defs', 'defi', 'temps', 'helpers', 'ops_used', 'outregs', 'in_masks', 'out_sems'):
                         getattr(self, name).clear()
 
+    def compile_glsl(glslang, glsl_path, spv_path, stage, **bounds):
+        """The trial's compiler result for the identical module text, else the original call."""
+        text = Path(glsl_path).read_text(encoding='utf-8')
+        cached = compiled.get(module_key(text))
+        if cached is None:
+            ok, listing, log = original[4](glslang, glsl_path, spv_path, stage, **bounds)
+            if not ok:
+                report.add('compiles', module=os.path.basename(str(glsl_path)), stage=stage,
+                           reason=' '.join(str(log).split())[:300])
+            return ok, listing, log
+        module, disassembly = cached
+        if os.path.lexists(spv_path):
+            os.remove(spv_path)
+        shutil.copyfile(module, spv_path)
+        return True, disassembly.read_text(encoding='utf-8'), ''
+
     reader.archives, reader.entries, reader.enumerate_records = archives, entries, enumerate_records
-    translate.Emitter = BoundedEmitter
+    translate.Emitter, translate.compile_glsl = BoundedEmitter, compile_glsl
     try:
         yield
     finally:
         if last_emitter[0] is not None:
             last_emitter[0].release_metadata()
             last_emitter[0] = None
-        reader.archives, reader.entries, reader.enumerate_records, translate.Emitter = original
+        reader.archives, reader.entries, reader.enumerate_records, translate.Emitter, translate.compile_glsl = original
 
 
-def run(tools, revision, arguments, report):
+def run(tools, revision, arguments, report, scratch):
     previous_bytecode, previous_bls, previous_path = sys.dont_write_bytecode, sys.modules.get('bls'), list(sys.path)
     try:
         sys.dont_write_bytecode = True
@@ -448,7 +514,7 @@ def run(tools, revision, arguments, report):
         entry = importlib.util.module_from_spec(specification)
         specification.loader.exec_module(entry)
         sys.modules['bls'] = package
-        with esteria_adapter(reader, translate, report):
+        with esteria_adapter(reader, translate, report, Path(tools) / 'bin/glslangValidator', Path(scratch)):
             result = entry.main(arguments)
         stock.require(stock.storage.tool_identity(Path(tools), revision) == manifest,
                       'immutable shader provider changed during translation')
@@ -474,16 +540,19 @@ def translate_main(argv):
     arguments = ['--strict', '--client', str(args.client), '--locale', args.locale,
                  '--glslang', str(args.glslang), '--out', str(args.out)]
     report = Report()
+    scratch = args.report.parent / ('.trial-compiles-' + uuid.uuid4().hex)
+    scratch.mkdir(mode=0o700)
     try:
         if args.android_low_memory:
             with world_io.android_policy():
-                result = run(args.tools, args.client_revision, arguments, report)
+                result = run(args.tools, args.client_revision, arguments, report, scratch)
         else:
-            result = run(args.tools, args.client_revision, arguments, report)
+            result = run(args.tools, args.client_revision, arguments, report, scratch)
     except world_io.PreparationPaused:
         world_io.print_pause()
         return world_io.PAUSED_EXIT_CODE
     finally:
+        shutil.rmtree(scratch, ignore_errors=True)
         try:
             report.write(args.report)
         except (OSError, ValueError) as error:

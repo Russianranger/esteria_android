@@ -48,7 +48,12 @@ def verify(text):
     game = re.search(r'\bGameSession\.begin\s*\(', start)
     if not game or game.start() <= closing:
         raise ValueError('GameSession must begin after prepared-selection ownership closes')
-    if not re.search(r'runPreparation\s*\(\s*START\s*,\s*\(\s*\)\s*->\s*\{\s*owner\.start', start):
+    # The owner's start and play loop may live in playGame, which both profiles' starts share.
+    session = start
+    handoff = re.search(r'\bplayGame\s*\(\s*owner\s*\)', start)
+    if handoff and handoff.start() > game.start():
+        session = body(source, 'playGame')
+    if not re.search(r'runPreparation\s*\(\s*START\s*,\s*\(\s*\)\s*->\s*\{\s*owner\.start', session):
         raise ValueError('new session admission must retain observed cancellable read policy')
     owner = body(source, 'runPreparation')
     if not re.search(r'if\s*\(\s*activePreparationIo\s*!=\s*null\s*\)\s*\{\s*operation\.run\(\);\s*return;', owner):
