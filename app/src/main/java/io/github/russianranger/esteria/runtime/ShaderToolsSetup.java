@@ -43,7 +43,7 @@ public final class ShaderToolsSetup {
         return new ShaderToolsSetup(context,privateRoot,BuildConfig.ESTERIA_CLIENT_PACKAGED,ESTERIA_ASSETS,BuildConfig.ESTERIA_SHADER_TOOLS_PIN,
             BuildConfig.ESTERIA_SHADER_TOOLS_REVISION,"esteria-shader-tools-arm64",io.github.russianranger.esteria.core.content.ContentProfile.CUSTOM_ID);
     }
-    private ShaderToolsSetup(Context context,Path privateRoot,boolean packaged,String prefix,String pin,String expectedRevision,
+    private ShaderToolsSetup(Context context,Path privateRoot,boolean packaged,String prefix,String inputLock,String expectedRevision,
             String storeKey,String contentProfile)throws IOException {
         if(!packaged)throw new IOException(prefix.isEmpty()?"This build has no bundled shader tools":"This build has no Esteria shader tools");
         if(!privateRoot.equals(context.getFilesDir().getCanonicalFile().toPath()))
@@ -57,7 +57,7 @@ public final class ShaderToolsSetup {
                !"shader-tools-arm64".equals(proof.getString("packageKey"))||!proof.getBoolean("archiveVerified")||
                !proof.getBoolean("elfAbiInspected")||!proof.getBoolean("nativeCompilerFixtureQualified")||
                proof.getBoolean("androidRuntimeQualified")||proof.getBoolean("gameAssetShadersQualified")||
-               proof.getBoolean("gameplayQualified")||pin.isEmpty()||!pin.equals(proof.getString("inputLockSha256")))
+               proof.getBoolean("gameplayQualified")||inputLock.isEmpty()||!inputLock.equals(proof.getString("inputLockSha256")))
                 throw new IOException("Shader provider scope or source pin differs");
             revision=proof.getString("clientRevision");wineArchive=proof.getString("requiredWineArchiveSha256");
             manifestHash=proof.getString("toolManifestSha256");
