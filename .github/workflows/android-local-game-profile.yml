@@ -77,6 +77,8 @@ on:
       - '.github/workflows/android-local-game-profile.yml'
       - 'profiles/esteria/bundle.lock.json'
       - 'tools/acquire_esteria_bundle.py'
+      - 'profiles/esteria/client-bundle.lock.json'
+      - 'tools/esteria_client_bundle.py'
 permissions:
   contents: read
   actions: read
@@ -407,6 +409,14 @@ jobs:
           set -euo pipefail
           python3 tools/acquire_esteria_bundle.py --output "$RUNNER_TEMP/esteria-bundle" | tee out/coherent-evidence/esteria-bundle.json
           echo "ESTERIA_BUNDLE_DIR=$RUNNER_TEMP/esteria-bundle" >> "$GITHUB_ENV"
+      - name: Acquire the pinned Esteria client bundle
+        if: github.ref == 'refs/heads/multi-profile' && hashFiles('profiles/esteria/client-bundle.lock.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/esteria_client_bundle.py acquire --output "$RUNNER_TEMP/esteria-client-bundle" | tee out/coherent-evidence/esteria-client-bundle.json
+          echo "ESTERIA_CLIENT_BUNDLE_DIR=$RUNNER_TEMP/esteria-client-bundle" >> "$GITHUB_ENV"
       - name: Clean profile, test core behavior, compile native ARM64 and lint combined app
         run: |
           set -o pipefail
@@ -424,7 +434,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} 2>&1 | tee out/coherent-logs/gradle.log
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} 2>&1 | tee out/coherent-logs/gradle.log
       - name: Exercise actual SDK signing and isolated package identities with an explicit disposable fixture key
         run: |
           umask 077
@@ -483,6 +493,9 @@ jobs:
           renderer_args=()
           if [ -n "${STOCK_RENDERER_SOURCE_PACKAGE:-}" ]; then
             renderer_args=(--stock-renderer-provider "$BUILD_CLIENT_PROVIDER")
+          fi
+          if [ -n "${ESTERIA_CLIENT_BUNDLE_DIR:-}" ]; then
+            renderer_args+=(--esteria-client-bundle "$ESTERIA_CLIENT_BUNDLE_DIR")
           fi
           if [ -n "${ESTERIA_BUNDLE_DIR:-}" ]; then
             renderer_args+=(--esteria-bundle "$ESTERIA_BUNDLE_DIR")
@@ -621,7 +634,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} 2>&1 | tee out/coherent-logs/gradle-release.log
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} 2>&1 | tee out/coherent-logs/gradle-release.log
       - name: Verify release provider bytes and nondebug unsigned APK identity without a key
         id: release_verified
         run: |
@@ -629,6 +642,9 @@ jobs:
           renderer_args=()
           if [ -n "${STOCK_RENDERER_SOURCE_PACKAGE:-}" ]; then
             renderer_args=(--stock-renderer-provider "$BUILD_CLIENT_PROVIDER")
+          fi
+          if [ -n "${ESTERIA_CLIENT_BUNDLE_DIR:-}" ]; then
+            renderer_args+=(--esteria-client-bundle "$ESTERIA_CLIENT_BUNDLE_DIR")
           fi
           if [ -n "${ESTERIA_BUNDLE_DIR:-}" ]; then
             renderer_args+=(--esteria-bundle "$ESTERIA_BUNDLE_DIR")

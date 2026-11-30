@@ -330,10 +330,67 @@ def verify(directory: Path) -> dict:
     return descriptor
 
 
+BUNDLE_LOCK = ROOT / 'profiles/esteria/client-bundle.lock.json'
+
+
+def load_bundle_lock(path: Path = BUNDLE_LOCK) -> dict:
+    lock = json.loads(client.small(path))
+    revision = json.loads(client.small(SOURCE_LOCK))['sources']['client']['commit']
+    require(set(lock) == {'formatVersion', 'scope', 'repository', 'workflowRun', 'artifactId', 'artifact',
+                          'bundleDescriptorSha256', 'clientRevision'} and
+            lock['formatVersion'] == 1 and lock['scope'] == 'esteria-client-bundle-artifact' and
+            lock['repository'] == 'Russianranger/esteria_android' and type(lock['workflowRun']) is int and
+            type(lock['artifactId']) is int and lock['clientRevision'] == revision and
+            re.fullmatch('[0-9a-f]{64}', lock['bundleDescriptorSha256']) and
+            set(lock['artifact']) == {'bytes', 'sha256'} and re.fullmatch('[0-9a-f]{64}', lock['artifact']['sha256']),
+            'esteria-client-bundle-lock-format')
+    return lock
+
+
+def acquire(output: Path, lock_path: Path = BUNDLE_LOCK) -> dict:
+    """The pinned bundle artifact, unpacked and verified: what -PesteriaClientBundleDir expects."""
+    import zipfile
+    lock = load_bundle_lock(lock_path)
+    output = Path(os.path.abspath(output))
+    require(not os.path.lexists(output), 'esteria-client-bundle-output-exists')
+    api = ['gh', 'api', '-H', 'Accept: application/vnd.github+json']
+    metadata = json.loads(subprocess.run([*api, 'repos/%s/actions/artifacts/%d' % (lock['repository'], lock['artifactId'])],
+                                         check=True, capture_output=True).stdout)
+    require(metadata.get('expired') is False and metadata.get('size_in_bytes') == lock['artifact']['bytes'] and
+            metadata.get('digest') == 'sha256:' + lock['artifact']['sha256'] and
+            metadata.get('workflow_run', {}).get('id') == lock['workflowRun'], 'esteria-client-bundle-remote-artifact-changed')
+    stage = Path(tempfile.mkdtemp(prefix='.' + output.name + '.', dir=output.parent))
+    try:
+        archive = stage / 'bundle.zip'
+        with archive.open('xb') as target:
+            subprocess.run([*api, 'repos/%s/actions/artifacts/%d/zip' % (lock['repository'], lock['artifactId'])],
+                           check=True, stdout=target)
+        require(identity(archive) == lock['artifact'], 'esteria-client-bundle-download-differs')
+        bundle = stage / 'bundle'
+        with zipfile.ZipFile(archive) as packed:
+            for info in packed.infolist():
+                if info.is_dir(): continue
+                name = PurePosixPath(info.filename)
+                require(not name.is_absolute() and '..' not in name.parts and len(name.parts) <= 2 and
+                        (len(name.parts) == 1 or name.parts[0] in ('client-runtime', 'shader-tools')), 'esteria-client-bundle-member')
+                target = bundle / name; target.parent.mkdir(parents=True, exist_ok=True)
+                with packed.open(info) as source, target.open('xb') as written: shutil.copyfileobj(source, written, 1 << 20)
+        require(identity(bundle / 'client-bundle.json')['sha256'] == lock['bundleDescriptorSha256'],
+                'esteria-client-bundle-descriptor-differs')
+        descriptor = verify(bundle)
+        os.replace(bundle, output)
+    finally:
+        shutil.rmtree(stage)
+    return dict(scope='esteria-client-bundle-acquired', artifactId=lock['artifactId'], workflowRun=lock['workflowRun'],
+                clientRevision=descriptor['clientRevision'], descriptorSha256=lock['bundleDescriptorSha256'],
+                shaderTools=descriptor['shaderTools'])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     fetched = commands.add_parser('download'); fetched.add_argument('--output', type=Path, required=True)
+    acquired = commands.add_parser('acquire'); acquired.add_argument('--output', type=Path, required=True)
     built = commands.add_parser('build')
     built.add_argument('--artifact', type=Path, required=True)
     built.add_argument('--client-source', type=Path, required=True)
@@ -343,6 +400,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == 'download':
         print(json.dumps(download(args.output), sort_keys=True))
+    elif args.command == 'acquire':
+        print(json.dumps(acquire(args.output), indent=1, sort_keys=True))
     elif args.command == 'build':
         print(json.dumps(build(args.artifact, args.client_source.resolve(), args.stock_shader_archive, args.output), indent=2, sort_keys=True))
     else:

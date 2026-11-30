@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check one APK against all exact public-cohort assets and selected source locks."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import zipfile
@@ -128,6 +129,17 @@ def complete(args):
             'server-programs.archive','server-content.archive','server-extractors.archive')})
         proof['esteriaProfile']=dict(serverRevision=descriptor['serverRevision'],clientRevision=descriptor['clientRevision'],
             descriptor=release.client.identity(esteria/'profile-bundle.json'))
+    client_bundle=getattr(args,'esteria_client_bundle',None)
+    client_members={}
+    if client_bundle is not None:
+        # The Esteria client and its shader translator, stored as the bundle descriptor pins (its input lock stays out).
+        described=json.loads(release.client.small(client_bundle/'client-bundle.json'))
+        client_members={'assets/profiles/esteria-custom/client-bundle.json':release.client.identity(client_bundle/'client-bundle.json')}
+        client_members.update({'assets/profiles/esteria-custom/'+name:pin for name,pin in described['files'].items()
+            if name!='shader-tools/input-lock.json'})
+        expected.update(client_members)
+        proof['esteriaClient']=dict(clientRevision=described['clientRevision'],shaderTools=described['shaderTools'],
+            descriptor=client_members['assets/profiles/esteria-custom/client-bundle.json'])
     expected.update({'assets/'+name for name in ('sources.lock.json','runtime-sources.lock.json','x11-runtime.lock.json',
         'runtime.properties','notices/ESTERIA-GPL-3.0.txt','notices/FTA-MIT-LICENSE.txt',
         'notices/LLVM-RUNTIME-NOTICE.txt','notices/NDK-28.2.13676358-NOTICE.txt','notices/NDK-SYSROOT-NOTICE.txt')})
@@ -135,6 +147,10 @@ def complete(args):
         names=archive.namelist();require(len(names)==len(set(names)),'coherent-apk-duplicate')
         require({n for n in names if n.startswith('assets/') and not n.endswith('/')}==expected,'coherent-apk-complete-asset-set')
         require({n for n in names if n.startswith('lib/') and not n.endswith('/')}==combined.NATIVE_FILES,'coherent-apk-native-ABI-set')
+        for name,pin in client_members.items():
+            entry=archive.getinfo(name)
+            require(entry.file_size==pin['bytes'] and hashlib.sha256(archive.read(name)).hexdigest()==pin['sha256'] and
+                    (not name.endswith('.archive') or entry.compress_type==zipfile.ZIP_STORED),'coherent-apk-esteria-client-member:'+name)
         combined.verify_helpers(archive);combined.verify_ndk_notices(archive,notices)
         for name in ('sources.lock.json','runtime-sources.lock.json','x11-runtime.lock.json'):
             source=release.ROOT/('sources.lock.json' if name=='sources.lock.json' else
@@ -164,6 +180,7 @@ def main():
     parser.add_argument('--data-tools-provider',type=Path)
     parser.add_argument('--stock-renderer-provider',type=Path)
     parser.add_argument('--esteria-bundle',type=Path,help='Esteria profile bundle directory packaged with -PesteriaProfileBundleDir')
+    parser.add_argument('--esteria-client-bundle',type=Path,help='Esteria client bundle directory packaged with -PesteriaClientBundleDir')
     args=parser.parse_args();require(not args.output.exists(),'cohort-apk-evidence-output-exists')
     result=complete(args)
     release.wine.write_new(args.output,release.encoded(result));print(json.dumps(result,indent=2))

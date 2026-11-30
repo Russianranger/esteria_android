@@ -70,3 +70,51 @@ android.defaultConfig.buildConfigField 'boolean', 'ESTERIA_PROFILE_PACKAGED', es
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_BUNDLE_SHA256', '"' + esteriaDescriptorHash + '"'
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_SERVER_REVISION', '"' + esteriaServerRevision + '"'
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_CLIENT_REVISION', '"' + esteriaClientRevision + '"'
+
+// The Esteria client and its shader translator, when -PesteriaClientBundleDir names a bundle that
+// tools/esteria_client_bundle.py built and verified (profiles/esteria/client-bundle.lock.json pins it).
+// The descriptor's SHA-256, the shader tool input lock and its client revision are compiled in.
+def esteriaClientBundle = providers.gradleProperty('esteriaClientBundleDir').orNull
+def esteriaClientDescriptorHash = ''
+def esteriaShaderToolsPin = ''
+def esteriaShaderToolsRevision = ''
+if (esteriaClientBundle) {
+    def bundle = file(esteriaClientBundle)
+    def descriptorFile = new File(bundle, 'client-bundle.json')
+    if (!descriptorFile.isFile()) throw new GradleException('Esteria client bundle has no client-bundle.json')
+    def descriptor = new groovy.json.JsonSlurper().parse(descriptorFile)
+    def lockFile = rootProject.file('profiles/esteria/sources.lock.json')
+    def lock = new groovy.json.JsonSlurper().parse(lockFile)
+    def sha = { File file -> java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() }
+    if (descriptor.formatVersion != 1 || descriptor.scope != 'esteria-client-bundle' || descriptor.profile != 'esteria-custom' ||
+            descriptor.clientRevision != lock.sources.client.commit || descriptor.sourceLockSha256 != sha(lockFile) ||
+            descriptor.protocol.quest_slots != 1000 || descriptor.androidRuntimeQualified != false || descriptor.gameplayQualified != false ||
+            descriptor.shaderTools.clientRevision != lock.sources.client.commit)
+        throw new GradleException('Unexpected Esteria client bundle descriptor')
+    esteriaClientDescriptorHash = sha(descriptorFile)
+    esteriaShaderToolsPin = descriptor.shaderTools.inputLockSha256
+    esteriaShaderToolsRevision = descriptor.shaderTools.clientRevision
+    def clientAssets = layout.buildDirectory.dir('generated/esteriaClient')
+    def stageClient = tasks.register('stageEsteriaClientBundle') {
+        inputs.dir(bundle); outputs.dir(clientAssets)
+        doLast {
+            def target = new File(clientAssets.get().asFile, 'profiles/esteria-custom'); delete target; target.mkdirs()
+            new File(target, 'client-bundle.json').bytes = descriptorFile.bytes
+            descriptor.files.each { name, pin ->
+                if (name == 'shader-tools/input-lock.json') return
+                def source = new File(bundle, name)
+                if (!source.isFile() || source.length() != pin.bytes || sha(source) != pin.sha256)
+                    throw new GradleException('Esteria client bundle file differs from its descriptor: ' + name)
+                def destination = new File(target, name); destination.parentFile.mkdirs()
+                java.nio.file.Files.copy(source.toPath(), destination.toPath())
+            }
+        }
+    }
+    android.sourceSets.main.assets.srcDir(clientAssets)
+    android.androidResources.noCompress += ['archive']
+    tasks.named('preBuild').configure { dependsOn stageClient }
+}
+android.defaultConfig.buildConfigField 'boolean', 'ESTERIA_CLIENT_PACKAGED', esteriaClientBundle ? 'true' : 'false'
+android.defaultConfig.buildConfigField 'String', 'ESTERIA_CLIENT_BUNDLE_SHA256', '"' + esteriaClientDescriptorHash + '"'
+android.defaultConfig.buildConfigField 'String', 'ESTERIA_SHADER_TOOLS_PIN', '"' + esteriaShaderToolsPin + '"'
+android.defaultConfig.buildConfigField 'String', 'ESTERIA_SHADER_TOOLS_REVISION', '"' + esteriaShaderToolsRevision + '"'
