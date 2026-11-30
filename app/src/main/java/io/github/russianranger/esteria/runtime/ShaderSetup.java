@@ -213,6 +213,8 @@ public final class ShaderSetup {
                 mounts=new ArrayList<>(plan.mounts);
                 mounts.add(new ProotLaunch.Mount(helpers.resolve(selection),ShaderRunPlan.REPAIR_MOUNT));
             }
+            // The translator reads the client: a linked folder must be present and unchanged.
+            plan.requireLinkedAvailable(cancelled::isCancelled);checkCancelled(cancelled);
             process=ProotProcess.start(context,wine.installer(),wine.packagePlan(),work,session,
                 arguments,wine.wineEnvironment(),mounts,null);
             if(progress!=null)progress.update("shaders-child-started","",0,-1);

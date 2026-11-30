@@ -26,6 +26,7 @@ public final class ShaderRunPlan {
     /** The stock coordinator, and the Esteria profile's (its own translator over its many archives). */
     public static final String STOCK_COORDINATOR="stock_shader_generation.py", ESTERIA_COORDINATOR="esteria_shaders.py";
     public final Path game,tools,work,helpers;
+    private final Path imported;
     public final String importGeneration,clientRevision,requestedLocale,locale,contentProfile,coordinator;
     public final List<String> arguments;
     public final List<ProotLaunch.Mount> mounts;
@@ -45,7 +46,7 @@ public final class ShaderRunPlan {
         if(locale==null||!CLIENT_LOCALES.contains(locale))throw new IOException("Choose an explicit supported client locale");
         this.clientRevision=clientRevision;this.requestedLocale=locale;importGeneration=current(game);
         directory(game.resolve("generations"));directory(game.resolve("generations").resolve(importGeneration));
-        Path imported=directory(game.resolve("generations").resolve(importGeneration).resolve("data"));
+        Path imported=this.imported=directory(game.resolve("generations").resolve(importGeneration).resolve("data"));
         // A linked client keeps its files in the folder it was linked from; read names there.
         this.locale=effectiveLocale(ImportedClientView.of(imported).root,requestedLocale);
         arguments=Collections.unmodifiableList(Arrays.asList("/usr/bin/python3","-B","-s","-E",
@@ -54,7 +55,9 @@ public final class ShaderRunPlan {
             "--content-profile",contentProfile,"--android-low-memory"));
         java.util.List<ProotLaunch.Mount> all=new java.util.ArrayList<>(Arrays.asList(new ProotLaunch.Mount(game,"/esteria-data"),
             new ProotLaunch.Mount(tools,TOOL_MOUNT),new ProotLaunch.Mount(helpers,HELPER_MOUNT)));
-        all.addAll(ProotLaunch.linkedMounts(imported,"/esteria-data/generations/"+importGeneration+"/data"));
+        // Receipt checks read no client file, so a linked folder is checked only before the helper runs
+        // (requireLinkedAvailable): a full check stats every linked file, minutes on an SD card.
+        all.addAll(ProotLaunch.linkedMountsUnchecked(imported,"/esteria-data/generations/"+importGeneration+"/data"));
         mounts=Collections.unmodifiableList(all);
     }
     /** Same source, providers, locale and output recipe. Only explicit repair uses the independent driver. */
@@ -67,6 +70,11 @@ public final class ShaderRunPlan {
     }
     /** The stock repair runs a separate driver mounted beside the helpers; the Esteria one does not. */
     public boolean repairUsesDriver(){return STOCK_COORDINATOR.equals(coordinator);}
+    /** A linked client folder is present and unchanged where the translator reads (its Data folder);
+     * call before the helper process starts. */
+    public void requireLinkedAvailable(io.github.russianranger.esteria.core.importer.GameDataImporter.Cancellation cancellation)throws IOException {
+        ImportedClientView.of(imported).requireLaunchAvailable(cancellation);
+    }
     public void requireCurrentImport()throws IOException {
         if(!importGeneration.equals(current(game)))throw new IOException("Import changed during shader setup; prepared outputs are retained");
         Path imported=directory(game.resolve("generations").resolve(importGeneration).resolve("data"));

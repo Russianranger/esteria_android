@@ -58,6 +58,17 @@ public final class ProotLaunch {
         LinkedClient linked = LinkedClient.forData(data);
         if (linked == null) return Collections.emptyList();
         linked.verifyAvailable(null);
+        return linkedBinds(linked, guestData);
+    }
+    /**
+     * The same binds without the availability check, for a plan that may only check a receipt; the
+     * caller checks the folder before a process that reads it starts.
+     */
+    public static List<Mount> linkedMountsUnchecked(Path data, String guestData) throws IOException {
+        LinkedClient linked = LinkedClient.forData(data);
+        return linked == null ? Collections.emptyList() : linkedBinds(linked, guestData);
+    }
+    private static List<Mount> linkedBinds(LinkedClient linked, String guestData) throws IOException {
         List<Mount> mounts = new ArrayList<>();
         for (LinkedClient.Bind bind : linked.binds()) mounts.add(Mount.linked(linked.host(bind.path), guestData + "/" + bind.path));
         return mounts;
@@ -72,7 +83,7 @@ public final class ProotLaunch {
     public static List<Mount> linkedLaunchMounts(Path data, String guestData) throws IOException {
         LinkedClient linked = LinkedClient.forData(data);
         if (linked == null) return Collections.emptyList();
-        linked.verifyAvailable(null);
+        linked.verifyLaunchAvailable(null);
         List<Mount> mounts = new ArrayList<>();
         for (String entry : linked.launchEntries()) mounts.add(Mount.linked(linked.host(entry), guestData + "/" + entry));
         if (mounts.isEmpty()) throw new IOException("The linked client folder has no Data folder to launch");

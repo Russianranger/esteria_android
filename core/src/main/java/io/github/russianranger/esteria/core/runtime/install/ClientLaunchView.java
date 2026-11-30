@@ -57,7 +57,8 @@ public final class ClientLaunchView {
             ImportedClientView view=ImportedClientView.of(this.importedRoot);
             if(view.isLinked()) {
                 RuntimeFiles.require(ui==null,"A linked client folder supports the stock profile; import the client to use a custom UI");
-                view.requireAvailable(null);
+                // The view links only Data, Fonts and root catalogs, so only those are checked.
+                view.requireLaunchAvailable(null);
             }
             Path listed=view.isLinked()?existingDirectory(view.root):this.importedRoot;
             RuntimeFiles.require(client.packageId.equals("client-arm64"),"Expected reconstructed ARM64 client provider");

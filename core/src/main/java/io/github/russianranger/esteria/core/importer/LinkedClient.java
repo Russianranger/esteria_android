@@ -192,11 +192,26 @@ public final class LinkedClient {
      * appeared inside a directory that PRoot binds whole (that would expose it).
      */
     public void verifyAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
+        verify(null, cancellation);
+    }
+
+    /**
+     * {@link #verifyAvailable} for what a game launch reads: the {@link #launchEntries} (Data, Fonts
+     * and root catalogs), their files and the binds inside them. Each file costs a lookup, which on
+     * an SD card behind Android's shared-storage daemon adds up to minutes for a large client whose
+     * other folders (for example loose addons) hold most of its files.
+     */
+    public void verifyLaunchAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
+        verify(launchEntries(), cancellation);
+    }
+
+    private void verify(Set<String> tops, GameDataImporter.Cancellation cancellation) throws IOException {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw unavailable();
         try { if (!root.toRealPath().equals(root)) throw changed("the folder was moved or replaced by a link"); }
         catch (Unavailable already) { throw already; }
         catch (IOException missing) { throw unavailable(); }
         for (Map.Entry<String, FileState> entry : files.entrySet()) {
+            if (tops != null && !tops.contains(top(entry.getKey()))) continue;
             check(cancellation);
             BasicFileAttributes attributes;
             try { attributes = Files.readAttributes(host(entry.getKey()), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
@@ -206,6 +221,7 @@ public final class LinkedClient {
                 throw changed(entry.getKey() + " was modified");
         }
         for (Bind bind : binds) {
+            if (tops != null && !tops.contains(top(bind.path))) continue;
             Path host = host(bind.path);
             BasicFileAttributes attributes;
             try { attributes = Files.readAttributes(host, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
@@ -215,6 +231,11 @@ public final class LinkedClient {
             if (bind.directory && !complete(host, bind.path, files.keySet(), wholeFolders, cancellation))
                 throw changed("new or unexpected files appeared in " + bind.path);
         }
+    }
+
+    private static String top(String path) {
+        int slash = path.indexOf('/');
+        return slash < 0 ? path : path.substring(0, slash);
     }
 
     private Unavailable unavailable() {

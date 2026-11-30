@@ -38,4 +38,9 @@ public final class ImportedClientView {
     public void requireAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
         if (linked != null) linked.verifyAvailable(cancellation);
     }
+
+    /** The same check for what a game launch reads (Data, Fonts and root catalogs). */
+    public void requireLaunchAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
+        if (linked != null) linked.verifyLaunchAvailable(cancellation);
+    }
 }

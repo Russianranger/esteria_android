@@ -382,8 +382,30 @@ public final class LinkedClientTests {
             throw new AssertionError("argument count stays bounded"); } catch (IllegalArgumentException expected) { }
         try { new OwnedProcess.Specification(exe, java.util.Collections.nCopies(100, "x".repeat(6000)), Map.of(), work, out, err);
             throw new AssertionError("argument bytes stay bounded"); } catch (IllegalArgumentException expected) { }
+        // A launch reads Data, Fonts and catalogs: a change elsewhere fails the full check only.
+        Path addon = clientRoot.resolve("Interface/AddOns/MyAddon/config.txt");
+        FileTime addonTime = Files.getLastModifiedTime(addon);
+        Files.setLastModifiedTime(addon, FileTime.fromMillis(addonTime.toMillis() + 5000));
+        write(clientRoot.resolve("Tool99.dll"), new byte[]{9});
+        linked.verifyLaunchAvailable(null);
+        ProotLaunch.linkedLaunchMounts(data, "/esteria-data");
+        unavailable(() -> linked.verifyAvailable(null), "was modified");
+        Files.setLastModifiedTime(addon, addonTime);
+        Files.delete(clientRoot.resolve("Tool99.dll"));
+        Path common = clientRoot.resolve("Data/common.MPQ");
+        FileTime commonTime = Files.getLastModifiedTime(common);
+        Files.setLastModifiedTime(common, FileTime.fromMillis(commonTime.toMillis() + 5000));
+        unavailable(() -> linked.verifyLaunchAvailable(null), "Data/common.MPQ was modified");
+        unavailable(() -> ProotLaunch.linkedLaunchMounts(data, "/esteria-data"), "Data/common.MPQ was modified");
+        Files.setLastModifiedTime(common, commonTime);
+        write(clientRoot.resolve("Fonts/EXTRA.TTF"), new byte[]{1});
+        unavailable(() -> linked.verifyLaunchAvailable(null), "new or unexpected files appeared in Fonts");
+        Files.delete(clientRoot.resolve("Fonts/EXTRA.TTF"));
+        linked.verifyLaunchAvailable(null);
+        linked.verifyAvailable(null);
         Files.move(clientRoot, clientRoot.resolveSibling("WoW-moved"));
         unavailable(() -> ProotLaunch.linkedLaunchMounts(data, "/esteria-data"), "not available");
+        unavailable(() -> linked.verifyLaunchAvailable(null), "Insert the SD card");
     }
 
     private static void launchViewListsOnlySelectedFiles() throws Exception {
@@ -411,6 +433,17 @@ public final class LinkedClientTests {
         check(plan.mounts.stream().anyMatch(mount -> !mount.linked && mount.destination.equals("/esteria-data")), "the store stays mounted");
         check(plan.mounts.stream().anyMatch(mount -> mount.linked && mount.destination.equals(base + "Data/common.MPQ")), "helpers see linked files at the usual path");
         check(plan.mounts.stream().noneMatch(mount -> mount.destination.contains("patch-extra")), "helpers never see excluded archives");
+        plan.requireLinkedAvailable(GameDataImporter.NEVER_CANCELLED);
+        // A receipt check reads no client file, so the plan is built without the full folder check;
+        // the helper's own start still refuses a changed folder.
+        Path common = setup.clientRoot.resolve("Data/common.MPQ");
+        FileTime time = Files.getLastModifiedTime(common);
+        Files.setLastModifiedTime(common, FileTime.fromMillis(time.toMillis() + 5000));
+        ShaderRunPlan receipt = new ShaderRunPlan(game, dir(temp.resolve("shader-tools")), dir(temp.resolve("shader-work")), dir(temp.resolve("shader-helpers")), "a".repeat(40), "enUS");
+        check(receipt.mounts.size() == plan.mounts.size(), "the plan binds the same files");
+        unavailable(() -> receipt.requireLinkedAvailable(GameDataImporter.NEVER_CANCELLED), "was modified");
+        Files.setLastModifiedTime(common, time);
+        receipt.requireLinkedAvailable(GameDataImporter.NEVER_CANCELLED);
     }
 
     private static void importsAndOverlaysUnchanged() throws Exception {
