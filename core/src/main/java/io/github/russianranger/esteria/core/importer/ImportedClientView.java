@@ -39,7 +39,10 @@ public final class ImportedClientView {
         if (linked != null) linked.verifyAvailable(cancellation);
     }
 
-    /** The same check for what a game launch reads (Data, Fonts and root catalogs). */
+    /**
+     * The check for what a game launch and the archive readers depend on ({@link LinkedClient#verifyLaunchAvailable}):
+     * Data's own files, its locale folders, folder archives, Fonts and root catalogs; deeper loose folders only exist.
+     */
     public void requireLaunchAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
         if (linked != null) linked.verifyLaunchAvailable(cancellation);
     }

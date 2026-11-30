@@ -75,10 +75,11 @@ public final class ProotLaunch {
     }
     /**
      * Binds for the game process. The client reads its files only through its launch view, which
-     * links each selected file in Data and Fonts on its own, so this binds those folders and any
-     * root Esteria catalogs whole: a few arguments however the linked folder is laid out, and few
-     * PRoot bindings to translate during play. Helpers, which list and verify the selection
-     * itself, use the exact {@link #linkedMounts}.
+     * links the selected files in Data, Data's locale folders and Fonts one by one and deeper
+     * folders whole ({@link LinkedClient#launchEntry}), so this binds Data, Fonts and any root
+     * Esteria catalogs whole: a few arguments however the linked folder is laid out, and few PRoot
+     * bindings to translate during play. Helpers, which list and verify the selection itself, use
+     * the exact {@link #linkedMounts}.
      */
     public static List<Mount> linkedLaunchMounts(Path data, String guestData) throws IOException {
         LinkedClient linked = LinkedClient.forData(data);

@@ -27,12 +27,14 @@ import java.util.TreeSet;
  *
  * <p>The generation in app storage keeps the usual {@code complete} marker and the
  * SHA-256 {@code journal.tsv}; every file was hashed and header-checked in place.
- * Its {@code data/} directory holds only mount points. A PRoot launch binds the
- * journal's files from the folder over those mount points, so guest helpers and the
- * client see the selected files and no other file in the folder (a whole-directory bind
- * may also show empty folders). Java readers
- * use {@link ImportedClientView} for the same filtered view. Nothing is ever written
- * to the linked folder: client state stays in app storage.</p>
+ * Its {@code data/} directory holds only mount points. A helper's PRoot launch binds the
+ * journal's files from the folder over those mount points, so guest helpers see the
+ * selected files and no other file in the folder (a whole-directory bind may also show
+ * empty folders). The game reads through its launch view, which links the files in Data,
+ * in Data's locale folders and in Fonts one by one and deeper folders whole
+ * ({@link #launchEntry}). Java readers use {@link ImportedClientView} for the same
+ * filtered view. Esteria writes nothing to the linked folder: client state (settings,
+ * caches, logs, screenshots, realm lists) stays in app storage.</p>
  */
 public final class LinkedClient {
     public static final String RECORD = "linked.tsv";
@@ -161,8 +163,8 @@ public final class LinkedClient {
 
     /**
      * Top-level entries a game launch view links into: the Data and Fonts folders and root Esteria
-     * catalogs, with the names recorded in the selection. The launch view links each selected file
-     * inside them on its own, so a launch can bind these whole whatever else they hold.
+     * catalogs, with the names recorded in the selection. The launch view decides what of them the
+     * client sees (see {@link #launchEntry}), so a launch can bind these whole whatever else they hold.
      */
     public Set<String> launchEntries() {
         Set<String> entries = new TreeSet<>();
@@ -170,10 +172,64 @@ public final class LinkedClient {
             int slash = name.indexOf('/');
             String top = slash < 0 ? name : name.substring(0, slash);
             if (slash > 0 && (top.equalsIgnoreCase("Data") || top.equalsIgnoreCase("Fonts"))) entries.add(top);
-            else if (slash < 0 && name.matches("(?i)Esteria[A-Za-z0-9_.-]*\\.bin")) entries.add(name);
+            else if (slash < 0 && catalog(name)) entries.add(name);
         }
         return entries;
     }
+
+    /** Data's locale folders, where the launch view writes its own realm lists; lower case. */
+    private static final Set<String> DATA_LOCALES = new TreeSet<>(java.util.Arrays.asList(
+        "dede", "encn", "engb", "enus", "entw", "eses", "esmx", "frfr", "kokr", "ruru", "zhcn", "zhtw"));
+
+    /**
+     * Where a launch view of a linked folder places a selected file (paths relative to the client
+     * root, with '/'): the file itself when the view links it on its own, which covers the files in
+     * Data, in Data's locale folders and in Fonts, and root catalogs; the folder the view links whole
+     * when the file lies deeper; or null when a launch does not read it. The client reads a folder
+     * linked whole as it is in the linked folder, as it does on Windows, so a large custom client
+     * (tens of thousands of loose files under Data) costs a launch a few links, not one per file.
+     */
+    public static String launchEntry(String path) {
+        String[] parts = path.split("/", -1);
+        if (parts.length == 1) return catalog(path) ? path : null;
+        boolean data = parts[0].equalsIgnoreCase("Data");
+        if (!data && !parts[0].equalsIgnoreCase("Fonts")) return null;
+        if (parts.length == 2) return path;
+        if (data && dataLocale(parts[1])) return parts.length == 3 ? path : parts[0] + "/" + parts[1] + "/" + parts[2];
+        return parts[0] + "/" + parts[1];
+    }
+
+    /**
+     * How a launch view lays out this selection, from the journal alone (no folder access): the
+     * number of files linked one by one and the folders linked whole with their file counts, the
+     * first 16 by name. For the launcher log and the support bundle.
+     */
+    public String launchSummary() {
+        int separate = 0;
+        SortedMap<String, Integer> whole = new TreeMap<>();
+        for (String name : files.keySet()) {
+            String at = launchEntry(name);
+            if (at == null) continue;
+            if (at.equals(name)) separate++;
+            else whole.merge(at, 1, Integer::sum);
+        }
+        StringBuilder text = new StringBuilder().append(separate).append(separate == 1 ? " file" : " files")
+            .append(" linked one by one; ").append(whole.size()).append(whole.size() == 1 ? " folder" : " folders").append(" linked whole");
+        int shown = 0;
+        for (Map.Entry<String, Integer> folder : whole.entrySet()) {
+            if (shown++ == 16) { text.append(", and ").append(whole.size() - 16).append(" more"); break; }
+            text.append(shown == 1 ? ": " : ", ").append(folder.getKey()).append(" (").append(folder.getValue()).append(folder.getValue() == 1 ? " file)" : " files)");
+        }
+        return text.toString();
+    }
+
+    /** A locale folder name in Data (enUS, deDE, ...), in any capitalization. */
+    public static boolean dataLocale(String name) { return DATA_LOCALES.contains(name.toLowerCase(java.util.Locale.ROOT)); }
+
+    private static boolean catalog(String name) { return name.matches("(?i)Esteria[A-Za-z0-9_.-]*\\.bin"); }
+
+    /** A folder the archive readers open as an archive (Data/patch-Z.MPQ/, Data/enUS/x.MPQ/). */
+    private static boolean folderArchive(String folder) { return folder.toLowerCase(java.util.Locale.ROOT).endsWith(".mpq"); }
 
     /** A selected file, or a directory that holds one. Paths are relative to the client root, with '/'. */
     public boolean visible(String relative) {
@@ -187,41 +243,18 @@ public final class LinkedClient {
     }
 
     /**
-     * Fast pre-launch check: the folder is present at its recorded real path, every
-     * journal file has its recorded size and modification time, and no new file has
-     * appeared inside a directory that PRoot binds whole (that would expose it).
+     * Full check, for helpers that read any selected file: the folder is present at its
+     * recorded real path, every journal file has its recorded size and modification time,
+     * and no new file has appeared inside a directory that PRoot binds whole (that would
+     * expose it). It costs a lookup per file; a launch uses {@link #verifyLaunchAvailable}.
      */
     public void verifyAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
-        verify(null, cancellation);
-    }
-
-    /**
-     * {@link #verifyAvailable} for what a game launch reads: the {@link #launchEntries} (Data, Fonts
-     * and root catalogs), their files and the binds inside them. Each file costs a lookup, which on
-     * an SD card behind Android's shared-storage daemon adds up to minutes for a large client whose
-     * other folders (for example loose addons) hold most of its files.
-     */
-    public void verifyLaunchAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
-        verify(launchEntries(), cancellation);
-    }
-
-    private void verify(Set<String> tops, GameDataImporter.Cancellation cancellation) throws IOException {
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw unavailable();
-        try { if (!root.toRealPath().equals(root)) throw changed("the folder was moved or replaced by a link"); }
-        catch (Unavailable already) { throw already; }
-        catch (IOException missing) { throw unavailable(); }
+        requireRoot();
         for (Map.Entry<String, FileState> entry : files.entrySet()) {
-            if (tops != null && !tops.contains(top(entry.getKey()))) continue;
             check(cancellation);
-            BasicFileAttributes attributes;
-            try { attributes = Files.readAttributes(host(entry.getKey()), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
-            catch (IOException missing) { throw changed(entry.getKey() + " is missing"); }
-            if (!attributes.isRegularFile()) throw changed(entry.getKey() + " is no longer an ordinary file");
-            if (attributes.size() != entry.getValue().size || attributes.lastModifiedTime().toMillis() != entry.getValue().modified)
-                throw changed(entry.getKey() + " was modified");
+            requireUnchanged(entry.getKey(), entry.getValue());
         }
         for (Bind bind : binds) {
-            if (tops != null && !tops.contains(top(bind.path))) continue;
             Path host = host(bind.path);
             BasicFileAttributes attributes;
             try { attributes = Files.readAttributes(host, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
@@ -231,6 +264,112 @@ public final class LinkedClient {
             if (bind.directory && !complete(host, bind.path, files.keySet(), wholeFolders, cancellation))
                 throw changed("new or unexpected files appeared in " + bind.path);
         }
+    }
+
+    /**
+     * {@link #verifyAvailable} for what a game launch and the archive readers depend on, laid out as
+     * {@link #launchEntry} places it: every file the launch view links on its own and every file in a
+     * folder archive has its recorded size and modification time, each folder linked whole is still a
+     * folder, and no new file has appeared beside the linked files or in a folder archive where a
+     * helper binds those folders whole. Loose folders linked whole (for example a custom client's
+     * tens of thousands of Retail files) are the client's own to read and are not walked: on an SD
+     * card behind Android's shared-storage daemon each lookup costs milliseconds, and walking them
+     * took minutes on every start.
+     */
+    public void verifyLaunchAvailable(GameDataImporter.Cancellation cancellation) throws IOException {
+        requireRoot();
+        Set<String> whole = new TreeSet<>(), separate = new TreeSet<>();
+        for (Map.Entry<String, FileState> entry : files.entrySet()) {
+            String name = entry.getKey(), at = launchEntry(name);
+            if (at == null) continue;
+            if (!at.equals(name)) {
+                whole.add(at);
+                if (!folderArchive(at)) continue;
+            }
+            check(cancellation);
+            requireUnchanged(name, entry.getValue());
+        }
+        for (String directory : directories) {
+            int slash = directory.indexOf('/');
+            if (slash < 0 ? directory.equalsIgnoreCase("Data") || directory.equalsIgnoreCase("Fonts")
+                    : directory.indexOf('/', slash + 1) < 0 && directory.substring(0, slash).equalsIgnoreCase("Data") && dataLocale(directory.substring(slash + 1)))
+                separate.add(directory);
+        }
+        for (String folder : whole) {
+            check(cancellation);
+            BasicFileAttributes attributes;
+            try { attributes = Files.readAttributes(host(folder), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+            catch (IOException missing) { throw changed(folder + " is missing"); }
+            if (!attributes.isDirectory()) throw changed(folder + " is no longer a folder");
+        }
+        Set<String> tops = launchEntries();
+        for (Bind bind : binds) {
+            if (!tops.contains(top(bind.path))) continue;
+            check(cancellation);
+            BasicFileAttributes attributes;
+            try { attributes = Files.readAttributes(host(bind.path), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+            catch (IOException missing) { throw changed(bind.path + " is missing"); }
+            if (bind.directory != attributes.isDirectory() || (!bind.directory && !attributes.isRegularFile()))
+                throw changed(bind.path + " changed type");
+            if (!bind.directory) continue;
+            for (String folder : separate)
+                if (inside(folder, bind.path)) requireNoNewFiles(folder, cancellation);
+            for (String folder : whole)
+                if (folderArchive(folder) && inside(folder, bind.path) && !complete(host(folder), folder, files.keySet(), true, cancellation))
+                    throw changed("new or unexpected files appeared in " + folder);
+        }
+    }
+
+    private static boolean inside(String path, String folder) { return path.equals(folder) || path.startsWith(folder + "/"); }
+
+    /**
+     * A folder whose files the launch view links one by one (Data, a locale folder, Fonts) holds no
+     * file outside the selection, apart from client-written ones, and no new locale folder or folder
+     * archive with files in it: helpers that bind it whole would read those. New loose folders are
+     * not linked into the launch view and do not matter here.
+     */
+    private void requireNoNewFiles(String folder, GameDataImporter.Cancellation cancellation) throws IOException {
+        boolean data = folder.equalsIgnoreCase("Data");
+        for (Path child : sortedChildren(host(folder))) {
+            check(cancellation);
+            String name = child.getFileName().toString(), path = folder + "/" + name;
+            if (files.containsKey(path) || directories.contains(path) || clientWritten(path)) continue;
+            BasicFileAttributes attributes = Files.readAttributes(child, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attributes.isDirectory()) throw changed("new or unexpected files appeared in " + folder);
+            if ((folderArchive(name) || (data && dataLocale(name))) && holdsFile(child, cancellation))
+                throw changed("new or unexpected files appeared in " + folder);
+        }
+    }
+
+    private static boolean holdsFile(Path directory, GameDataImporter.Cancellation cancellation) throws IOException {
+        final boolean[] found = {false};
+        Files.walkFileTree(directory, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult preVisitDirectory(Path path, BasicFileAttributes attributes) throws IOException {
+                check(cancellation);
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+                found[0] = true;
+                return FileVisitResult.TERMINATE;
+            }
+        });
+        return found[0];
+    }
+
+    private void requireRoot() throws IOException {
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw unavailable();
+        try { if (!root.toRealPath().equals(root)) throw changed("the folder was moved or replaced by a link"); }
+        catch (Unavailable already) { throw already; }
+        catch (IOException missing) { throw unavailable(); }
+    }
+
+    private void requireUnchanged(String name, FileState state) throws IOException {
+        BasicFileAttributes attributes;
+        try { attributes = Files.readAttributes(host(name), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+        catch (IOException missing) { throw changed(name + " is missing"); }
+        if (!attributes.isRegularFile()) throw changed(name + " is no longer an ordinary file");
+        if (attributes.size() != state.size || attributes.lastModifiedTime().toMillis() != state.modified)
+            throw changed(name + " was modified");
     }
 
     private static String top(String path) {

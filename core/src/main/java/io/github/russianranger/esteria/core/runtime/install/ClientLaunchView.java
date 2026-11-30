@@ -91,6 +91,7 @@ public final class ClientLaunchView {
             Path sourceTree=rootEntries.get(tree.toLowerCase(Locale.ROOT));
             if(tree.equals("Fonts")&&sourceTree==null)continue;
             Path data=existingDirectory(sourceTree);directories.add(tree);
+            if(view.isLinked()){linkedTree(view.linked,tree,folded,count);continue;}
             Files.walkFileTree(data,EnumSet.noneOf(FileVisitOption.class),MAX_DEPTH,new SimpleFileVisitor<Path>() {
                 private String checked(Path path,BasicFileAttributes attrs)throws IOException {
                     if(path.equals(data))return tree;
@@ -146,6 +147,38 @@ public final class ClientLaunchView {
             for(String directory:directories)id.append("d\t").append(directory).append('\n');
             for(Map.Entry<String,String> link:links.entrySet())id.append("l\t").append(link.getKey()).append('\t').append(link.getValue()).append('\n');
             generation=RuntimeFiles.hashText(id.toString());
+            layoutSummary=view.isLinked()?view.linked.launchSummary():null;
+        }
+        /** How a linked folder's view is laid out ({@link io.github.russianranger.esteria.core.importer.LinkedClient#launchSummary}), for the launcher log; null for an import. */
+        public final String layoutSummary;
+        /**
+         * A linked folder's tree, laid out by {@link io.github.russianranger.esteria.core.importer.LinkedClient#launchEntry}
+         * from its checked selection, without walking the folder (each lookup on shared storage costs
+         * milliseconds, and a custom client holds tens of thousands of files). The files in the tree,
+         * in Data's locale folders and in Fonts are linked one by one, so the view keeps its own realm
+         * lists; deeper folders are linked whole and read as they are in the folder.
+         */
+        private void linkedTree(io.github.russianranger.esteria.core.importer.LinkedClient linked,String tree,
+                                Set<String> folded,int[] count)throws IOException {
+            for(String name:linked.fileNames()) {
+                int slash=name.indexOf('/');
+                if(slash<0||!name.substring(0,slash).equalsIgnoreCase(tree))continue;
+                String entry=io.github.russianranger.esteria.core.importer.LinkedClient.launchEntry(name);
+                if(entry==null)continue;
+                String relative=entry.substring(slash+1),viewName=tree+"/"+relative;
+                if(links.containsKey(viewName))continue;
+                if(entry.equals(name)&&tree.equals("Data")&&realmFile(relative.substring(relative.lastIndexOf('/')+1)))continue;
+                safeRelative(relative);
+                int parent=relative.lastIndexOf('/');
+                if(parent>0&&directories.add(tree+"/"+relative.substring(0,parent))) {
+                    RuntimeFiles.require(++count[0]<=MAX_ENTRIES,"Linked client launch view exceeds its bound");
+                    RuntimeFiles.require(folded.add((tree+"/"+relative.substring(0,parent)).toLowerCase(Locale.ROOT)),"Imported data has case-colliding paths");
+                }
+                RuntimeFiles.require(++count[0]<=MAX_ENTRIES,"Linked client launch view exceeds its bound");
+                RuntimeFiles.require(folded.add(viewName.toLowerCase(Locale.ROOT)),"Imported data has case-colliding paths");
+                // The game binds the folder's own Data and Fonts whole at /esteria-data (ProotLaunch.linkedLaunchMounts).
+                links.put(viewName,"/esteria-data/"+entry);
+            }
         }
         public String guestDirectory(){return "/work/launch/"+generation;}
         public String windowsExecutable(){return "Z:"+guestDirectory().replace('/','\\')+"\\WowClient64.exe";}

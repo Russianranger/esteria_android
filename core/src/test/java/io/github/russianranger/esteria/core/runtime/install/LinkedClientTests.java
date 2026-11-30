@@ -54,10 +54,112 @@ public final class LinkedClientTests {
         layoutsBeyondTheBindLimitUseWholeFolders();
         unusableServerDataIsLeftOut();
         customExecutablesAndArchivesLink();
+        largeLooseDataLinksWholeFolders();
         System.out.println("Linked client host tests passed: in-place link without copy, shared-folder settings, re-link reuse, filtered stock view, "
             + "availability, PRoot binds, short game launch binds, launch view, helper mounts, unchanged imports, unused-copy removal, "
-            + "large clients without size rules, whole-folder fallback, unusable server data left out, and custom executables and archives; "
-            + "synthetic headers only, no device storage or gameplay");
+            + "large clients without size rules, whole-folder fallback, unusable server data left out, custom executables and archives, "
+            + "and a launch view of a large loose Data tree with whole-folder links; synthetic headers only, no device storage or gameplay");
+    }
+
+    /**
+     * Owner Thor report on v37 (bundle 617635ee): the Esteria client's launch view stopped at "Imported
+     * data inventory exceeds launch-view bound". Its Data folder holds tens of thousands of loose files
+     * (Retail assets and caches), and the view walked the SD card to link every file on its own. A
+     * linked folder's view now comes from the checked selection: Data's own files, its locale folders'
+     * files and Fonts are linked one by one, deeper folders whole, and the launch check no longer
+     * walks the loose folders.
+     */
+    private static void largeLooseDataLinksWholeFolders() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/Esteria");
+        client(clientRoot);
+        // More loose files than the old 8,192-entry bound, and a path longer and deeper than the
+        // Windows path bound the per-file view enforced.
+        for (int i = 0; i < 8300; i++) write(clientRoot.resolve(String.format(java.util.Locale.ROOT, "Data/Retail/Cache/%02x/%04d.bin", i % 64, i)), new byte[]{(byte) i});
+        String deep = "Data/Retail/Cache/decoded/2/tables/" + "a".repeat(120) + "/" + "b".repeat(120) + "/name.bin";
+        write(clientRoot.resolve(deep), new byte[]{1});
+        write(clientRoot.resolve("Data/enUS/Interface/Glue/Background.blp"), new byte[]{2});
+        write(clientRoot.resolve("Data/patch-Z.MPQ/DBFilesClient/Spell.dbc"), new byte[]{3});
+        write(clientRoot.resolve("Fonts/FRIZQT__.TTF"), new byte[]{4});
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        Path data = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        LinkedClient linked = LinkedClient.forData(data);
+        check("Data/common.MPQ".equals(LinkedClient.launchEntry("Data/common.MPQ"))
+            && "Data/enUS/locale-enUS.MPQ".equals(LinkedClient.launchEntry("Data/enUS/locale-enUS.MPQ"))
+            && "Data/Retail".equals(LinkedClient.launchEntry(deep))
+            && "Data/enUS/Interface".equals(LinkedClient.launchEntry("Data/enUS/Interface/Glue/Background.blp"))
+            && "Data/patch-Z.MPQ".equals(LinkedClient.launchEntry("Data/patch-Z.MPQ/DBFilesClient/Spell.dbc"))
+            && "Fonts/FRIZQT__.TTF".equals(LinkedClient.launchEntry("Fonts/FRIZQT__.TTF"))
+            && LinkedClient.launchEntry("Interface/AddOns/MyAddon/config.txt") == null && LinkedClient.launchEntry("Wow.exe") == null,
+            "the launch layout separates Data's own files, locale folders and fonts from deeper folders");
+
+        Path provider = temp.resolve("provider"), work = dir(temp.resolve("client-work"));
+        RuntimePackagePlan client = clientProvider(provider, "client-a");
+        String generation = data.getParent().getFileName().toString();
+        ClientLaunchView.Plan plan = ClientLaunchView.Plan.stock(provider, client, data, generation);
+        new ClientLaunchView(work).prepare(plan, RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED);
+        Path view = work.resolve("launch").resolve(plan.generation);
+        check(Files.readSymbolicLink(view.resolve("Data/Retail")).toString().equals("/esteria-data/Data/Retail"), "a loose folder is linked whole");
+        check(Files.readSymbolicLink(view.resolve("Data/patch-Z.MPQ")).toString().equals("/esteria-data/Data/patch-Z.MPQ"), "a folder archive is linked whole");
+        check(Files.readSymbolicLink(view.resolve("Data/enUS/Interface")).toString().equals("/esteria-data/Data/enUS/Interface"), "a locale folder's own folders are linked whole");
+        check(Files.readSymbolicLink(view.resolve("Data/common.MPQ")).toString().equals("/esteria-data/Data/common.MPQ")
+            && Files.readSymbolicLink(view.resolve("Data/enUS/locale-enUS.MPQ")).toString().equals("/esteria-data/Data/enUS/locale-enUS.MPQ")
+            && Files.readSymbolicLink(view.resolve("Fonts/FRIZQT__.TTF")).toString().equals("/esteria-data/Fonts/FRIZQT__.TTF"), "Data's own files, locale archives and fonts are linked one by one");
+        check(Files.isDirectory(view.resolve("Data/enUS"), LinkOption.NOFOLLOW_LINKS)
+            && new String(Files.readAllBytes(view.resolve("Data/enUS/realmlist.wtf")), StandardCharsets.UTF_8).contains("127.0.0.1:3724"),
+            "the locale folder stays the view's own, with its local realm list");
+        final int[] entries = {0};
+        Files.walkFileTree(view, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult preVisitDirectory(Path path, BasicFileAttributes attributes) { entries[0]++; return FileVisitResult.CONTINUE; }
+            @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) { entries[0]++; return FileVisitResult.CONTINUE; }
+        });
+        check(entries[0] < 64, "the view holds a few dozen entries for 8,300 loose files: " + entries[0]);
+        check(plan.layoutSummary != null && plan.layoutSummary.contains("Data/Retail (8301 files)") && plan.layoutSummary.contains("3 folders linked whole")
+            && plan.layoutSummary.startsWith("12 files linked one by one"), "the layout summary names the folders linked whole: " + plan.layoutSummary);
+        check(new ClientLaunchView(work).prepare(ClientLaunchView.Plan.stock(provider, client, data, generation), RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED).alreadyPrepared,
+            "the next start reuses the view");
+        check(ProotLaunch.linkedLaunchMounts(data, "/esteria-data").size() == 2, "the game binds Data and Fonts whole");
+
+        // The launch check reads what the view links one by one and the folder archives; a loose
+        // folder linked whole only has to be there, and the full check still sees every file.
+        Path cached = clientRoot.resolve("Data/Retail/Cache/05/0005.bin");
+        FileTime cachedTime = Files.getLastModifiedTime(cached);
+        Files.setLastModifiedTime(cached, FileTime.fromMillis(cachedTime.toMillis() + 5000));
+        write(clientRoot.resolve("Data/Retail/Cache/new.bin"), new byte[]{5});
+        linked.verifyLaunchAvailable(null);
+        unavailable(() -> linked.verifyAvailable(null), "was modified");
+        Files.setLastModifiedTime(cached, cachedTime);
+        Files.delete(clientRoot.resolve("Data/Retail/Cache/new.bin"));
+        Path spell = clientRoot.resolve("Data/patch-Z.MPQ/DBFilesClient/Spell.dbc");
+        FileTime spellTime = Files.getLastModifiedTime(spell);
+        Files.setLastModifiedTime(spell, FileTime.fromMillis(spellTime.toMillis() + 5000));
+        unavailable(() -> linked.verifyLaunchAvailable(null), "Data/patch-Z.MPQ/DBFilesClient/Spell.dbc was modified");
+        Files.setLastModifiedTime(spell, spellTime);
+        write(clientRoot.resolve("Data/patch-Z.MPQ/DBFilesClient/Item.dbc"), new byte[]{6});
+        unavailable(() -> linked.verifyLaunchAvailable(null), "new or unexpected files appeared in Data/patch-Z.MPQ");
+        Files.delete(clientRoot.resolve("Data/patch-Z.MPQ/DBFilesClient/Item.dbc"));
+        write(clientRoot.resolve("Data/patch-4.MPQ"), mpq());
+        unavailable(() -> linked.verifyLaunchAvailable(null), "new or unexpected files appeared in Data");
+        Files.delete(clientRoot.resolve("Data/patch-4.MPQ"));
+        write(clientRoot.resolve("Data/deDE/locale-deDE.MPQ"), mpq());
+        unavailable(() -> linked.verifyLaunchAvailable(null), "new or unexpected files appeared in Data");
+        Files.delete(clientRoot.resolve("Data/deDE/locale-deDE.MPQ"));
+        Files.delete(clientRoot.resolve("Data/deDE"));
+        // Another emulator's realm list and a new loose folder are not read by a launch or a helper.
+        write(clientRoot.resolve("Data/enUS/realmlist.wtf"), "set realmlist logon.example.org\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Data/Notes/readme.txt"), new byte[]{7});
+        linked.verifyLaunchAvailable(null);
+        Files.delete(clientRoot.resolve("Data/enUS/realmlist.wtf"));
+        Files.delete(clientRoot.resolve("Data/Notes/readme.txt"));
+        Files.delete(clientRoot.resolve("Data/Notes"));
+        Path retail = clientRoot.resolve("Data/Retail"), parked = clientRoot.resolve("Retail-parked");
+        Files.move(retail, parked);
+        unavailable(() -> linked.verifyLaunchAvailable(null), "Data/Retail is missing");
+        write(retail, new byte[]{8});
+        unavailable(() -> linked.verifyLaunchAvailable(null), "Data/Retail is no longer a folder");
+        Files.delete(retail);
+        Files.move(parked, retail);
+        linked.verifyLaunchAvailable(null);
+        linked.verifyAvailable(null);
     }
 
     /**

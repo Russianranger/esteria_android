@@ -152,6 +152,7 @@ public final class ClientLaunchSetup {
         if(data==null)return null;
         String generation=data.getParent().getFileName().toString();
         ClientLaunchView.Plan plan=ClientLaunchView.Plan.stock(binaries,client,data,generation);
+        if(plan.layoutSummary!=null&&progress!=null)progress.update("client-view-layout",plan.layoutSummary,0,-1);
         plan.requireSupportedLooseContent();
         ClientLaunchView.Result view=new ClientLaunchView(lease.work).prepare(plan,progress,stop);
         if(!data.equals(importer.resolveCurrent()))throw new IOException("Stock import changed while preparing the client view");

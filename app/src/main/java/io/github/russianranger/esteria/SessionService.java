@@ -721,9 +721,11 @@ public final class SessionService extends Service {
             try {
                 runPreparation(START,()->{owner.start((phase,path,completed,total)->{
                     keepAwake();rememberLogs(owner.diagnosticLogs());preparationProgress(phase,path,completed,total);
+                    boolean layout=phase.equals("client-view-layout");
                     status=(phase.startsWith("shaders-session")?"Verifying prepared shaders…":phase.contains("database")?"Starting the local database…":phase.startsWith("server")?"Starting local services…":"Starting the reconstructed client…")
-                        +(path==null||path.isEmpty()?"":"\n"+path);
+                        +(path==null||path.isEmpty()||layout?"":"\n"+path);
                     if(phase.startsWith("server-session")&&path!=null&&!path.isEmpty())log("Local services "+path);
+                    if(layout&&path!=null&&!path.isEmpty())log("Client launch view: "+path);
                 },cancelled::get);});
             } finally {
                 startupWatch.shutdownNow();
@@ -749,7 +751,9 @@ public final class SessionService extends Service {
             // Without a client window, the closed record keeps the server startup readings.
             Map<String,String> sessionDetail=thermal.detail().isEmpty()?startupMemory.detail():thermal.detail();
             IOException cleanup=closeGame(owner,windowFacts,sessionDetail);lastRecoveryRequired=owner.recoveryRequired();lastClientExitAcknowledged=owner.clientExitAcknowledged();
-            if(cleanup!=null){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
+            // An owner keeps its start failure and close() reports it again: that exception is
+            // already on its way out and cannot suppress itself (v37 replaced the real error so).
+            if(cleanup!=null&&cleanup!=operationFailure){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
         }
         status=lastRecoveryRequired?"Session stopped. Recovery checks are required before the next launch.":"Local session stopped.";
     }
@@ -880,7 +884,7 @@ public final class SessionService extends Service {
             }
             rememberLogs(owner.diagnosticLogs());stockSetup=null;
             if(interrupted)Thread.currentThread().interrupt();
-            if(cleanup!=null){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
+            if(cleanup!=null&&cleanup!=operationFailure){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
         }
         inspectStockClient(locale,true);
         prepareClientView(new ClientRuntimeSetup(this,root),null);
@@ -1478,7 +1482,7 @@ public final class SessionService extends Service {
             IOException cleanup=closeWorldSetup(owner);
             String installation=owner.installationDiagnostic();
             if(installation!=null)log("Database installation "+installation+" cleanup="+(cleanup==null?"finished":"failed"));
-            if(cleanup!=null){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
+            if(cleanup!=null&&cleanup!=operationFailure){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
         }
         preparedWorld=result;
         getSharedPreferences("world",MODE_PRIVATE).edit().putString("locale",locale).apply();
@@ -1540,7 +1544,7 @@ public final class SessionService extends Service {
             operationFailure=error;throw error;
         }finally {
             IOException cleanup=closeGraphicsProbe(owner);
-            if(cleanup!=null){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
+            if(cleanup!=null&&cleanup!=operationFailure){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
         }
     }
     private IOException closeGraphicsProbe(TurnipReadinessProbe.Handle owner) {
@@ -1658,7 +1662,10 @@ public final class SessionService extends Service {
                 if(clientView.isLinked()) {
                     facts.put("import.client.linkedBinds",String.valueOf(clientView.linked.binds().size()));
                     facts.put("import.client.linkedFiles",String.valueOf(clientView.linked.fileNames().size()));
-                    try{clientView.requireAvailable(null);facts.put("import.client.linkedAvailable","true");}
+                    facts.put("import.client.launchLayout",clientView.linked.launchSummary());
+                    // The launch check: the full check reads every file and kept large exports waiting minutes.
+                    facts.put("import.client.linkedAvailableScope","launch");
+                    try{clientView.requireLaunchAvailable(null);facts.put("import.client.linkedAvailable","true");}
                     catch(IOException unavailable){facts.put("import.client.linkedAvailable","false");}
                 }
             }
