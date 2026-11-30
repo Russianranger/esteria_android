@@ -1295,17 +1295,26 @@ public final class SessionService extends Service {
             if(now-last[0]>=250||completed==total){last[0]=now;status=label+"\n"+mib(completed)+(total>=0?" / "+mib(total):"")+" MiB";}
         },cancelled::get);
     }
-    /** What the shader translation left out, from the report beside its receipt; empty when nothing was. */
+    /** What the shader translation left out, from the report beside its receipt; empty when nothing was.
+     * The first items of each kind, with their reasons, go to the log (the report itself stays private). */
     private String esteriaShadersLeftOut(ShaderSetup.Result shaders) {
         try {
             Path report=root.resolve("state/shader-work/shaders/generations").resolve(shaders.generation).resolve("left-out.json");
             if(!Files.isRegularFile(report,java.nio.file.LinkOption.NOFOLLOW_LINKS)||Files.size(report)>(1<<20))return "";
-            JSONObject counts=new JSONObject(new String(Files.readAllBytes(report),StandardCharsets.UTF_8)).getJSONObject("counts");
-            StringBuilder text=new StringBuilder();
-            for(java.util.Iterator<String> kinds=counts.keys();kinds.hasNext();) {
-                String kind=kinds.next();int count=counts.getInt(kind);
-                if(count>0)text.append(text.length()==0?"":", ").append(count).append(' ').append(kind);
+            JSONObject parsed=new JSONObject(new String(Files.readAllBytes(report),StandardCharsets.UTF_8));
+            JSONObject counts=parsed.getJSONObject("counts");
+            StringBuilder text=new StringBuilder(),detail=new StringBuilder();
+            for(String kind:new String[]{"archives","listfiles","containers","records"}) {
+                int count=counts.optInt(kind);
+                if(count<=0)continue;
+                text.append(text.length()==0?"":", ").append(count).append(' ').append(kind);
+                org.json.JSONArray items=parsed.optJSONArray(kind);
+                for(int index=0;items!=null&&index<Math.min(8,items.length());index++) {
+                    String item=items.getJSONObject(index).toString();
+                    detail.append("\n  ").append(kind).append(": ").append(item,0,Math.min(200,item.length()));
+                }
             }
+            if(detail.length()>0)log("Esteria shaders left out ("+text+"), first of each:"+detail);
             return text.toString();
         } catch(IOException|org.json.JSONException|RuntimeException unavailable) {return "";}
     }
