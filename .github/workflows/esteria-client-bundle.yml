@@ -1,0 +1,68 @@
+name: Esteria client bundle
+# Packages the Esteria profile's reconstructed client (wowdecomp_esteria's own CI artifact, pinned in
+# profiles/esteria/client-provider.lock.json) and its shader translator (the stock shader tools with
+# that client revision's translator sources) with tools/esteria_client_bundle.py. Nothing is run.
+# Push profiles/esteria/client-bundle-request.json to start it: a workflow that exists only on this
+# branch cannot be dispatched by file name.
+on:
+  workflow_dispatch:
+  push:
+    branches: [multi-profile]
+    paths: ['profiles/esteria/client-bundle-request.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: esteria-client-bundle-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Prepare the pinned Esteria client source
+        run: python3 tools/fetch_sources.py client --lock profiles/esteria/sources.lock.json --output sources-esteria
+      - name: Read back the stock shader tools from the public cohort
+        env:
+          CI_PUBLIC_RELEASE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -m tools.ci_release_transport shader-cohort --output "$RUNNER_TEMP"
+          python3 - <<'PYTHON'
+          import json, os, tarfile
+          from pathlib import Path
+          from tools import prepare_runtime
+          from tools import provider_shader_tools as provider
+          public = json.loads(Path('runtime/wine-cohort-publication/published-release.json').read_bytes())
+          name = 'provider-assets.tar.gz'
+          cohort = prepare_runtime.fetch(dict(public['assets'][name], file=name), Path(os.environ['RUNNER_TEMP']))
+          with tarfile.open(cohort, 'r:gz') as outer:
+              payload = outer.extractfile(provider.ASSETS + '/' + provider.ARCHIVE).read()
+          Path(os.environ['RUNNER_TEMP'], 'stock-shader-tools-arm64.archive').write_bytes(payload)
+          print('stock shader archive', len(payload))
+          PYTHON
+      - name: Download the pinned client build artifact
+        run: python3 tools/esteria_client_bundle.py download --output "$RUNNER_TEMP/esteria-client.zip"
+      - name: Package and read back the client and shader providers
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 tools/esteria_client_bundle.py build --artifact "$RUNNER_TEMP/esteria-client.zip" \
+            --client-source "$GITHUB_WORKSPACE/sources-esteria/client" \
+            --stock-shader-archive "$RUNNER_TEMP/stock-shader-tools-arm64.archive" --output out/esteria-client-bundle
+          python3 tools/esteria_client_bundle.py verify --bundle out/esteria-client-bundle > /dev/null
+          # The bundle lock pins client-bundle.json; artifacts cannot be read back from every network.
+          find out/esteria-client-bundle -type f -print0 | sort -z | xargs -0 sha256sum
+          python3 -c "import json; d=json.load(open('out/esteria-client-bundle/client-bundle.json')); print(json.dumps({k: d[k] for k in ('clientRevision', 'protocol', 'requiredWineArchiveSha256', 'shaderTools')}, indent=2))"
+          python3 -c "import json; p=json.load(open('out/esteria-client-bundle/client-runtime/provider.json')); print(json.dumps({k: p[k] for k in ('requiredFiles', 'capabilities') if k in p}, indent=1)[:6000])"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: esteria-client-bundle-${{ github.sha }}
+          path: out/esteria-client-bundle/
+          if-no-files-found: error
+          retention-days: 90
