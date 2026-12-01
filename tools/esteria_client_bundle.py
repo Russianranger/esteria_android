@@ -111,6 +111,29 @@ def derived_pin(artifact: Path, lock: dict) -> dict:
                 androidRuntimeQualified=False)
 
 
+# Esteria's patch archives replace GlueXML and FrameXML, so its client must be built without the stock
+# interface and MPQ file-signature checks: with them it stops at "Your login interface files are
+# corrupt" (owner Thor report on v38). The pinned artifact carries the build's CMake cache.
+REQUIRED_BUILD_OPTIONS = {'WOWDECOMP_DISABLE_SIGNATURE_CHECKS': 'ON', 'WOWDECOMP_QUEST_LOG_SLOTS': str(QUEST_SLOTS),
+                          'WOWDECOMP_EXTENDED_LIMITS': 'ON', 'WOWDECOMP_RETAIL_ASSETS': 'ON'}
+CMAKE_CACHE = 'build/client/CMakeCache.txt'
+
+
+def build_options(cache: bytes) -> dict:
+    """The WOWDECOMP_* entries of a CMake cache (NAME:TYPE=VALUE lines)."""
+    options = {}
+    for line in cache.decode('utf-8', 'replace').splitlines():
+        match = re.fullmatch(r'(WOWDECOMP_[A-Z0-9_]+):[A-Z]+=(.*)', line.strip())
+        if match: options[match.group(1)] = match.group(2)
+    return options
+
+
+def require_build_options(cache: bytes):
+    options = build_options(cache)
+    for name, value in REQUIRED_BUILD_OPTIONS.items():
+        require(options.get(name) == value, 'esteria-client-build-option:%s=%s' % (name, options.get(name)))
+
+
 def copy_selected(archive, tree):
     """provider_client_runtime.copy_selected with room for the larger Esteria executable."""
     for original, name in client.SELECTED.items():
@@ -136,6 +159,9 @@ def prepare_client(artifact: Path, source: Path, tree: Path, pin: dict, source_b
         require(before.st_size == pin['artifact']['bytes'] and
                 client.archives.hash_stream(stream, before.st_size) == pin['artifact']['sha256'], 'esteria-client-artifact-identity')
         with client.checked_zip(stream) as archive:
+            entry = archive.getinfo(CMAKE_CACHE)
+            require(0 < entry.file_size <= 4 << 20, 'esteria-client-cmake-cache-size')
+            require_build_options(archive.read(entry))
             copy_selected(archive, tree)
     build_bytes = client.small(tree / 'metadata/client-build.json'); manifest = json.loads(build_bytes)
     require(hashlib.sha256(build_bytes).hexdigest() == pin['buildManifestSha256'], 'esteria-client-build-manifest-pin')
