@@ -1213,12 +1213,25 @@ public final class SessionService extends Service {
     private void startEsteriaGame(String locale) throws Exception {
         clearSelectedLogs("game.");
         EsteriaProfileSetup profile=esteriaProfile();
-        if(!profile.prepared()||!EsteriaServer.databasePrepared(root))throw new IOException("Prepare the Esteria server first (Setup → Prepare).");
+        if(!EsteriaServer.databasePrepared(root))throw new IOException("Prepare the Esteria server first (Setup → Prepare).");
+        // An app update can carry a rebuilt server bundle for the same server revision (its runtimes are
+        // identified by the profile lock, which also pins the client). The database, its configuration and
+        // the world data depend on the server revision only, so the start installs the runtimes itself.
+        boolean runtimesCurrent=profile.prepared();
+        if(!runtimesCurrent&&!profile.serverRevision.equals(EsteriaServer.databaseServerRevision(root)))
+            throw new IOException("Prepare the Esteria server first (Setup → Prepare).");
         Path world=EsteriaServer.currentWorld(root);
         if(world==null)throw new IOException("Install maps into the Esteria server first (Setup → Maps).");
         String chosen=locale!=null?locale:getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS");
         final ShaderSetup.Result[] shaders={null};
-        runPreparation(START,()->{shaders[0]=prepareEsteriaClient(chosen,false);});
+        runPreparation(START,()->{
+            if(!runtimesCurrent) {
+                status="Installing the updated Esteria server programs, content and map tools…";
+                log("Esteria server runtimes differ from this app's bundle; installing them for server "+profile.serverRevision);
+                profile.prepare(this::preparationProgress,cancelled::get);
+            }
+            shaders[0]=prepareEsteriaClient(chosen,false);
+        });
         if(cancelled.get())throw new RuntimeWork.CancelledException();
         GameSession.EsteriaSetup setup=new GameSession.EsteriaSetup(new RuntimeSetup(this,root),ShaderToolsSetup.esteria(this,root),
             shaders[0],new ServerRuntimeSetup(this,root),profile,world);

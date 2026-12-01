@@ -110,6 +110,13 @@ public final class EsteriaServer {
         return EsteriaProfileSetup.regular(work(root).resolve(DATABASE_RECEIPT));
     }
 
+    /** The Esteria server revision the prepared database was set up for, or null when there is none. */
+    public static String databaseServerRevision(Path root) throws IOException {
+        if (!databasePrepared(root)) return null;
+        String revision = read(work(root).resolve(DATABASE_RECEIPT)).optString("serverRevision", "");
+        return revision.matches("[0-9a-f]{40}") ? revision : null;
+    }
+
     /**
      * Generates this profile's map pack from its own client (linked or imported): terrain with the
      * stock profile's ordered extractors (source-identical in both server revisions), navigation with
