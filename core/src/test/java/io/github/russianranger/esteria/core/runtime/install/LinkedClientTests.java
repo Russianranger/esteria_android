@@ -23,6 +23,7 @@ import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -55,10 +56,75 @@ public final class LinkedClientTests {
         unusableServerDataIsLeftOut();
         customExecutablesAndArchivesLink();
         largeLooseDataLinksWholeFolders();
+        looseAddOnsLinkWholeForEsteria();
         System.out.println("Linked client host tests passed: in-place link without copy, shared-folder settings, re-link reuse, filtered stock view, "
             + "availability, PRoot binds, short game launch binds, launch view, helper mounts, unchanged imports, unused-copy removal, "
             + "large clients without size rules, whole-folder fallback, unusable server data left out, custom executables and archives, "
-            + "and a launch view of a large loose Data tree with whole-folder links; synthetic headers only, no device storage or gameplay");
+            + "a launch view of a large loose Data tree with whole-folder links, and loose AddOns for the Esteria view; "
+            + "synthetic headers only, no device storage or gameplay");
+    }
+
+    /**
+     * Esteria's own UI includes AddOns kept loose in the client folder (Interface/AddOns), which the
+     * client lists from disk as it does on Windows. The Esteria view links each AddOn folder whole
+     * into an Interface/AddOns folder of its own. Blizzard AddOn folders stay out (the client moves
+     * loose ones aside at every start, which through a link would change the linked folder), and so
+     * does the rest of Interface. The stock view keeps loose AddOns out entirely.
+     */
+    private static void looseAddOnsLinkWholeForEsteria() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/Esteria");
+        client(clientRoot);
+        write(clientRoot.resolve("Interface/AddOns/EsteriaShell/EsteriaShell.toc"), "## Interface: 30300\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Interface/AddOns/EsteriaShell/Frames/Shell.lua"), "-- shell\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Interface/AddOns/Blizzard_AuctionUI/Blizzard_AuctionUI.toc"), "## Interface: 30300\n".getBytes(StandardCharsets.UTF_8));
+        write(clientRoot.resolve("Interface/AddOns/.hidden/notes.txt"), new byte[]{1});
+        write(clientRoot.resolve("Interface/AddOns/readme.txt"), new byte[]{2});
+        write(clientRoot.resolve("Interface/GlueXML/GlueXML.toc"), new byte[]{3});
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        Path data = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        LinkedClient linked = LinkedClient.forData(data);
+        check(linked.addOnFolders().equals(new TreeSet<>(Arrays.asList("Interface/AddOns/EsteriaShell", "Interface/AddOns/MyAddon")))
+            && LinkedClient.addOnEntry("Interface/AddOns/Blizzard_AuctionUI/Blizzard_AuctionUI.toc") == null
+            && LinkedClient.addOnEntry("Interface/AddOns/readme.txt") == null && LinkedClient.addOnEntry("Interface/GlueXML/GlueXML.toc") == null,
+            "AddOn folders are every folder in Interface/AddOns but Blizzard's and hidden ones: " + linked.addOnFolders());
+        check(linked.topLevelSummary().startsWith("Data (11 files), Interface (7 files)") && linked.topLevelSummary().endsWith("Wow.exe"),
+            "the top-level summary counts files per folder: " + linked.topLevelSummary());
+
+        Path provider = temp.resolve("provider"), work = dir(temp.resolve("client-work"));
+        RuntimePackagePlan client = clientProvider(provider, "client-a");
+        String generation = data.getParent().getFileName().toString();
+        ClientLaunchView.Plan esteria = ClientLaunchView.Plan.withLooseAddOns(provider, client, data, generation);
+        ClientLaunchView.Plan stock = ClientLaunchView.Plan.stock(provider, client, data, generation);
+        check(esteria.looseAddOns && !stock.looseAddOns && !esteria.generation.equals(stock.generation), "only the Esteria view links AddOns");
+        check(esteria.layoutSummary.endsWith("; 2 AddOn folders linked whole") && !stock.layoutSummary.contains("AddOn"), "the layout summary counts AddOns: " + esteria.layoutSummary);
+        new ClientLaunchView(work).prepare(esteria, RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED);
+        Path view = work.resolve("launch").resolve(esteria.generation);
+        check(Files.isDirectory(view.resolve("Interface/AddOns"), LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(view.resolve("Interface"))
+            && !Files.isSymbolicLink(view.resolve("Interface/AddOns")), "Interface and AddOns are the view's own folders");
+        check(Files.readSymbolicLink(view.resolve("Interface/AddOns/EsteriaShell")).toString().equals("/esteria-data/Interface/AddOns/EsteriaShell")
+            && Files.readSymbolicLink(view.resolve("Interface/AddOns/MyAddon")).toString().equals("/esteria-data/Interface/AddOns/MyAddon"),
+            "each AddOn folder is linked whole");
+        try (java.util.stream.Stream<Path> entries = Files.list(view.resolve("Interface/AddOns"))) {
+            check(entries.count() == 2, "no Blizzard, hidden or loose file entries among the AddOns");
+        }
+        try (java.util.stream.Stream<Path> entries = Files.list(view.resolve("Interface"))) {
+            check(entries.count() == 1, "nothing else from Interface (GlueXML) enters the view");
+        }
+        new ClientLaunchView(work).prepare(stock, RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED);
+        check(!Files.exists(work.resolve("launch").resolve(stock.generation).resolve("Interface"), LinkOption.NOFOLLOW_LINKS), "the stock view keeps loose AddOns out");
+        check(new ClientLaunchView(work).prepare(ClientLaunchView.Plan.withLooseAddOns(provider, client, data, generation), RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED).alreadyPrepared,
+            "the next Esteria start reuses its view");
+
+        List<ProotLaunch.Mount> plain = ProotLaunch.linkedLaunchMounts(data, "/esteria-data"),
+            withAddOns = ProotLaunch.linkedLaunchMounts(data, "/esteria-data", true);
+        check(plain.size() == 1 && withAddOns.size() == 2 && withAddOns.get(1).destination.equals("/esteria-data/Interface")
+            && withAddOns.get(1).source.equals(clientRoot.toRealPath().resolve("Interface")), "the Esteria game also binds the folder's Interface");
+        // An AddOn removed after linking only shows as missing in the client's AddOn list.
+        Path removed = clientRoot.resolve("Interface/AddOns/MyAddon"), parked = clientRoot.resolve("MyAddon-parked");
+        Files.move(removed, parked);
+        linked.verifyLaunchAvailable(null);
+        check(ProotLaunch.linkedLaunchMounts(data, "/esteria-data", true).size() == 2, "a removed AddOn does not block the launch");
+        Files.move(parked, removed);
     }
 
     /**

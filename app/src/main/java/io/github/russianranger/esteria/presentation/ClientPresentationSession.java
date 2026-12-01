@@ -322,7 +322,7 @@ public final class ClientPresentationSession implements AutoCloseable {
             command.addAll(clientModeArguments(provider.localLoginArguments(),view.view.directory,localLogin));
             Map<String,String> environment=clientEnvironment(wineEnvironment(),view.plan.environment(),
                     io.github.russianranger.esteria.BuildConfig.CONTENT_PROFILE,localLogin);
-            List<ProotLaunch.Mount> mounts=clientMounts(view.importedData,shaders.shaders,prepared.bridgeRoot);
+            List<ProotLaunch.Mount> mounts=clientMounts(view.importedData,view.plan.looseAddOns,shaders.shaders,prepared.bridgeRoot);
             if(turnip!=null) {
                 turnip.requireWineArchive(prepared.runtime.archiveSha256());Path driver=turnip.current();
                 if(driver==null)throw new IOException("Selected Turnip generation is not prepared");
@@ -359,13 +359,13 @@ public final class ClientPresentationSession implements AutoCloseable {
     /** The Wine process itself opens the selected ALSA configuration/plugin.
      * Bind the verified bridge generation for it as well as the X11 helpers;
      * a bind in another PRoot process is not visible to this client. */
-    private static List<ProotLaunch.Mount> clientMounts(Path importedData,Path shaders,Path bridgeRoot)throws IOException {
+    private static List<ProotLaunch.Mount> clientMounts(Path importedData,boolean looseAddOns,Path shaders,Path bridgeRoot)throws IOException {
         List<ProotLaunch.Mount> mounts=new ArrayList<>();
         mounts.add(new ProotLaunch.Mount(importedData,"/esteria-data"));
-        // A linked client folder's Data and Fonts are bound over their empty mount points; the
-        // launch view still links only selected files. This also refuses to start when the card
-        // or folder is missing or a linked file has changed.
-        mounts.addAll(ProotLaunch.linkedLaunchMounts(importedData,"/esteria-data"));
+        // A linked client folder's Data and Fonts (and Interface, when the view links its AddOns) are
+        // bound over their empty mount points; the launch view decides what the client sees. This
+        // also refuses to start when the card or folder is missing or a linked archive has changed.
+        mounts.addAll(ProotLaunch.linkedLaunchMounts(importedData,"/esteria-data",looseAddOns));
         mounts.add(new ProotLaunch.Mount(shaders,"/esteria-shaders"));
         mounts.add(new ProotLaunch.Mount(bridgeRoot,GuestBridgeSetup.guestMount()));
         return mounts;

@@ -307,7 +307,8 @@ public final class GameSession {
             database=ServerDatabaseService.start(context,root,esteria.server);
             long databaseDeadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(3);
             ShaderSetup.Result shaders=ShaderSetup.requireCurrent(context,root,esteria.wine,esteria.shaderTools,esteria.shaders,updates,stop);
-            ClientLaunchSetup.Prepared view=ClientLaunchSetup.prepareUnderOwnedLease(context,root,client,leases.client,updates,stop);
+            // Esteria's own UI includes AddOns kept loose in the client folder, as on Windows.
+            ClientLaunchSetup.Prepared view=ClientLaunchSetup.prepareUnderOwnedLease(context,root,client,leases.client,true,updates,stop);
             if(view==null||!view.plan.importedGeneration.equals(shaders.importGeneration))
                 throw new IOException("Current client data and shaders differ; prepare the Esteria client again");
             check(stop);updates.update("game-database-starting","",0,-1);

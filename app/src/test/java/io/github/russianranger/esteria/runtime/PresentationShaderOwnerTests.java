@@ -242,9 +242,9 @@ public final class PresentationShaderOwnerTests {
             Path loader=Files.writeString(root.resolve("loader"),"TEST_ONLY_NOT_EXECUTED");
             check(tracer.toFile().setExecutable(true)&&loader.toFile().setExecutable(true),"Host executable fixture permission");
             Path endpoints=Files.createDirectory(root.resolve("io")),x11=Files.createDirectory(root.resolve("x11"));
-            Method method=ClientPresentationSession.class.getDeclaredMethod("clientMounts",Path.class,Path.class,Path.class);
+            Method method=ClientPresentationSession.class.getDeclaredMethod("clientMounts",Path.class,boolean.class,Path.class,Path.class);
             method.setAccessible(true);
-            @SuppressWarnings("unchecked") List<ProotLaunch.Mount> mounts=(List<ProotLaunch.Mount>)method.invoke(null,data,shaders,bridge);
+            @SuppressWarnings("unchecked") List<ProotLaunch.Mount> mounts=(List<ProotLaunch.Mount>)method.invoke(null,data,false,shaders,bridge);
             Map<String,String> presentation=X11SessionPlan.environment(987);
             WineRuntimeProfile wine=new WineRuntimeProfile(Map.of(WineRuntimeProfile.PRIVATE_PE_COPY,"1"));
             Method compose=ClientPresentationSession.class.getDeclaredMethod("clientEnvironment",Map.class,Map.class,String.class,boolean.class);

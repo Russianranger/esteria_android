@@ -82,12 +82,26 @@ public final class ProotLaunch {
      * the exact {@link #linkedMounts}.
      */
     public static List<Mount> linkedLaunchMounts(Path data, String guestData) throws IOException {
+        return linkedLaunchMounts(data, guestData, false);
+    }
+    /**
+     * {@link #linkedLaunchMounts(Path, String)} for a launch view that also links the folder's loose
+     * AddOn folders ({@link LinkedClient#addOnEntry}): the folder's Interface is bound too, while it
+     * is there. The view links only AddOn folders out of it, so the client cannot reach anything else
+     * there; an AddOn removed since the link shows as missing in the client's AddOn list.
+     */
+    public static List<Mount> linkedLaunchMounts(Path data, String guestData, boolean addOns) throws IOException {
         LinkedClient linked = LinkedClient.forData(data);
         if (linked == null) return Collections.emptyList();
         linked.verifyLaunchAvailable(null);
         List<Mount> mounts = new ArrayList<>();
         for (String entry : linked.launchEntries()) mounts.add(Mount.linked(linked.host(entry), guestData + "/" + entry));
         if (mounts.isEmpty()) throw new IOException("The linked client folder has no Data folder to launch");
+        if (addOns && !linked.addOnFolders().isEmpty()) {
+            String folder = linked.addOnFolders().first(), top = folder.substring(0, folder.indexOf('/'));
+            Path host = linked.host(top);
+            if (Files.isDirectory(host, LinkOption.NOFOLLOW_LINKS)) mounts.add(Mount.linked(host, guestData + "/" + top));
+        }
         return mounts;
     }
     /** Mutable private IPC only; each process still has separate /tmp and logs. */

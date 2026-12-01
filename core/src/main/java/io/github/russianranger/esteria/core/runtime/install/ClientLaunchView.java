@@ -46,10 +46,25 @@ public final class ClientLaunchView {
          * may remain in the immutable import without entering the launch view. */
         public static Plan stock(Path clientRoot, RuntimePackagePlan client, Path importedRoot,
                                  String importedGeneration) throws IOException {
-            return new Plan(clientRoot,client,importedRoot,importedGeneration,null,true);
+            return new Plan(clientRoot,client,importedRoot,importedGeneration,null,true,false);
         }
+        /**
+         * {@link #stock} that also loads a linked folder's loose AddOns: each AddOn folder under
+         * Interface/AddOns is linked whole, except Blizzard's ({@link io.github.russianranger.esteria.core.importer.LinkedClient#addOnEntry}).
+         * The UI itself still comes from the MPQs. An imported copy keeps its AddOns out of the view.
+         */
+        public static Plan withLooseAddOns(Path clientRoot, RuntimePackagePlan client, Path importedRoot,
+                                           String importedGeneration) throws IOException {
+            return new Plan(clientRoot,client,importedRoot,importedGeneration,null,true,true);
+        }
+        /** Whether this view links a linked folder's loose AddOns, which the game then binds too. */
+        public final boolean looseAddOns;
         private Plan(Path clientRoot, RuntimePackagePlan client, Path importedRoot, String importedGeneration,
                      ClientUiStore.Selection ui, boolean stockArchiveUi) throws IOException {
+            this(clientRoot,client,importedRoot,importedGeneration,ui,stockArchiveUi,false);
+        }
+        private Plan(Path clientRoot, RuntimePackagePlan client, Path importedRoot, String importedGeneration,
+                     ClientUiStore.Selection ui, boolean stockArchiveUi, boolean addOns) throws IOException {
             this.ui=ui;
             this.clientRoot=existingDirectory(clientRoot);this.importedRoot=existingDirectory(importedRoot);
             // A linked client's files stay in its folder; list them there, filtered to its selection.
@@ -126,6 +141,7 @@ public final class ClientLaunchView {
                     configuration.add(directory+"/realmlist.wtf");configuration.add(directory+"/realmlistbn.wtf");
                 }
             }
+            looseAddOns=addOns&&view.isLinked()&&rootEntries.containsKey("interface")&&linkedAddOns(view.linked,folded);
             for(Path path:rootEntries.values()) {
                 String name=path.getFileName().toString();
                 if(name.matches("(?i)Esteria[A-Za-z0-9_.-]*\\.bin")) {
@@ -147,7 +163,29 @@ public final class ClientLaunchView {
             for(String directory:directories)id.append("d\t").append(directory).append('\n');
             for(Map.Entry<String,String> link:links.entrySet())id.append("l\t").append(link.getKey()).append('\t').append(link.getValue()).append('\n');
             generation=RuntimeFiles.hashText(id.toString());
-            layoutSummary=view.isLinked()?view.linked.launchSummary():null;
+            int addOnCount=looseAddOns?view.linked.addOnFolders().size():0;
+            layoutSummary=!view.isLinked()?null:view.linked.launchSummary()
+                +(looseAddOns?"; "+addOnCount+(addOnCount==1?" AddOn folder":" AddOn folders")+" linked whole":"");
+        }
+        /**
+         * Links each loose AddOn folder of a linked client into Interface/AddOns, a folder of the view's
+         * own, so the client finds them as it does on Windows. The client moves loose Blizzard AddOns
+         * aside at every start; those, and anything else in Interface, stay out. Returns whether any
+         * AddOn was linked.
+         */
+        private boolean linkedAddOns(io.github.russianranger.esteria.core.importer.LinkedClient linked,Set<String> folded)throws IOException {
+            boolean any=false;
+            for(String folder:linked.addOnFolders()) {
+                String name=folder.substring(folder.lastIndexOf('/')+1),viewName="Interface/AddOns/"+name;
+                safeRelative(viewName);
+                if(directories.add("Interface"))RuntimeFiles.require(folded.add("interface"),"Imported data has case-colliding paths");
+                if(directories.add("Interface/AddOns"))RuntimeFiles.require(folded.add("interface/addons"),"Imported data has case-colliding paths");
+                RuntimeFiles.require(links.size()<MAX_ENTRIES,"Linked client launch view exceeds its bound");
+                RuntimeFiles.require(folded.add(viewName.toLowerCase(Locale.ROOT)),"Linked client AddOns have case-colliding names");
+                links.put(viewName,"/esteria-data/"+folder);
+                any=true;
+            }
+            return any;
         }
         /** How a linked folder's view is laid out ({@link io.github.russianranger.esteria.core.importer.LinkedClient#launchSummary}), for the launcher log; null for an import. */
         public final String layoutSummary;

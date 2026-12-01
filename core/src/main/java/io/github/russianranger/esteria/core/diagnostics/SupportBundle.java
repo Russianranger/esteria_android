@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.List;
 import java.util.Set;
 import java.util.Map;
 import java.util.zip.ZipEntry;
@@ -18,7 +19,9 @@ import java.util.zip.ZipOutputStream;
 public final class SupportBundle {
     private SupportBundle() { }
     public static final int MAX_LOG_BYTES = 64 * 1024;
-    public static final int MAX_LOG_FILES = 5 + SupportLogSelection.MAX_NAMES;
+    /** The client's own interface, extension and graphics logs (Logs/GlueXML.log and so on), tails only. */
+    public static final List<String> CLIENT_LOGS = List.of("GlueXML.log", "FrameXML.log", "Extensions.log", "gx.log", "RetailAssets.log");
+    public static final int MAX_LOG_FILES = 5 + 5 + SupportLogSelection.MAX_NAMES;
     public static final int MAX_FACTS = 256;
     public static final int MAX_METADATA_BYTES = 256 * 1024;
     public static String redact(String value) {

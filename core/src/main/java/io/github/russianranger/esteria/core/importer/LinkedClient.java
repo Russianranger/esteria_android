@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -219,6 +220,53 @@ public final class LinkedClient {
         for (Map.Entry<String, Integer> folder : whole.entrySet()) {
             if (shown++ == 16) { text.append(", and ").append(whole.size() - 16).append(" more"); break; }
             text.append(shown == 1 ? ": " : ", ").append(folder.getKey()).append(" (").append(folder.getValue()).append(folder.getValue() == 1 ? " file)" : " files)");
+        }
+        return text.toString();
+    }
+
+    /**
+     * The AddOn folder a selected file under {@code Interface/AddOns} belongs to, which a launch view
+     * that loads loose AddOns links whole, or null. Blizzard folders are left out: at every start the
+     * client moves loose Blizzard AddOns aside (renaming them and deleting older renamed copies),
+     * which through a link would change the linked folder. Files directly in AddOns are not AddOns.
+     */
+    public static String addOnEntry(String path) {
+        String[] parts = path.split("/", -1);
+        if (parts.length < 4 || !parts[0].equalsIgnoreCase("Interface") || !parts[1].equalsIgnoreCase("AddOns")) return null;
+        String name = parts[2];
+        if (name.isEmpty() || name.startsWith(".") || name.toLowerCase(java.util.Locale.ROOT).startsWith("blizzard")) return null;
+        return parts[0] + "/" + parts[1] + "/" + name;
+    }
+
+    /** The loose AddOn folders in the selection ({@link #addOnEntry}), with their recorded names. */
+    public SortedSet<String> addOnFolders() {
+        SortedSet<String> folders = new TreeSet<>();
+        for (String name : files.keySet()) {
+            String folder = addOnEntry(name);
+            if (folder != null) folders.add(folder);
+        }
+        return folders;
+    }
+
+    /**
+     * The selection's top-level entries with their file counts, largest first (at most 24), from the
+     * journal alone: for the support bundle, which keeps the folder's own path out.
+     */
+    public String topLevelSummary() {
+        Map<String, Integer> counts = new TreeMap<>();
+        for (String name : files.keySet()) counts.merge(top(name), 1, Integer::sum);
+        List<Map.Entry<String, Integer>> entries = new ArrayList<>(counts.entrySet());
+        entries.sort((a, b) -> {
+            int larger = Integer.compare(b.getValue(), a.getValue());
+            return larger != 0 ? larger : a.getKey().compareTo(b.getKey());
+        });
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < entries.size(); i++) {
+            if (i == 24) { text.append(", and ").append(entries.size() - 24).append(" more"); break; }
+            Map.Entry<String, Integer> entry = entries.get(i);
+            if (i > 0) text.append(", ");
+            text.append(entry.getKey());
+            if (directories.contains(entry.getKey())) text.append(" (").append(entry.getValue()).append(entry.getValue() == 1 ? " file)" : " files)");
         }
         return text.toString();
     }

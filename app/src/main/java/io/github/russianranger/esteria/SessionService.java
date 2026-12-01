@@ -1663,6 +1663,8 @@ public final class SessionService extends Service {
                     facts.put("import.client.linkedBinds",String.valueOf(clientView.linked.binds().size()));
                     facts.put("import.client.linkedFiles",String.valueOf(clientView.linked.fileNames().size()));
                     facts.put("import.client.launchLayout",clientView.linked.launchSummary());
+                    facts.put("import.client.topLevel",clientView.linked.topLevelSummary());
+                    facts.put("import.client.looseAddOnFolders",Integer.toString(clientView.linked.addOnFolders().size()));
                     // The launch check: the full check reads every file and kept large exports waiting minutes.
                     facts.put("import.client.linkedAvailableScope","launch");
                     try{clientView.requireLaunchAvailable(null);facts.put("import.client.linkedAvailable","true");}
@@ -1878,6 +1880,10 @@ public final class SessionService extends Service {
         Map<String, Path> logs = new LinkedHashMap<>();
         for (String name : new String[]{"launcher", "database", "authserver", "worldserver", "client"})
             logs.put(name + ".log", root.resolve("state/logs/" + name + ".log"));
+        // The client's own logs (interface load errors, extensions, graphics), behind the launch
+        // view's Logs link in this profile's client state. Chat and combat logs stay out.
+        for (String name : SupportBundle.CLIENT_LOGS)
+            logs.put("client." + name, root.resolve("state/client-work/client-state/Logs/" + name));
         // Revalidate every selected path against current filesystem metadata at
         // export, including ancestor links. Persisted metadata grants no open lease.
         synchronized(selectedLogs) {
