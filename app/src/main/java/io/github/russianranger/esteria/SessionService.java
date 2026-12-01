@@ -1678,6 +1678,7 @@ public final class SessionService extends Service {
                     facts.put("import.client.launchLayout",clientView.linked.launchSummary());
                     facts.put("import.client.topLevel",clientView.linked.topLevelSummary());
                     facts.put("import.client.looseAddOnFolders",Integer.toString(clientView.linked.addOnFolders().size()));
+                    facts.put("import.client.looseAddOns",looseAddOnNames(clientView.linked.addOnFolders()));
                     // The launch check: the full check reads every file and kept large exports waiting minutes.
                     facts.put("import.client.linkedAvailableScope","launch");
                     try{clientView.requireLaunchAvailable(null);facts.put("import.client.linkedAvailable","true");}
@@ -1930,6 +1931,16 @@ public final class SessionService extends Service {
         }
     }
     private static String optionalMetric(java.util.OptionalLong value){return value.isPresent()?Long.toString(value.getAsLong()):"unavailable";}
+    /** The linked folder's loose AddOns by folder name (under Interface/AddOns), at most 60 and 2000 characters. */
+    static String looseAddOnNames(java.util.Collection<String> folders){
+        StringBuilder names=new StringBuilder();int listed=0;
+        for(String folder:folders){
+            String name=folder.substring(folder.lastIndexOf('/')+1);
+            if(listed==60||names.length()+name.length()+2>2000){names.append(names.length()==0?"":", ").append("and ").append(folders.size()-listed).append(" more");break;}
+            names.append(names.length()==0?"":", ").append(name);listed++;
+        }
+        return names.toString();
+    }
     @SuppressLint("ApplySharedPref") // Keep fixed log selection with the retained operation's recovery state.
     private void rememberLogs(Map<String,Path> fixed) {
         synchronized(selectedLogs) {

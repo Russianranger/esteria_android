@@ -322,6 +322,7 @@ public final class ClientPresentationSession implements AutoCloseable {
             command.addAll(clientModeArguments(provider.localLoginArguments(),view.view.directory,localLogin));
             Map<String,String> environment=clientEnvironment(wineEnvironment(),view.plan.environment(),
                     io.github.russianranger.esteria.BuildConfig.CONTENT_PROFILE,localLogin);
+            if(provider.esteria())environment.putAll(ESTERIA_CLIENT_DIAGNOSTICS);
             List<ProotLaunch.Mount> mounts=clientMounts(view.importedData,view.plan.looseAddOns,shaders.shaders,prepared.bridgeRoot);
             if(turnip!=null) {
                 turnip.requireWineArchive(prepared.runtime.archiveSha256());Path driver=turnip.current();
@@ -337,6 +338,13 @@ public final class ClientPresentationSession implements AutoCloseable {
     }
     public int frameCap(){return frameCap;}
     public Map<String,String> presentationFacts(){return surface == null ? Map.of() : surface.presentationFacts();}
+    /** The Esteria client's stall watch and interface load trace (wowdecomp_esteria Tools/WowClient/stall_watch.cpp):
+     * after 15 s without progress on its main thread it writes Logs/WowClient_stall.log (where it is, native and
+     * Lua stacks); a Lua script that keeps it busy for 60 s is stopped with a Lua error so the interface goes on
+     * loading; Logs/UILoad.log records each interface stage, add-on and file as it loads. Both logs are in the
+     * support bundle. The stock client ignores these variables. */
+    static final Map<String,String> ESTERIA_CLIENT_DIAGNOSTICS=Map.of(
+            "WOWCLIENT_STALL_WATCH","15","WOWCLIENT_STALL_ABORT","60","WOWCLIENT_UI_TRACE","1");
     private static Map<String,String> clientEnvironment(Map<String,String> presentation,Map<String,String> view,
             String contentProfile,boolean localLogin) {
         Map<String,String> environment=new java.util.TreeMap<>(presentation);

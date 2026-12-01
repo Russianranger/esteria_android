@@ -19,9 +19,11 @@ import java.util.zip.ZipOutputStream;
 public final class SupportBundle {
     private SupportBundle() { }
     public static final int MAX_LOG_BYTES = 64 * 1024;
-    /** The client's own interface, extension and graphics logs (Logs/GlueXML.log and so on), tails only. */
-    public static final List<String> CLIENT_LOGS = List.of("GlueXML.log", "FrameXML.log", "Extensions.log", "gx.log", "RetailAssets.log");
-    public static final int MAX_LOG_FILES = 5 + 5 + SupportLogSelection.MAX_NAMES;
+    /** The client's own interface, extension and graphics logs (Logs/GlueXML.log and so on), tails only;
+     * UILoad.log is the Esteria client's interface load trace, WowClient_stall.log its stall watch reports. */
+    public static final List<String> CLIENT_LOGS = List.of("GlueXML.log", "FrameXML.log", "Extensions.log", "gx.log", "RetailAssets.log",
+            "UILoad.log", "WowClient_stall.log");
+    public static final int MAX_LOG_FILES = 5 + 7 + SupportLogSelection.MAX_NAMES;
     public static final int MAX_FACTS = 256;
     public static final int MAX_METADATA_BYTES = 256 * 1024;
     public static String redact(String value) {
