@@ -242,9 +242,15 @@ public final class PresentationShaderOwnerTests {
             Path loader=Files.writeString(root.resolve("loader"),"TEST_ONLY_NOT_EXECUTED");
             check(tracer.toFile().setExecutable(true)&&loader.toFile().setExecutable(true),"Host executable fixture permission");
             Path endpoints=Files.createDirectory(root.resolve("io")),x11=Files.createDirectory(root.resolve("x11"));
-            Method method=ClientPresentationSession.class.getDeclaredMethod("clientMounts",Path.class,boolean.class,Path.class,Path.class);
+            Method method=ClientPresentationSession.class.getDeclaredMethod("clientMounts",Path.class,boolean.class,Path.class,Path.class,Path.class);
             method.setAccessible(true);
-            @SuppressWarnings("unchecked") List<ProotLaunch.Mount> mounts=(List<ProotLaunch.Mount>)method.invoke(null,data,false,shaders,bridge);
+            @SuppressWarnings("unchecked") List<ProotLaunch.Mount> mounts=(List<ProotLaunch.Mount>)method.invoke(null,data,false,null,shaders,bridge);
+            check(mounts.stream().noneMatch(mount->mount.destination.equals("/esteria-addons")),"No bundled AddOn bind without bundled AddOns in the view");
+            // The Esteria view's bundled AddOns (ConsolePort and its setup) are one more provider bind.
+            Path addOns=Files.createDirectory(root.resolve("addons"));
+            @SuppressWarnings("unchecked") List<ProotLaunch.Mount> esteria=(List<ProotLaunch.Mount>)method.invoke(null,data,false,addOns,shaders,bridge);
+            check(esteria.size()==mounts.size()+1&&esteria.stream().anyMatch(mount->mount.destination.equals("/esteria-addons")&&mount.source.equals(addOns)&&!mount.linked),
+                "Bundled AddOns are bound at /esteria-addons");
             Map<String,String> presentation=X11SessionPlan.environment(987);
             WineRuntimeProfile wine=new WineRuntimeProfile(Map.of(WineRuntimeProfile.PRIVATE_PE_COPY,"1"));
             Method compose=ClientPresentationSession.class.getDeclaredMethod("clientEnvironment",Map.class,Map.class,String.class,boolean.class);
@@ -280,6 +286,8 @@ public final class PresentationShaderOwnerTests {
                 check(actual!=null&&actual.startsWith(bridge)&&Files.isRegularFile(actual),"Wine ALSA path must resolve through its own verified provider bind: "+guest);
             }
             check(argv.contains(bridge+":"+GuestBridgeSetup.guestMount()+"!"),"Bridge bind cannot dereference a guest destination link");
+            List<String> withAddOns=ProotLaunch.create(tracer,loader,rootfs,work,temporary,logs,command,presentation,esteria,bindings).arguments;
+            check(withAddOns.contains(addOns+":/esteria-addons!"),"Bundled AddOn bind cannot dereference a guest destination link");
             check(!argv.contains(root+":/esteria-bridges!"),"Only the bridge provider is exposed, never the application root");
         } finally { remove(root); }
     }
