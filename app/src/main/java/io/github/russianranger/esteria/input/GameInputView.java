@@ -34,6 +34,16 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
     private final Events events;
     private final InputManager inputs;
     private int frameWidth, frameHeight, controller = -1, touch = -1;
+    /** A second finger within this time of the first makes a scroll, so the first never clicks. */
+    private static final long TOUCH_SETTLE_MS = 80;
+    /** Finger travel per mouse-wheel notch while two fingers scroll. */
+    private static final float SCROLL_STEP_DP = 24;
+    private final int touchSlop;
+    private boolean touchPressed, scrolling;
+    private float touchDownX, touchDownY, scrollY, scrollTravel;
+    private final Runnable pressTouch = () -> {
+        if (touch >= 0 && !touchPressed && !scrolling && controlsReady()) pressTouchAt(touchDownX, touchDownY);
+    };
     private boolean attached, ticking, failed, keyboard, surfaceReady, writerAttached, sessionPaused;
     private boolean keyboardRequested, imeWasVisible;
     private final ViewTreeObserver.OnPreDrawListener observeIme = () -> { refreshImeVisibility(); return true; };
@@ -45,7 +55,8 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
         this.presentation = presentation; this.events = events;
         inputs = (InputManager)context.getSystemService(Context.INPUT_SERVICE);
         setFocusable(true); setFocusableInTouchMode(true);
-        setContentDescription("Game display. Controller Y switches between camera and pointer controls.");
+        setContentDescription("Game display. Controller Y switches between camera and pointer controls; drag two fingers to scroll.");
+        touchSlop = android.view.ViewConfiguration.get(context).getScaledTouchSlop();
         getHolder().addCallback(this);
     }
     public void setLookPercent(int percent){router.setLookPercent(percent);}
@@ -85,7 +96,7 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
     }
     private void detachPresentation() { writerAttached = false; presentation.detach(); }
     private void neutralize(boolean cancelKeyboard) {
-        stopTick(); touch = -1;
+        stopTick(); endTouch();
         if (cancelKeyboard) invalidateKeyboard();
         act(router::release);
     }
@@ -199,7 +210,7 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
         if (controller == id) return true;
         if (controller != -1) {
             if (!act(router::release)) return false;
-            touch = -1;
+            endTouch();
         }
         controller = id; return true;
     }
@@ -265,18 +276,91 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
         }
         return super.dispatchKeyEvent(event);
     }
+    /**
+     * One finger is the left mouse button where it touches. Two fingers dragged up or down turn the
+     * mouse wheel under them (the Thor has no wheel, and some lists, such as the classless window's
+     * class list, scroll only with one). The first finger's button waits {@link #TOUCH_SETTLE_MS}
+     * for a second finger, or until the finger moves, so a scroll never clicks what it starts on.
+     */
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if (!controlsReady()) return false;
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) { requestFocus(); touch = event.getPointerId(0); }
-        if (action == MotionEvent.ACTION_CANCEL) { touch = -1; return act(router::release); }
-        int index = event.findPointerIndex(touch);
-        if (index < 0) return true;
-        boolean down = action != MotionEvent.ACTION_UP &&
-                !(action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == touch);
-        boolean result = act(() -> router.touch(event.getX(index), event.getY(index), getWidth(), getHeight(), frameWidth, frameHeight, down));
-        if (!down) { touch = -1; performClick(); }
+        if (!controlsReady()) { endTouch(); return false; }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                requestFocus(); endTouch();
+                touch = event.getPointerId(0);
+                touchDownX = event.getX(0); touchDownY = event.getY(0);
+                // The pointer moves there now; the button goes down once no second finger follows.
+                boolean moved = act(() -> router.touch(touchDownX, touchDownY, getWidth(), getHeight(), frameWidth, frameHeight, false));
+                postDelayed(pressTouch, TOUCH_SETTLE_MS);
+                return moved;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (touch >= 0 && !touchPressed && !scrolling && event.getPointerCount() == 2) {
+                    removeCallbacks(pressTouch);
+                    scrolling = true; scrollY = averageY(event); scrollTravel = 0;
+                }
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                if (scrolling) return scroll(event);
+                int index = event.findPointerIndex(touch);
+                if (index < 0) return true;
+                float x = event.getX(index), y = event.getY(index);
+                if (!touchPressed) {
+                    float dx = x - touchDownX, dy = y - touchDownY;
+                    if (dx * dx + dy * dy <= touchSlop * touchSlop) return true;
+                    // A drag: the button goes down where the finger did, then follows it.
+                    removeCallbacks(pressTouch);
+                    if (!pressTouchAt(touchDownX, touchDownY)) return false;
+                }
+                return act(() -> router.touch(x, y, getWidth(), getHeight(), frameWidth, frameHeight, true));
+            }
+            case MotionEvent.ACTION_POINTER_UP:
+                if (scrolling || touch < 0 || event.getPointerId(event.getActionIndex()) != touch) return true;
+                return releaseTouch(event, event.getActionIndex());
+            case MotionEvent.ACTION_UP:
+                if (scrolling || touch < 0) { endTouch(); return true; }    // a scroll never clicks
+                return releaseTouch(event, 0);
+            case MotionEvent.ACTION_CANCEL:
+                endTouch(); return act(router::release);
+            default:
+                return true;
+        }
+    }
+    /** A tap shorter than the settle time presses and releases at once. */
+    private boolean releaseTouch(MotionEvent event, int index) {
+        removeCallbacks(pressTouch);
+        float x = event.getX(index), y = event.getY(index);
+        boolean result = (touchPressed || pressTouchAt(touchDownX, touchDownY))
+                && act(() -> router.touch(x, y, getWidth(), getHeight(), frameWidth, frameHeight, false));
+        endTouch(); performClick();
         return result;
+    }
+    private boolean pressTouchAt(float x, float y) {
+        touchPressed = true;
+        return act(() -> router.touch(x, y, getWidth(), getHeight(), frameWidth, frameHeight, true));
+    }
+    private boolean scroll(MotionEvent event) {
+        if (event.getPointerCount() < 2) return true;
+        float x = averageX(event), y = averageY(event);
+        scrollTravel += y - scrollY; scrollY = y;
+        float step = SCROLL_STEP_DP * getResources().getDisplayMetrics().density;
+        int notches = (int)(scrollTravel / step);
+        if (notches == 0) return true;
+        scrollTravel -= notches * step;
+        // Fingers moving down pull the content down, showing what is above: the wheel turns up.
+        return act(() -> router.wheel(x, y, getWidth(), getHeight(), frameWidth, frameHeight, notches));
+    }
+    private void endTouch() {
+        removeCallbacks(pressTouch);
+        touch = -1; touchPressed = scrolling = false; scrollTravel = 0;
+    }
+    private static float averageX(MotionEvent event) {
+        float sum = 0; for (int i = 0; i < event.getPointerCount(); i++) sum += event.getX(i);
+        return sum / event.getPointerCount();
+    }
+    private static float averageY(MotionEvent event) {
+        float sum = 0; for (int i = 0; i < event.getPointerCount(); i++) sum += event.getY(i);
+        return sum / event.getPointerCount();
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public boolean onCheckIsTextEditor() { return true; }

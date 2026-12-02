@@ -190,6 +190,23 @@ public final class GameInputRouter {
         int next = desiredButtons();
         sink.pointer(px, py, next); mouseMask = next;
     }
+    /** At most this many wheel notches per call; each is two button events in the bounded input queue. */
+    public static final int MAX_WHEEL_NOTCHES = 6;
+    /**
+     * Mouse-wheel notches at a view position (a two-finger touch scroll): positive scrolls up (X11
+     * button 4), negative down (button 5); Wine turns both into WM_MOUSEWHEEL for the frame under the
+     * pointer. Buttons already held stay held.
+     */
+    public void wheel(float x, float y, int viewWidth, int viewHeight, int frameWidth, int frameHeight, int notches) throws IOException {
+        if (!Float.isFinite(x) || !Float.isFinite(y) || viewWidth <= 0 || viewHeight <= 0 || frameWidth <= 0 || frameHeight <= 0)
+            throw new IOException("Presentation geometry is unavailable");
+        if (notches == 0) return;
+        int steps = Math.min(MAX_WHEEL_NOTCHES, Math.abs(notches)), wheel = notches > 0 ? 8 : 16;
+        int mask = desiredButtons();
+        sink.pointer(frameCoordinate(x, viewWidth, frameWidth), frameCoordinate(y, viewHeight, frameHeight), mask);
+        mouseMask = mask;
+        for (int i = 0; i < steps; i++) { sink.buttons(mask | wheel); sink.buttons(mask); }
+    }
     private static int frameCoordinate(float coordinate, int viewSize, int frameSize) {
         if (viewSize == 1) return 0;
         float fraction = Math.max(0, Math.min(1, coordinate / (viewSize - 1)));

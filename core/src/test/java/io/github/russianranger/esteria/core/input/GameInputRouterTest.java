@@ -17,7 +17,8 @@ public final class GameInputRouterTest {
         }
         public void pointer(int x,int y,int mask){this.x=x;this.y=y;this.mask=mask;}
         public void relativeMotion(int dx,int dy){this.dx+=dx;this.dy+=dy;}
-        public void buttons(int mask){this.mask=mask;}
+        final List<Integer> buttonEvents=new ArrayList<>();
+        public void buttons(int mask){this.mask=mask;buttonEvents.add(mask);}
         public void releaseAll(){keys.clear();mask=0;releases++;}
     }
     static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
@@ -101,7 +102,23 @@ public final class GameInputRouterTest {
         check(sink.events.size()==8&&sink.events.get(0).equals("110:true"),"new connection does not inherit a cancelled draft");
         try{router.sticks(Float.NaN,0,0,0,0,0);throw new AssertionError("NaN accepted");}catch(IOException expected){}
         consolePortLayout();
+        wheelScroll();
         System.out.println("Controller/keyboard: movement, camera, mode, touch ownership, neutralization, ASCII/composition, atomic editor submission, queue refusal and late-callback checks passed");
+    }
+    /** A two-finger touch scroll: wheel notches at the fingers, X11 buttons 4 (up) and 5 (down), bounded per call. */
+    static void wheelScroll()throws IOException {
+        Sink sink=new Sink();GameInputRouter router=new GameInputRouter(sink);
+        router.wheel(399,199,400,200,800,400,-2);
+        check(sink.x==799&&sink.y==399&&sink.buttonEvents.equals(Arrays.asList(16,0,16,0))&&sink.mask==0,"two notches down at the fingers: "+sink.buttonEvents);
+        router.button(GameInputRouter.Button.LT,true);sink.buttonEvents.clear();
+        router.wheel(0,0,400,200,800,400,1);
+        check(sink.x==0&&sink.y==0&&sink.buttonEvents.equals(Arrays.asList(9,1))&&sink.mask==1,"a held button stays held while the wheel turns: "+sink.buttonEvents);
+        sink.buttonEvents.clear();router.wheel(0,0,400,200,800,400,100);
+        check(sink.buttonEvents.size()==2*GameInputRouter.MAX_WHEEL_NOTCHES,"wheel notches per call are bounded");
+        sink.buttonEvents.clear();router.wheel(0,0,400,200,800,400,0);
+        check(sink.buttonEvents.isEmpty(),"no notch, no event");
+        try{router.wheel(Float.NaN,0,400,200,800,400,1);throw new AssertionError("NaN wheel position accepted");}catch(IOException expected){}
+        try{router.wheel(0,0,0,200,800,400,1);throw new AssertionError("wheel without geometry accepted");}catch(IOException expected){}
     }
     /** The ConsolePort layout: one fixed key per button, WASD movement, mouse stick, stick clicks as mouse buttons. */
     static void consolePortLayout()throws IOException {
