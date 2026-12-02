@@ -49,6 +49,13 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
         getHolder().addCallback(this);
     }
     public void setLookPercent(int percent){router.setLookPercent(percent);}
+    /** Held input of the previous layout is released first. */
+    public void setLayout(GameInputRouter.Layout layout){
+        if(layout==null||router.layout()==layout)return;
+        act(()->router.setLayout(layout));
+    }
+    public GameInputRouter.Layout layout(){return router.layout();}
+    public boolean cursorMode(){return router.cursorMode();}
     public void frameSize(int width, int height) {
         if (width <= 0 || height <= 0 || width > 1280 || height > 768 || (long)width * height > 1280 * 720) {
             fail("Invalid game frame geometry"); return;

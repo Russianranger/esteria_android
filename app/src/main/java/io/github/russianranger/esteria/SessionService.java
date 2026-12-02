@@ -62,6 +62,7 @@ import io.github.russianranger.esteria.runtime.GuestBridgeSetup;
 import io.github.russianranger.esteria.runtime.ProotProcess;
 import io.github.russianranger.esteria.runtime.ClientRuntimeSetup;
 import io.github.russianranger.esteria.runtime.ClientLaunchSetup;
+import io.github.russianranger.esteria.runtime.ControllerAddOnsSetup;
 import io.github.russianranger.esteria.runtime.EsteriaProfileSetup;
 import io.github.russianranger.esteria.runtime.EsteriaServer;
 import io.github.russianranger.esteria.runtime.ServerDatabaseService;
@@ -845,6 +846,8 @@ public final class SessionService extends Service {
             heat.put("sustainedPerformance.applied",Boolean.toString(display.getBoolean("sustainedApplied",false)));
             heat.put("display.preferredModeHz",display.getString("preferredModeHz","none"));
             heat.put("display.surfaceFrameRateHint",display.getString("surfaceFrameRateHint","none"));
+            heat.put("controller.layout",display.getString("controllerLayoutApplied","classic"));
+            heat.put("controller.consolePortLinked",Boolean.toString(owner.consolePort()));
             owner.graphicsSettings().forEach((name,value)->heat.put("graphics."+name,value));
             String observed=new JSONObject(heat).toString();
             if(observed.length()<=8192)session.putString("lastSessionThermal",observed);
@@ -1233,8 +1236,12 @@ public final class SessionService extends Service {
             shaders[0]=prepareEsteriaClient(chosen,false);
         });
         if(cancelled.get())throw new RuntimeWork.CancelledException();
+        // ConsolePort and its setup join the client's own AddOns (prepareEsteriaClient installed them).
+        io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns=
+            ControllerAddOnsSetup.packaged()?new ControllerAddOnsSetup(this,root).bundled():null;
+        if(ControllerAddOnsSetup.packaged()&&addOns==null)throw new IOException("The controller AddOns are not prepared; start again");
         GameSession.EsteriaSetup setup=new GameSession.EsteriaSetup(new RuntimeSetup(this,root),ShaderToolsSetup.esteria(this,root),
-            shaders[0],new ServerRuntimeSetup(this,root),profile,world);
+            shaders[0],new ServerRuntimeSetup(this,root),profile,world,addOns);
         log("Esteria game starting world="+world.getFileName()+" shaders="+shaders[0].generation+" locale="+shaders[0].locale);
         GameSession.Handle owner=GameSession.beginEsteria(this,root,setup,ClientRuntimeSetup.esteria(this,root),new GuestBridgeSetup(this,root),
             new TurnipSetup(this,root),sessionEvents());
@@ -1272,6 +1279,11 @@ public final class SessionService extends Service {
             +" gameRuntimeQualified=false");
         installed=installRuntime("Preparing the Esteria shader translator…",tools::prepare);
         log("Esteria shader tools prepared generation="+installed.generation+" revision="+tools.revision()+" archiveSha256="+tools.archiveSha256());
+        if(ControllerAddOnsSetup.packaged()) {
+            ControllerAddOnsSetup addOns=new ControllerAddOnsSetup(this,root);
+            installed=installRuntime("Preparing the controller AddOns ("+addOns.label+")…",addOns::prepare);
+            log("Esteria controller AddOns prepared generation="+installed.generation+" label="+addOns.label+" archiveSha256="+addOns.archiveSha256());
+        }
         preparationProgress("esteria-client-shaders","",0,-1);
         status="Checking the Esteria client's shaders…";
         RuntimeWork.Progress progress=(phase,path,completed,total)->{
@@ -1612,6 +1624,7 @@ public final class SessionService extends Service {
         if(profile!=null&&!profile.isStock()) {
             facts.put("buildPin.esteriaServer",BuildConfig.ESTERIA_SERVER_REVISION);
             facts.put("buildPin.esteriaClient",BuildConfig.ESTERIA_CLIENT_REVISION);
+            facts.put("buildPin.controllerAddOns",ControllerAddOnsSetup.packaged()?BuildConfig.ESTERIA_CONTROLLER_ADDONS_SHA256:"none");
             facts.put("content.compatibility","The stock content check does not apply to the "+profile.label+" profile");
         } else {
             try { facts.put("content.compatibility",inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText()); }

@@ -79,6 +79,9 @@ on:
       - 'tools/acquire_esteria_bundle.py'
       - 'profiles/esteria/client-bundle.lock.json'
       - 'tools/esteria_client_bundle.py'
+      - 'profiles/esteria/controller-addons.lock.json'
+      - 'profiles/esteria/addons/**'
+      - 'tools/esteria_controller_addons.py'
 permissions:
   contents: read
   actions: read
@@ -181,7 +184,7 @@ jobs:
       actions: read
     env:
       # multi-profile test candidates advance over the published v29 so they can be signed as an in-place update.
-      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/multi-profile' && '42') || '29' }}
+      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/multi-profile' && '43') || '29' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -417,6 +420,16 @@ jobs:
           set -euo pipefail
           python3 tools/esteria_client_bundle.py acquire --output "$RUNNER_TEMP/esteria-client-bundle" | tee out/coherent-evidence/esteria-client-bundle.json
           echo "ESTERIA_CLIENT_BUNDLE_DIR=$RUNNER_TEMP/esteria-client-bundle" >> "$GITHUB_ENV"
+      - name: Build the pinned Esteria controller AddOns (ConsolePortLK and its setup)
+        if: github.ref == 'refs/heads/multi-profile' && hashFiles('profiles/esteria/controller-addons.lock.json') != ''
+        run: |
+          set -euo pipefail
+          # The release asset is downloaded and checked against its pinned size and SHA-256.
+          python3 -I tools/esteria_controller_addons.py build --output "$RUNNER_TEMP/esteria-controller-addons" \
+            | tee out/coherent-evidence/esteria-controller-addons.json
+          python3 -I tools/esteria_controller_addons.py java-manifest --bundle "$RUNNER_TEMP/esteria-controller-addons" \
+            > out/coherent-evidence/java-controller-addons.tsv
+          echo "ESTERIA_CONTROLLER_ADDONS_DIR=$RUNNER_TEMP/esteria-controller-addons" >> "$GITHUB_ENV"
       - name: Clean profile, test core behavior, compile native ARM64 and lint combined app
         run: |
           set -o pipefail
@@ -434,7 +447,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} 2>&1 | tee out/coherent-logs/gradle.log
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"} 2>&1 | tee out/coherent-logs/gradle.log
       - name: Exercise actual SDK signing and isolated package identities with an explicit disposable fixture key
         run: |
           umask 077
@@ -487,6 +500,13 @@ jobs:
               androidRuntimeQualified=False,localWorldReadinessQualified=False,gameplayQualified=False)
           (directory/'java-server-profile.json').write_text(json.dumps(proof,sort_keys=True,indent=2)+'\n')
           PY
+      - name: Install the controller AddOns with the app's runtime installer on a bounded Java heap
+        if: env.ESTERIA_CONTROLLER_ADDONS_DIR != ''
+        run: |
+          set -o pipefail
+          java -Xmx32m -cp core/build/classes/java/main:out/java-reference ServerArchiveInstallReference \
+            out/coherent-evidence/java-controller-addons.tsv "$ESTERIA_CONTROLLER_ADDONS_DIR/controller-addons.tar.gz" \
+            "$RUNNER_TEMP/controller-addons-java-store" | tee out/coherent-evidence/java-controller-addons.json
       - name: Verify every provider helper native ABI and selected source profile in the actual APK
         id: verified
         run: |
@@ -499,6 +519,9 @@ jobs:
           fi
           if [ -n "${ESTERIA_BUNDLE_DIR:-}" ]; then
             renderer_args+=(--esteria-bundle "$ESTERIA_BUNDLE_DIR")
+          fi
+          if [ -n "${ESTERIA_CONTROLLER_ADDONS_DIR:-}" ]; then
+            renderer_args+=(--esteria-controller-addons "$ESTERIA_CONTROLLER_ADDONS_DIR")
           fi
           python3 tools/verify_wine_cohort_apk.py "${renderer_args[@]}" \
             --apk app/build/outputs/apk/debug/app-debug.apk \
@@ -634,7 +657,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} 2>&1 | tee out/coherent-logs/gradle-release.log
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"} 2>&1 | tee out/coherent-logs/gradle-release.log
       - name: Verify release provider bytes and nondebug unsigned APK identity without a key
         id: release_verified
         run: |
@@ -648,6 +671,9 @@ jobs:
           fi
           if [ -n "${ESTERIA_BUNDLE_DIR:-}" ]; then
             renderer_args+=(--esteria-bundle "$ESTERIA_BUNDLE_DIR")
+          fi
+          if [ -n "${ESTERIA_CONTROLLER_ADDONS_DIR:-}" ]; then
+            renderer_args+=(--esteria-controller-addons "$ESTERIA_CONTROLLER_ADDONS_DIR")
           fi
           python3 tools/verify_wine_cohort_apk.py "${renderer_args[@]}" \
             --apk app/build/outputs/apk/release/app-release-unsigned.apk \

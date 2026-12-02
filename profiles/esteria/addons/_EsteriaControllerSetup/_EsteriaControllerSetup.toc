@@ -1,0 +1,8 @@
+## Interface: 30300
+## Title: Esteria |cff69ccf0Controller Setup|r
+## Notes: Sets ConsolePort up for the Esteria app's ConsolePort controller layout, so no calibration is needed.
+## Author: Esteria for Android
+## Version: 1
+## X-License: GPL-3.0-only
+
+Setup.lua

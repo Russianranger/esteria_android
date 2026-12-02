@@ -6,14 +6,32 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Set;
 
-/** Initial keyboard/mouse controller profile. Confined to the presentation UI thread. */
+/** Keyboard/mouse controller profiles. Confined to the presentation UI thread. */
 public final class GameInputRouter {
     public enum Button { A, B, X, Y, LB, RB, START, SELECT, L3, R3, UP, DOWN, LEFT, RIGHT, LT, RT }
+    /**
+     * CLASSIC: the built-in mapping (Y switches between camera and pointer controls).
+     * CONSOLEPORT: one fixed key per controller button, for the ConsolePort add-on, which binds
+     * them itself. The keys are WoWpadX's defaults with the shoulders as Xbox-layout triggers
+     * (LB, RB) and the triggers as modifiers (LT Shift, RT Ctrl); the Esteria controller setup
+     * add-on gives ConsolePort the same calibration ({@link #CONSOLEPORT_CALIBRATION}).
+     */
+    public enum Layout { CLASSIC, CONSOLEPORT }
     private static final int ESC = 0xff1b, TAB = 0xff09, UP = 0xff52, DOWN = 0xff54,
-            LEFT = 0xff51, RIGHT = 0xff53;
+            LEFT = 0xff51, RIGHT = 0xff53, SHIFT_L = 0xffe1, CONTROL_L = 0xffe3;
+    /** X11 keysym of F1; F2..F12 follow it. */
+    private static final int F1 = 0xffbe;
+    /**
+     * ConsolePort binding name → the WoW key this layout sends for it. Must match
+     * profiles/esteria/addons/_EsteriaControllerSetup/Setup.lua.
+     */
+    public static final String CONSOLEPORT_CALIBRATION =
+            "CP_R_UP=F9 CP_R_RIGHT=F10 CP_R_DOWN=F11 CP_R_LEFT=F12 CP_L_UP=F1 CP_L_RIGHT=F2 CP_L_DOWN=F3 CP_L_LEFT=F4 " +
+            "CP_X_LEFT=F5 CP_X_RIGHT=F6 CP_T1=F7 CP_T2=F8";
     private final InputSink sink;
     private final EnumSet<Button> held = EnumSet.noneOf(Button.class);
     private final Set<Integer> keys = new HashSet<>();
+    private Layout layout = Layout.CLASSIC;
     private boolean cursorMode, forward, backward, left, right, leftTrigger, rightTrigger;
     private boolean hatUp, hatDown, hatLeft, hatRight;
     private float cameraX, cameraY;
@@ -28,13 +46,20 @@ public final class GameInputRouter {
         if(percent!=75 && percent!=100 && percent!=150)throw new IllegalArgumentException("Unsupported stick sensitivity");
         lookPercent=percent;
     }
+    public Layout layout() { return layout; }
+    /** Releases everything held under the previous layout before switching. */
+    public void setLayout(Layout next) throws IOException {
+        if (next == null) throw new IllegalArgumentException("A controller layout is required");
+        if (next == layout) return;
+        release(); layout = next; cursorMode = false;
+    }
     /** Only deflected camera/pointer axes need integration on display frames. */
     public boolean hasStickMotion() { return cameraX != 0 || cameraY != 0; }
     public boolean cursorMode() { return cursorMode; }
     public void button(Button button, boolean down) throws IOException {
         boolean changed = down ? held.add(button) : held.remove(button);
         if (!changed) return;
-        if (button == Button.Y && down) {
+        if (layout == Layout.CLASSIC && button == Button.Y && down) {
             boolean next = !cursorMode;
             release(); cursorMode = next; held.add(Button.Y);
         }
@@ -62,10 +87,12 @@ public final class GameInputRouter {
         float normalized = (magnitude - .20f) / .80f;
         return Math.copySign(normalized * normalized, value);
     }
-    /** Frame-time integration prevents event frequency from changing camera speed. */
+    /** Frame-time integration prevents event frequency from changing camera speed. ConsolePort turns
+     * the camera or moves the pointer itself, so its layout uses one speed between the two. */
     public void step(double elapsedSeconds) throws IOException {
         if (!Double.isFinite(elapsedSeconds) || elapsedSeconds < 0) throw new IOException("Invalid input elapsed time");
-        double delta = Math.min(.05, elapsedSeconds), speed = (cursorMode ? 700 : 1000) * lookPercent / 100.0;
+        int base = layout == Layout.CONSOLEPORT ? 900 : cursorMode ? 700 : 1000;
+        double delta = Math.min(.05, elapsedSeconds), speed = base * lookPercent / 100.0;
         remainderX += cameraX * delta * speed; remainderY += cameraY * delta * speed;
         int dx = (int)remainderX, dy = (int)remainderY;
         remainderX -= dx; remainderY -= dy;
@@ -73,22 +100,34 @@ public final class GameInputRouter {
     }
     private void updateKeys() throws IOException {
         Set<Integer> next = new HashSet<>();
-        if (forward) next.add(cursorMode ? UP : (int)'w');
-        if (backward) next.add(cursorMode ? DOWN : (int)'s');
-        if (left) next.add(cursorMode ? LEFT : (int)'q');
-        if (right) next.add(cursorMode ? RIGHT : (int)'e');
-        if(hatUp)next.add(binding(Button.UP,cursorMode));
-        if(hatDown)next.add(binding(Button.DOWN,cursorMode));
-        if(hatLeft)next.add(binding(Button.LEFT,cursorMode));
-        if(hatRight)next.add(binding(Button.RIGHT,cursorMode));
+        boolean consolePort = layout == Layout.CONSOLEPORT;
+        if (forward) next.add(consolePort ? (int)'w' : cursorMode ? UP : (int)'w');
+        if (backward) next.add(consolePort ? (int)'s' : cursorMode ? DOWN : (int)'s');
+        if (left) next.add(consolePort ? (int)'a' : cursorMode ? LEFT : (int)'q');
+        if (right) next.add(consolePort ? (int)'d' : cursorMode ? RIGHT : (int)'e');
+        if(hatUp)next.add(binding(Button.UP));
+        if(hatDown)next.add(binding(Button.DOWN));
+        if(hatLeft)next.add(binding(Button.LEFT));
+        if(hatRight)next.add(binding(Button.RIGHT));
+        if (consolePort && leftTrigger) next.add(SHIFT_L);
+        if (consolePort && rightTrigger) next.add(CONTROL_L);
         for (Button button : held) {
-            int key = binding(button, cursorMode);
+            int key = binding(button);
             if (key != 0) next.add(key);
         }
-        for (int key : new HashSet<>(keys)) if (!next.contains(key)) { sink.key(key, false); keys.remove(key); }
-        for (int key : next) if (!keys.contains(key)) { sink.key(key, true); keys.add(key); }
+        // A modifier goes down before, and up after, the keys it modifies in the same change.
+        for (boolean modifiers : new boolean[]{false, true})
+            for (int key : new HashSet<>(keys))
+                if (!next.contains(key) && modifier(key) == modifiers) { sink.key(key, false); keys.remove(key); }
+        for (boolean modifiers : new boolean[]{true, false})
+            for (int key : next)
+                if (!keys.contains(key) && modifier(key) == modifiers) { sink.key(key, true); keys.add(key); }
     }
-    private static int binding(Button button, boolean cursor) {
+    private static boolean modifier(int key) { return key == SHIFT_L || key == CONTROL_L; }
+    private int binding(Button button) {
+        return layout == Layout.CONSOLEPORT ? consolePort(button) : classic(button, cursorMode);
+    }
+    private static int classic(Button button, boolean cursor) {
         switch (button) {
             case A: return cursor ? 0 : ' ';
             case B: return cursor ? ESC : '1';
@@ -106,8 +145,33 @@ public final class GameInputRouter {
             default: return 0;
         }
     }
+    /** L3 and R3 are the left and right mouse buttons ({@link #desiredButtons}). */
+    private static int consolePort(Button button) {
+        switch (button) {
+            case UP: return F1;          // CP_L_UP
+            case RIGHT: return F1 + 1;   // CP_L_RIGHT
+            case DOWN: return F1 + 2;    // CP_L_DOWN
+            case LEFT: return F1 + 3;    // CP_L_LEFT
+            case SELECT: return F1 + 4;  // CP_X_LEFT
+            case START: return F1 + 5;   // CP_X_RIGHT
+            case LB: return F1 + 6;      // CP_T1
+            case RB: return F1 + 7;      // CP_T2
+            case Y: return F1 + 8;       // CP_R_UP
+            case B: return F1 + 9;       // CP_R_RIGHT
+            case A: return F1 + 10;      // CP_R_DOWN
+            case X: return F1 + 11;      // CP_R_LEFT
+            case LT: return SHIFT_L;     // CP_M1
+            case RT: return CONTROL_L;   // CP_M2
+            default: return 0;
+        }
+    }
     private int desiredButtons() {
         int next = touchMask;
+        if (layout == Layout.CONSOLEPORT) {
+            if (held.contains(Button.L3)) next |= 1;
+            if (held.contains(Button.R3)) next |= 4;
+            return next;
+        }
         if (leftTrigger || held.contains(Button.LT) || (cursorMode && held.contains(Button.A))) next |= 1;
         if (rightTrigger || held.contains(Button.RT) || (!cursorMode && hasStickMotion())) next |= 4;
         return next;

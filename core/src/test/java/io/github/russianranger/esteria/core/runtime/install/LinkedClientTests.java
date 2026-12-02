@@ -57,11 +57,82 @@ public final class LinkedClientTests {
         customExecutablesAndArchivesLink();
         largeLooseDataLinksWholeFolders();
         looseAddOnsLinkWholeForEsteria();
+        bundledAddOnsJoinTheEsteriaView();
         System.out.println("Linked client host tests passed: in-place link without copy, shared-folder settings, re-link reuse, filtered stock view, "
             + "availability, PRoot binds, short game launch binds, launch view, helper mounts, unchanged imports, unused-copy removal, "
             + "large clients without size rules, whole-folder fallback, unusable server data left out, custom executables and archives, "
-            + "a launch view of a large loose Data tree with whole-folder links, and loose AddOns for the Esteria view; "
+            + "a launch view of a large loose Data tree with whole-folder links, loose AddOns for the Esteria view and its bundled AddOns; "
             + "synthetic headers only, no device storage or gameplay");
+    }
+
+    /**
+     * The Esteria profile carries ConsolePort and its controller setup as AddOns of the app's own, bound
+     * read-only at /esteria-addons and linked whole into the view's Interface/AddOns beside the folder's
+     * own. A folder that has its own ConsolePort keeps it: none of the bundled ConsolePort modules is
+     * mixed in, while the setup AddOn, a family of its own, is still linked. The stock view never
+     * links them.
+     */
+    private static void bundledAddOnsJoinTheEsteriaView() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/Esteria");
+        client(clientRoot);
+        write(clientRoot.resolve("Interface/AddOns/EsteriaShell/EsteriaShell.toc"), "## Interface: 30300\n".getBytes(StandardCharsets.UTF_8));
+        Path bundle = dir(temp.resolve("runtimes/esteria-controller-addons/rootfs"));
+        for (String name : Arrays.asList("ConsolePort", "ConsolePortBar", "_EsteriaControllerSetup"))
+            write(bundle.resolve(name).resolve(name + ".toc"), "## Interface: 30300\n".getBytes(StandardCharsets.UTF_8));
+        ClientLaunchView.BundledAddOns bundled = new ClientLaunchView.BundledAddOns(bundle,
+            Arrays.asList("ConsolePort", "ConsolePortBar", "_EsteriaControllerSetup"), "ConsolePortLK 1.5.0-rc2");
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        Path data = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        Path provider = temp.resolve("provider"), work = dir(temp.resolve("client-work"));
+        RuntimePackagePlan client = clientProvider(provider, "client-a");
+        String generation = data.getParent().getFileName().toString();
+        ClientLaunchView.Plan plain = ClientLaunchView.Plan.withLooseAddOns(provider, client, data, generation);
+        ClientLaunchView.Plan esteria = ClientLaunchView.Plan.withLooseAddOns(provider, client, data, generation, bundled);
+        check(plain.bundledAddOns == null && !plain.consolePort && esteria.bundledAddOns.equals(bundle) && esteria.consolePort
+            && esteria.bundledFolders.equals(Arrays.asList("ConsolePort", "ConsolePortBar", "_EsteriaControllerSetup"))
+            && !esteria.generation.equals(plain.generation), "the Esteria view links every bundled AddOn");
+        check(esteria.layoutSummary.endsWith("; 2 AddOn folders linked whole; bundled ConsolePortLK 1.5.0-rc2 linked (3 folders)"),
+            "the layout summary names the bundled AddOns: " + esteria.layoutSummary);
+        new ClientLaunchView(work).prepare(esteria, RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED);
+        Path view = work.resolve("launch").resolve(esteria.generation);
+        check(Files.readSymbolicLink(view.resolve("Interface/AddOns/ConsolePort")).toString().equals("/esteria-addons/ConsolePort")
+            && Files.readSymbolicLink(view.resolve("Interface/AddOns/_EsteriaControllerSetup")).toString().equals("/esteria-addons/_EsteriaControllerSetup")
+            && Files.readSymbolicLink(view.resolve("Interface/AddOns/EsteriaShell")).toString().equals("/esteria-data/Interface/AddOns/EsteriaShell"),
+            "bundled AddOns link to their mount, the folder's own to the folder");
+        try (java.util.stream.Stream<Path> entries = Files.list(view.resolve("Interface/AddOns"))) {
+            check(entries.count() == 5, "the folder's two AddOns and the three bundled ones");
+        }
+        check(new ClientLaunchView(work).prepare(ClientLaunchView.Plan.withLooseAddOns(provider, client, data, generation, bundled),
+            RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED).alreadyPrepared, "the next start reuses the view with its bundled AddOns");
+        check(new ProotLaunch.Mount(bundle, ClientLaunchView.BundledAddOns.GUEST).destination.equals("/esteria-addons"), "the game may bind the bundled AddOns");
+
+        // The folder's own ConsolePort wins over every bundled ConsolePort module; the setup AddOn still joins.
+        write(clientRoot.resolve("Interface/AddOns/consoleport/consoleport.toc"), "## Interface: 30300\n".getBytes(StandardCharsets.UTF_8));
+        Path relinked = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        String regeneration = relinked.getParent().getFileName().toString();
+        ClientLaunchView.Plan own = ClientLaunchView.Plan.withLooseAddOns(provider, client, relinked, regeneration, bundled);
+        check(own.consolePort && own.bundledFolders.equals(Arrays.asList("_EsteriaControllerSetup")) && own.bundledAddOns.equals(bundle),
+            "the folder's own ConsolePort keeps the bundled modules out: " + own.bundledFolders);
+        check(own.layoutSummary.endsWith("; bundled ConsolePortLK 1.5.0-rc2 linked (1 folder), the rest left out for the folder's own"),
+            "the layout summary says the folder's own won: " + own.layoutSummary);
+        new ClientLaunchView(work).prepare(own, RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED);
+        Path ownView = work.resolve("launch").resolve(own.generation);
+        check(Files.readSymbolicLink(ownView.resolve("Interface/AddOns/consoleport")).toString().equals("/esteria-data/Interface/AddOns/consoleport")
+            && !Files.exists(ownView.resolve("Interface/AddOns/ConsolePortBar"), LinkOption.NOFOLLOW_LINKS), "no bundled ConsolePort module beside the folder's own");
+
+        // Bundled names are checked: each must be a plain folder holding its own TOC.
+        for (List<String> invalid : Arrays.asList(Arrays.asList("Blizzard_Override"), Arrays.asList("ConsolePort", "consoleport"),
+                Arrays.asList("../escape"), Arrays.asList("NoToc"))) {
+            try {
+                Files.createDirectories(bundle.resolve("NoToc"));
+                new ClientLaunchView.BundledAddOns(bundle, invalid, "invalid");
+                throw new AssertionError("invalid bundled AddOn set accepted: " + invalid);
+            } catch (IOException expected) { }
+        }
+        try {
+            ClientLaunchView.Plan.stock(provider, client, data, generation);
+            new ClientLaunchView.BundledAddOns(bundle, Arrays.asList("ConsolePort"), "x");
+        } catch (IOException unexpected) { throw new AssertionError("a valid bundled set was refused", unexpected); }
     }
 
     /**

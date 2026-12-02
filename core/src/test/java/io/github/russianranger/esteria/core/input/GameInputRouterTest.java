@@ -100,6 +100,58 @@ public final class GameInputRouterTest {
         editor=new KeyboardText.Composition();editor.stage("new");editor.submit(sink);
         check(sink.events.size()==8&&sink.events.get(0).equals("110:true"),"new connection does not inherit a cancelled draft");
         try{router.sticks(Float.NaN,0,0,0,0,0);throw new AssertionError("NaN accepted");}catch(IOException expected){}
+        consolePortLayout();
         System.out.println("Controller/keyboard: movement, camera, mode, touch ownership, neutralization, ASCII/composition, atomic editor submission, queue refusal and late-callback checks passed");
+    }
+    /** The ConsolePort layout: one fixed key per button, WASD movement, mouse stick, stick clicks as mouse buttons. */
+    static void consolePortLayout()throws IOException {
+        Sink sink=new Sink();GameInputRouter pad=new GameInputRouter(sink);
+        check(pad.layout()==GameInputRouter.Layout.CLASSIC,"classic layout by default");
+        pad.button(GameInputRouter.Button.A,true);
+        pad.setLayout(GameInputRouter.Layout.CONSOLEPORT);
+        check(sink.keys.isEmpty()&&sink.releases==1&&pad.layout()==GameInputRouter.Layout.CONSOLEPORT,"switching layouts releases held input");
+        pad.sticks(-.7f,-.7f,0,0,0,0);
+        check(sink.keys.equals(new HashSet<>(Arrays.asList((int)'w',(int)'a'))),"left stick sends W A S D");
+        pad.sticks(.7f,.7f,0,0,0,0);
+        check(sink.keys.equals(new HashSet<>(Arrays.asList((int)'s',(int)'d'))),"left stick backward and right");
+        pad.sticks(0,0,1,0,0,0);
+        check(sink.keys.isEmpty()&&sink.mask==0&&pad.hasStickMotion(),"right stick moves the mouse without holding a button");
+        pad.step(.02);check(sink.dx==18,"ConsolePort stick speed");
+        pad.sticks(0,0,0,0,0,0);
+        Map<GameInputRouter.Button,Integer> expected=new LinkedHashMap<>();
+        expected.put(GameInputRouter.Button.UP,0xffbe);expected.put(GameInputRouter.Button.RIGHT,0xffbf);
+        expected.put(GameInputRouter.Button.DOWN,0xffc0);expected.put(GameInputRouter.Button.LEFT,0xffc1);
+        expected.put(GameInputRouter.Button.SELECT,0xffc2);expected.put(GameInputRouter.Button.START,0xffc3);
+        expected.put(GameInputRouter.Button.LB,0xffc4);expected.put(GameInputRouter.Button.RB,0xffc5);
+        expected.put(GameInputRouter.Button.Y,0xffc6);expected.put(GameInputRouter.Button.B,0xffc7);
+        expected.put(GameInputRouter.Button.A,0xffc8);expected.put(GameInputRouter.Button.X,0xffc9);
+        expected.put(GameInputRouter.Button.LT,0xffe1);expected.put(GameInputRouter.Button.RT,0xffe3);
+        for(Map.Entry<GameInputRouter.Button,Integer> entry:expected.entrySet()) {
+            pad.button(entry.getKey(),true);
+            check(sink.keys.equals(Collections.singleton(entry.getValue())),"ConsolePort key for "+entry.getKey());
+            pad.button(entry.getKey(),false);check(sink.keys.isEmpty(),"ConsolePort key release for "+entry.getKey());
+        }
+        check(!pad.cursorMode(),"Y is a face button, not the pointer toggle");
+        String calibration=GameInputRouter.CONSOLEPORT_CALIBRATION;
+        String[] order={"CP_L_UP","CP_L_RIGHT","CP_L_DOWN","CP_L_LEFT","CP_X_LEFT","CP_X_RIGHT","CP_T1","CP_T2","CP_R_UP","CP_R_RIGHT","CP_R_DOWN","CP_R_LEFT"};
+        for(int i=0;i<order.length;i++)check((" "+calibration+" ").contains(" "+order[i]+"=F"+(i+1)+" "),"calibration names the sent key for "+order[i]);
+        pad.hat(0,-1);check(sink.keys.equals(Collections.singleton(0xffbe)),"D-pad hat sends the D-pad keys");
+        pad.hat(0,0);check(sink.keys.isEmpty(),"centered hat releases");
+        pad.button(GameInputRouter.Button.L3,true);check(sink.mask==1,"L3 is the left mouse button");
+        pad.button(GameInputRouter.Button.R3,true);check(sink.mask==5,"R3 is the right mouse button");
+        pad.button(GameInputRouter.Button.L3,false);pad.button(GameInputRouter.Button.R3,false);check(sink.mask==0,"stick clicks release");
+        sink.events.clear();
+        pad.sticks(0,-1,0,0,1,0);
+        check(sink.events.equals(Arrays.asList("65505:true","119:true")),"LT is Shift, pressed before the key it modifies");
+        pad.sticks(0,0,0,0,0,0);
+        check(sink.events.equals(Arrays.asList("65505:true","119:true","119:false","65505:false")),"Shift is released after the key it modified");
+        sink.events.clear();
+        pad.sticks(0,0,0,0,0,1);pad.button(GameInputRouter.Button.A,true);
+        check(sink.events.equals(Arrays.asList("65507:true","65480:true")),"RT is Ctrl");
+        check(sink.mask==0,"ConsolePort triggers are keys, not mouse buttons");
+        pad.setLayout(GameInputRouter.Layout.CLASSIC);
+        check(sink.keys.isEmpty()&&sink.mask==0&&pad.layout()==GameInputRouter.Layout.CLASSIC,"returning to classic releases ConsolePort keys");
+        pad.sticks(.7f,0,0,0,0,0);check(sink.keys.equals(Collections.singleton((int)'e')),"classic strafes with E again");
+        try{pad.setLayout(null);throw new AssertionError("null layout accepted");}catch(IllegalArgumentException expectedFailure){}
     }
 }

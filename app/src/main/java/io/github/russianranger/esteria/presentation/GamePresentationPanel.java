@@ -9,6 +9,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import io.github.russianranger.esteria.core.input.GameInputRouter;
 import io.github.russianranger.esteria.input.GameInputView;
 import java.io.IOException;
 import java.util.function.Consumer;
@@ -81,6 +82,16 @@ public final class GamePresentationPanel extends FrameLayout {
     }
 
     public void setLookPercent(int percent){if(game!=null)game.setLookPercent(percent);}
+    /** CONSOLEPORT sends ConsolePort's fixed keys; CLASSIC is the built-in mapping with its Y pointer toggle. */
+    public void setControllerLayout(GameInputRouter.Layout layout){
+        if(game==null||layout==null)return;
+        game.setLayout(layout);
+        if(!failed&&!stopRequested)message.setText(controlsText(game));
+    }
+    private static String controlsText(GameInputView view){
+        if(view.layout()==GameInputRouter.Layout.CONSOLEPORT)return "ConsolePort controls · LT Shift · RT Ctrl · L3/R3 click";
+        return view.cursorMode()?"Pointer controls · Y: camera":"Camera controls · Y: pointer";
+    }
     public String inputStatus(){return message.getText().toString();}
     public void requestKeyboard(){
         if(!failed && !stopRequested && game!=null){keyboardRequested=true;resumeView();}
@@ -99,7 +110,7 @@ public final class GamePresentationPanel extends FrameLayout {
         GameInputView view = new GameInputView(getContext(), value.input(), value.surface(), new GameInputView.Events() {
             @Override public void failed(String reason) { events.failed(reason); }
             @Override public void cursorModeChanged(boolean enabled) {
-                message.setText(enabled ? "Pointer controls · Y: camera" : "Camera controls · Y: pointer");
+                if (game != null) message.setText(controlsText(game));
             }
             @Override public void rejected(String reason) { message.setText(reason); }
         });
@@ -107,7 +118,7 @@ public final class GamePresentationPanel extends FrameLayout {
         if (!foreground) game.pauseInput();
         viewport.addView(game, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER));
         if (events.width > 0) frameSize(events.width, events.height);
-        message.setText("Camera controls · Y: pointer");
+        message.setText(controlsText(view));
         if (foreground && attached && hasWindowFocus()) resumeView(); else pauseView();
     }
 

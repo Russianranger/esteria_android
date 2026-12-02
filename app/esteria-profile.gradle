@@ -119,3 +119,40 @@ android.defaultConfig.buildConfigField 'boolean', 'ESTERIA_CLIENT_PACKAGED', est
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_CLIENT_BUNDLE_SHA256', '"' + esteriaClientDescriptorHash + '"'
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_SHADER_TOOLS_PIN', '"' + esteriaShaderToolsPin + '"'
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_SHADER_TOOLS_REVISION', '"' + esteriaShaderToolsRevision + '"'
+
+// The Esteria profile's controller AddOns (ConsolePortLK and the Esteria controller setup), when
+// -PesteriaControllerAddOnsDir names a bundle that tools/esteria_controller_addons.py built from
+// profiles/esteria/controller-addons.lock.json. The descriptor's SHA-256 is compiled in.
+def esteriaControllerAddOns = providers.gradleProperty('esteriaControllerAddOnsDir').orNull
+def esteriaControllerAddOnsHash = ''
+if (esteriaControllerAddOns) {
+    def bundle = file(esteriaControllerAddOns)
+    def descriptorFile = new File(bundle, 'controller-addons.json')
+    if (!descriptorFile.isFile()) throw new GradleException('Esteria controller AddOn bundle has no controller-addons.json')
+    def descriptor = new groovy.json.JsonSlurper().parse(descriptorFile)
+    def sha = { File file -> java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() }
+    def lockFile = rootProject.file('profiles/esteria/controller-addons.lock.json')
+    if (descriptor.formatVersion != 1 || descriptor.scope != 'esteria-controller-addons' || descriptor.profile != 'esteria-custom' ||
+            descriptor.guestMount != '/esteria-addons' || descriptor.lockSha256 != sha(lockFile) ||
+            descriptor.androidRuntimeQualified != false || descriptor.gameplayQualified != false ||
+            descriptor.archive.file != 'controller-addons.tar.gz')
+        throw new GradleException('Unexpected Esteria controller AddOn descriptor')
+    esteriaControllerAddOnsHash = sha(descriptorFile)
+    def addOnAssets = layout.buildDirectory.dir('generated/esteriaControllerAddOns')
+    def stageAddOns = tasks.register('stageEsteriaControllerAddOns') {
+        inputs.dir(bundle); outputs.dir(addOnAssets)
+        doLast {
+            def target = new File(addOnAssets.get().asFile, 'profiles/esteria-custom'); delete target; target.mkdirs()
+            def source = new File(bundle, descriptor.archive.file)
+            if (!source.isFile() || source.length() != descriptor.archive.bytes || sha(source) != descriptor.archive.sha256)
+                throw new GradleException('Esteria controller AddOn archive differs from its descriptor')
+            new File(target, 'controller-addons.json').bytes = descriptorFile.bytes
+            java.nio.file.Files.copy(source.toPath(), new File(target, 'controller-addons.archive').toPath())
+        }
+    }
+    android.sourceSets.main.assets.srcDir(addOnAssets)
+    android.androidResources.noCompress += ['archive']
+    tasks.named('preBuild').configure { dependsOn stageAddOns }
+}
+android.defaultConfig.buildConfigField 'boolean', 'ESTERIA_CONTROLLER_ADDONS_PACKAGED', esteriaControllerAddOns ? 'true' : 'false'
+android.defaultConfig.buildConfigField 'String', 'ESTERIA_CONTROLLER_ADDONS_SHA256', '"' + esteriaControllerAddOnsHash + '"'

@@ -75,9 +75,16 @@ public final class GameSession {
         final ServerRuntimeSetup server;
         final EsteriaProfileSetup profile;
         final Path world;
+        /** The app's controller AddOns (ConsolePort and its setup) for the view; null when the build has none. */
+        final io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns;
         public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
                 EsteriaProfileSetup profile,Path world) {
+            this(wine,shaderTools,shaders,server,profile,world,null);
+        }
+        public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
+                EsteriaProfileSetup profile,Path world,io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns) {
             this.wine=wine;this.shaderTools=shaderTools;this.shaders=shaders;this.server=server;this.profile=profile;this.world=world;
+            this.addOns=addOns;
         }
         /** The world pointer and database receipt the session was set up with are still current. */
         void requireUnchanged(Path root)throws IOException {
@@ -191,6 +198,7 @@ public final class GameSession {
         private GameRendererObservation rendererObservation;
         private String selectedVulkanAdapter;
         private volatile Path clientWork;
+        private volatile boolean consolePort;
         private volatile java.util.Map<String,String> graphicsSettings=java.util.Map.of();
         private LocalAccountHandoff handoff;
         private Thread monitor;
@@ -220,6 +228,8 @@ public final class GameSession {
         /** Process exit acknowledgment alone does not establish character saving. */
         public boolean clientExitAcknowledged(){return clientExitAcknowledged;}
         public ClientPresentationSession presentation(){return presentation;}
+        /** Whether the running client's view links a ConsolePort AddOn (bundled or the client folder's own). */
+        public boolean consolePort(){return consolePort;}
         public String selectedVulkanAdapter(){return selectedVulkanAdapter;}
         /** Allowlisted render-cost CVars the client saved at exit; empty until confirmed cleanup. */
         public java.util.Map<String,String> graphicsSettings(){return graphicsSettings;}
@@ -307,10 +317,12 @@ public final class GameSession {
             database=ServerDatabaseService.start(context,root,esteria.server);
             long databaseDeadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(3);
             ShaderSetup.Result shaders=ShaderSetup.requireCurrent(context,root,esteria.wine,esteria.shaderTools,esteria.shaders,updates,stop);
-            // Esteria's own UI includes AddOns kept loose in the client folder, as on Windows.
-            ClientLaunchSetup.Prepared view=ClientLaunchSetup.prepareUnderOwnedLease(context,root,client,leases.client,true,updates,stop);
+            // Esteria's own UI includes AddOns kept loose in the client folder, as on Windows, and the
+            // app's controller AddOns (ConsolePort and its setup) join them.
+            ClientLaunchSetup.Prepared view=ClientLaunchSetup.prepareUnderOwnedLease(context,root,client,leases.client,true,esteria.addOns,updates,stop);
             if(view==null||!view.plan.importedGeneration.equals(shaders.importGeneration))
                 throw new IOException("Current client data and shaders differ; prepare the Esteria client again");
+            consolePort=view.plan.consolePort;
             check(stop);updates.update("game-database-starting","",0,-1);
             try{ServerDatabaseService.awaitReady(database,databaseDeadline,stop);}
             catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Database startup interrupted; owner retained",error);}

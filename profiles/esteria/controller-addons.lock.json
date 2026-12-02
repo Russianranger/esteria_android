@@ -1,0 +1,35 @@
+{
+  "consolePort": {
+    "bytes": 10742343,
+    "commit": "994793729ca4a5b97e87df7ce6b986ec2a370d55",
+    "fileBytes": 56021136,
+    "files": 742,
+    "folders": [
+      "ConsolePort",
+      "ConsolePortAdvanced",
+      "ConsolePortBar",
+      "ConsolePortHelp",
+      "ConsolePortKeyboard",
+      "ConsolePortLoader",
+      "ConsolePortUI_Loot",
+      "ConsolePortUI_Menu"
+    ],
+    "license": "Artistic-2.0",
+    "licenseFile": "ConsolePort/LICENSE.md",
+    "name": "ConsolePortLK",
+    "note": "The release asset is the pinned input, packaged unmodified. It differs from the tagged tree only in CRLF line endings and twelve Steam Deck controller icons.",
+    "repository": "leoaviana/ConsolePortLK",
+    "sha256": "9ee20bb1f3c5c5b8d45fcc5980a07bb90d49a707e120613453177c05fea6497f",
+    "tag": "1.5.0-rc2",
+    "url": "https://github.com/leoaviana/ConsolePortLK/releases/download/1.5.0-rc2/ConsolePortLK-1.5.0-rc2.zip",
+    "version": "1.5.0-rc2"
+  },
+  "formatVersion": 1,
+  "profile": "esteria-custom",
+  "scope": "esteria-controller-addons",
+  "setup": {
+    "folder": "_EsteriaControllerSetup",
+    "license": "GPL-3.0-only",
+    "source": "profiles/esteria/addons/_EsteriaControllerSetup"
+  }
+}

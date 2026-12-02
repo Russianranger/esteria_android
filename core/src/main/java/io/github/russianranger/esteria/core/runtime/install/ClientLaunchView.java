@@ -28,6 +28,38 @@ public final class ClientLaunchView {
     private final Path work, launches, stages, state;
     private final boolean sync;
 
+    /**
+     * AddOn folders this app carries for a profile (the Esteria profile's ConsolePort and its
+     * controller setup), installed as an immutable runtime generation that the game process binds
+     * at {@link #GUEST}. Each folder is linked whole into Interface/AddOns. A linked client
+     * folder's own AddOns win: a bundled folder stays out when the folder has an AddOn of its
+     * family, which is its own name, or any ConsolePort module for ConsolePort's modules (they
+     * belong together, so a user's own ConsolePort is never mixed with the bundled one).
+     */
+    public static final class BundledAddOns {
+        public static final String GUEST="/esteria-addons";
+        public final Path root;
+        public final List<String> folders;
+        public final String label;
+        public BundledAddOns(Path root,Collection<String> folders,String label)throws IOException {
+            this.root=existingDirectory(root);
+            RuntimeFiles.require(folders!=null&&!folders.isEmpty()&&folders.size()<=32&&label!=null&&!label.isEmpty()&&label.length()<=160,
+                "Invalid bundled AddOn set");
+            Set<String> folded=new HashSet<>();List<String> names=new ArrayList<>();
+            for(String name:folders) {
+                RuntimeFiles.require(name!=null&&name.matches("[A-Za-z0-9_]{1,64}")&&folded.add(name.toLowerCase(Locale.ROOT))&&
+                    !name.toLowerCase(Locale.ROOT).startsWith("blizzard"),"Invalid bundled AddOn name");
+                Path folder=this.root.resolve(name);existingDirectory(folder);RuntimeFiles.plain(folder.resolve(name+".toc"));
+                names.add(name);
+            }
+            this.folders=Collections.unmodifiableList(names);this.label=label;
+        }
+        static String family(String name) {
+            String folded=name.toLowerCase(Locale.ROOT);
+            return folded.startsWith("consoleport")?"consoleport":folded;
+        }
+    }
+
     public static final class Plan {
         public final String clientGeneration, importedGeneration, generation;
         public final List<String> deferredLooseTrees;
@@ -46,7 +78,7 @@ public final class ClientLaunchView {
          * may remain in the immutable import without entering the launch view. */
         public static Plan stock(Path clientRoot, RuntimePackagePlan client, Path importedRoot,
                                  String importedGeneration) throws IOException {
-            return new Plan(clientRoot,client,importedRoot,importedGeneration,null,true,false);
+            return new Plan(clientRoot,client,importedRoot,importedGeneration,null,true,false,null);
         }
         /**
          * {@link #stock} that also loads a linked folder's loose AddOns: each AddOn folder under
@@ -55,16 +87,27 @@ public final class ClientLaunchView {
          */
         public static Plan withLooseAddOns(Path clientRoot, RuntimePackagePlan client, Path importedRoot,
                                            String importedGeneration) throws IOException {
-            return new Plan(clientRoot,client,importedRoot,importedGeneration,null,true,true);
+            return new Plan(clientRoot,client,importedRoot,importedGeneration,null,true,true,null);
+        }
+        /** {@link #withLooseAddOns} that also links the app's own AddOns for this profile ({@link BundledAddOns}). */
+        public static Plan withLooseAddOns(Path clientRoot, RuntimePackagePlan client, Path importedRoot,
+                                           String importedGeneration, BundledAddOns bundled) throws IOException {
+            return new Plan(clientRoot,client,importedRoot,importedGeneration,null,true,true,bundled);
         }
         /** Whether this view links a linked folder's loose AddOns, which the game then binds too. */
         public final boolean looseAddOns;
+        /** The bundled AddOn generation the game binds at {@link BundledAddOns#GUEST}; null when the view links none of it. */
+        public final Path bundledAddOns;
+        /** The bundled AddOn folders this view links (others were left to the linked folder's own). */
+        public final List<String> bundledFolders;
+        /** Whether the view links a ConsolePort AddOn, bundled or the linked folder's own. */
+        public final boolean consolePort;
         private Plan(Path clientRoot, RuntimePackagePlan client, Path importedRoot, String importedGeneration,
                      ClientUiStore.Selection ui, boolean stockArchiveUi) throws IOException {
-            this(clientRoot,client,importedRoot,importedGeneration,ui,stockArchiveUi,false);
+            this(clientRoot,client,importedRoot,importedGeneration,ui,stockArchiveUi,false,null);
         }
         private Plan(Path clientRoot, RuntimePackagePlan client, Path importedRoot, String importedGeneration,
-                     ClientUiStore.Selection ui, boolean stockArchiveUi, boolean addOns) throws IOException {
+                     ClientUiStore.Selection ui, boolean stockArchiveUi, boolean addOns, BundledAddOns bundled) throws IOException {
             this.ui=ui;
             this.clientRoot=existingDirectory(clientRoot);this.importedRoot=existingDirectory(importedRoot);
             // A linked client's files stay in its folder; list them there, filtered to its selection.
@@ -142,6 +185,24 @@ public final class ClientLaunchView {
                 }
             }
             looseAddOns=addOns&&view.isLinked()&&rootEntries.containsKey("interface")&&linkedAddOns(view.linked,folded);
+            List<String> bundledLinked=new ArrayList<>();
+            if(bundled!=null) {
+                RuntimeFiles.require(addOns&&ui==null,"Bundled AddOns join a view that links loose AddOns");
+                Set<String> own=new HashSet<>();
+                if(looseAddOns)for(String folder:view.linked.addOnFolders())own.add(BundledAddOns.family(folder.substring(folder.lastIndexOf('/')+1)));
+                for(String name:bundled.folders) {
+                    if(own.contains(BundledAddOns.family(name)))continue;
+                    String viewName="Interface/AddOns/"+name;safeRelative(viewName);
+                    if(directories.add("Interface"))RuntimeFiles.require(folded.add("interface"),"Imported data has case-colliding paths");
+                    if(directories.add("Interface/AddOns"))RuntimeFiles.require(folded.add("interface/addons"),"Imported data has case-colliding paths");
+                    RuntimeFiles.require(links.size()<MAX_ENTRIES&&folded.add(viewName.toLowerCase(Locale.ROOT)),"Bundled AddOn collides with the client's own");
+                    links.put(viewName,BundledAddOns.GUEST+"/"+name);
+                    bundledLinked.add(name);
+                }
+            }
+            bundledAddOns=bundledLinked.isEmpty()?null:bundled.root;
+            bundledFolders=Collections.unmodifiableList(bundledLinked);
+            consolePort=links.keySet().stream().anyMatch(name->name.equalsIgnoreCase("Interface/AddOns/ConsolePort"));
             for(Path path:rootEntries.values()) {
                 String name=path.getFileName().toString();
                 if(name.matches("(?i)Esteria[A-Za-z0-9_.-]*\\.bin")) {
@@ -164,8 +225,11 @@ public final class ClientLaunchView {
             for(Map.Entry<String,String> link:links.entrySet())id.append("l\t").append(link.getKey()).append('\t').append(link.getValue()).append('\n');
             generation=RuntimeFiles.hashText(id.toString());
             int addOnCount=looseAddOns?view.linked.addOnFolders().size():0;
+            String bundledSummary=bundled==null?"":bundledLinked.isEmpty()?"; bundled "+bundled.label+" left out for the folder's own":
+                "; bundled "+bundled.label+" linked ("+bundledLinked.size()+(bundledLinked.size()==1?" folder)":" folders)")
+                +(bundledLinked.size()<bundled.folders.size()?", the rest left out for the folder's own":"");
             layoutSummary=!view.isLinked()?null:view.linked.launchSummary()
-                +(looseAddOns?"; "+addOnCount+(addOnCount==1?" AddOn folder":" AddOn folders")+" linked whole":"");
+                +(looseAddOns?"; "+addOnCount+(addOnCount==1?" AddOn folder":" AddOn folders")+" linked whole":"")+bundledSummary;
         }
         /**
          * Links each loose AddOn folder of a linked client into Interface/AddOns, a folder of the view's

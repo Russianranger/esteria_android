@@ -142,9 +142,14 @@ public final class ClientLaunchSetup {
     /** looseAddOns: the Esteria profile also links a linked folder's own AddOn folders (ClientLaunchView.Plan.withLooseAddOns). */
     static Prepared prepareUnderOwnedLease(Context context,Path root,ClientRuntimeSetup client,Lease lease,boolean looseAddOns,
             RuntimeWork.Progress progress,RuntimeWork.Cancellation cancelled)throws IOException {
+        return prepareUnderOwnedLease(context,root,client,lease,looseAddOns,null,progress,cancelled);
+    }
+    /** bundled: the app's own AddOns for the profile (ControllerAddOnsSetup), linked beside the folder's own; may be null. */
+    static Prepared prepareUnderOwnedLease(Context context,Path root,ClientRuntimeSetup client,Lease lease,boolean looseAddOns,
+            ClientLaunchView.BundledAddOns bundled,RuntimeWork.Progress progress,RuntimeWork.Cancellation cancelled)throws IOException {
         if(!root.equals(context.getFilesDir().getCanonicalFile().toPath()))throw new IOException("Private canonical client storage required");
         Path binaries=client.current();if(binaries==null)throw new IOException("Prepare the reconstructed client first");
-        return prepareStockStoredUnderOwnedLease(root,binaries,client.packagePlan(),lease,looseAddOns,progress,cancelled);
+        return prepareStockStoredUnderOwnedLease(root,binaries,client.packagePlan(),lease,looseAddOns,bundled,progress,cancelled);
     }
     /** Stock always loads the signed UI from selected MPQs. Retained writable
      * addon/UI trees are never attached to this content profile. */
@@ -154,14 +159,20 @@ public final class ClientLaunchSetup {
     }
     static Prepared prepareStockStoredUnderOwnedLease(Path root,Path binaries,RuntimePackagePlan client,Lease lease,boolean looseAddOns,
             RuntimeWork.Progress progress,RuntimeWork.Cancellation cancelled)throws IOException {
+        return prepareStockStoredUnderOwnedLease(root,binaries,client,lease,looseAddOns,null,progress,cancelled);
+    }
+    static Prepared prepareStockStoredUnderOwnedLease(Path root,Path binaries,RuntimePackagePlan client,Lease lease,boolean looseAddOns,
+            ClientLaunchView.BundledAddOns bundled,RuntimeWork.Progress progress,RuntimeWork.Cancellation cancelled)throws IOException {
+        if(bundled!=null&&!looseAddOns)throw new IOException("Bundled AddOns join a view that links loose AddOns");
         lease.require(root);
         RuntimeWork.Cancellation stop=cancelled==null?RuntimeWork.NEVER_CANCELLED:cancelled;
         if(stop.isCancelled()||Thread.currentThread().isInterrupted())throw new RuntimeWork.CancelledException();
         GameDataImporter importer=new GameDataImporter(root.resolve("game"));Path data=importer.resolveCurrent();
         if(data==null)return null;
         String generation=data.getParent().getFileName().toString();
-        ClientLaunchView.Plan plan=looseAddOns?ClientLaunchView.Plan.withLooseAddOns(binaries,client,data,generation)
-            :ClientLaunchView.Plan.stock(binaries,client,data,generation);
+        ClientLaunchView.Plan plan=!looseAddOns?ClientLaunchView.Plan.stock(binaries,client,data,generation)
+            :bundled==null?ClientLaunchView.Plan.withLooseAddOns(binaries,client,data,generation)
+            :ClientLaunchView.Plan.withLooseAddOns(binaries,client,data,generation,bundled);
         if(plan.layoutSummary!=null&&progress!=null)progress.update("client-view-layout",plan.layoutSummary,0,-1);
         plan.requireSupportedLooseContent();
         ClientLaunchView.Result view=new ClientLaunchView(lease.work).prepare(plan,progress,stop);

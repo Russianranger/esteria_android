@@ -140,6 +140,18 @@ def complete(args):
         expected.update(client_members)
         proof['esteriaClient']=dict(clientRevision=described['clientRevision'],shaderTools=described['shaderTools'],
             descriptor=client_members['assets/profiles/esteria-custom/client-bundle.json'])
+    controller_addons=getattr(args,'esteria_controller_addons',None)
+    if controller_addons is not None:
+        # The Esteria controller AddOns (ConsolePortLK and the setup AddOn): the descriptor and its archive, stored as pinned.
+        described=json.loads(release.client.small(controller_addons/'controller-addons.json'))
+        require(described['scope']=='esteria-controller-addons' and described['archive']['file']=='controller-addons.tar.gz',
+            'coherent-apk-esteria-controller-addons-descriptor')
+        addon_members={'assets/profiles/esteria-custom/controller-addons.json':release.client.identity(controller_addons/'controller-addons.json'),
+            'assets/profiles/esteria-custom/controller-addons.archive':dict(bytes=described['archive']['bytes'],sha256=described['archive']['sha256'])}
+        client_members.update(addon_members)
+        expected.update(addon_members)
+        proof['esteriaControllerAddOns']=dict(label=described['label'],consolePort=described['consolePort'],
+            folders=described['folders'],descriptor=addon_members['assets/profiles/esteria-custom/controller-addons.json'])
     expected.update({'assets/'+name for name in ('sources.lock.json','runtime-sources.lock.json','x11-runtime.lock.json',
         'runtime.properties','notices/ESTERIA-GPL-3.0.txt','notices/FTA-MIT-LICENSE.txt',
         'notices/LLVM-RUNTIME-NOTICE.txt','notices/NDK-28.2.13676358-NOTICE.txt','notices/NDK-SYSROOT-NOTICE.txt')})
@@ -181,6 +193,7 @@ def main():
     parser.add_argument('--stock-renderer-provider',type=Path)
     parser.add_argument('--esteria-bundle',type=Path,help='Esteria profile bundle directory packaged with -PesteriaProfileBundleDir')
     parser.add_argument('--esteria-client-bundle',type=Path,help='Esteria client bundle directory packaged with -PesteriaClientBundleDir')
+    parser.add_argument('--esteria-controller-addons',type=Path,help='Esteria controller AddOn bundle packaged with -PesteriaControllerAddOnsDir')
     args=parser.parse_args();require(not args.output.exists(),'cohort-apk-evidence-output-exists')
     result=complete(args)
     release.wine.write_new(args.output,release.encoded(result));print(json.dumps(result,indent=2))

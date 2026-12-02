@@ -26,6 +26,7 @@ import android.widget.FrameLayout;
 import io.github.russianranger.esteria.core.presentation.DisplayRefreshChoice;
 import io.github.russianranger.esteria.core.runtime.install.PreparationSpeed;
 import io.github.russianranger.esteria.runtime.GameSession;
+import io.github.russianranger.esteria.core.input.GameInputRouter;
 import io.github.russianranger.esteria.presentation.GamePresentationPanel;
 import io.github.russianranger.esteria.runtime.ClientLaunchSetup;
 import java.util.ArrayList;
@@ -236,6 +237,7 @@ public final class MainActivity extends Activity {
             gameRoot.addView(gamePanel,new FrameLayout.LayoutParams(-1,-1));
             gear=new io.github.russianranger.esteria.presentation.SettingsGear(this,gameRoot,this::showGameSettings);
             rootView.addView(gameRoot,new FrameLayout.LayoutParams(-1,-1));launcher.setVisibility(View.GONE);boundGame=owner;
+            applyControllerLayout();
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             immersive(true);
             applyGamePacing(true);
@@ -348,34 +350,71 @@ public final class MainActivity extends Activity {
                 prefs.edit().putBoolean(io.github.russianranger.esteria.runtime.ProotProcess.SECCOMP_ACCELERATION,i==0).apply(); d.dismiss();
             }).setNegativeButton("Cancel",null).show();
     }
+    /**
+     * ConsolePort's layout while the running client links ConsolePort (the Esteria profile carries it),
+     * unless the player chose the classic one; the classic layout otherwise.
+     */
+    private GameInputRouter.Layout controllerLayout(){
+        if(boundGame==null||!boundGame.consolePort())return GameInputRouter.Layout.CLASSIC;
+        return "classic".equals(getSharedPreferences("game-display",MODE_PRIVATE).getString("controllerLayout","consoleport"))
+            ?GameInputRouter.Layout.CLASSIC:GameInputRouter.Layout.CONSOLEPORT;
+    }
+    private void applyControllerLayout(){
+        if(gamePanel==null)return;
+        GameInputRouter.Layout layout=controllerLayout();
+        gamePanel.setControllerLayout(layout);
+        getSharedPreferences("game-display",MODE_PRIVATE).edit()
+            .putString("controllerLayoutApplied",layout==GameInputRouter.Layout.CONSOLEPORT?"consoleport":"classic").apply();
+    }
+    private void showControllerLayouts(){
+        boolean consolePort=controllerLayout()==GameInputRouter.Layout.CONSOLEPORT;
+        String[] choices={"ConsolePort · the controller drives the ConsolePort AddOn",
+            "Classic · the built-in mapping (Y switches camera and pointer)"};
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Controller layout")
+            .setSingleChoiceItems(choices,consolePort?0:1,(d,i)->{
+                getSharedPreferences("game-display",MODE_PRIVATE).edit().putString("controllerLayout",i==0?"consoleport":"classic").apply();
+                applyControllerLayout();
+                d.dismiss();
+            })
+            .setNegativeButton("Cancel",null).show();
+    }
     private void showGameSettings(){
         if(gamePanel==null || gameSettings!=null)return;
-        String limit="Frame limit · "+boundGame.presentation().frameCap()+" FPS this session";
-        java.util.List<String> items=new ArrayList<>(java.util.Arrays.asList(limit,"Open keyboard","Session details",
-                "Export support bundle","Reset gear position","Right-stick sensitivity · "+lookPercent()+"%",sustainedLabel(),"Stop session"));
-        if(service!=null && service.forceStopAvailable())items.add("Force stop · unsaved state may be lost");
+        java.util.List<String> items=new ArrayList<>();
+        java.util.List<Runnable> choices=new ArrayList<>();
+        items.add("Frame limit · "+boundGame.presentation().frameCap()+" FPS this session");choices.add(this::showDisplaySettings);
+        items.add("Open keyboard");choices.add(()->gamePanel.requestKeyboard());
+        if(boundGame.consolePort()) {
+            // ConsolePort maps the buttons in game (/cp); the app sends it one fixed key per button.
+            items.add("Controller layout · "+(controllerLayout()==GameInputRouter.Layout.CONSOLEPORT?"ConsolePort":"Classic"));
+            choices.add(this::showControllerLayouts);
+        }
+        items.add("Session details");
+        choices.add(()->new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Local session")
+            .setMessage(gamePanel.inputStatus()+"\n\n"+service.status())
+            .setPositiveButton("Return",null).show());
+        items.add("Export support bundle");
+        choices.add(()->{
+            if(service.supportExportAvailable())chooseExport();
+            else android.widget.Toast.makeText(this,"Wait for the current operation to finish.",android.widget.Toast.LENGTH_SHORT).show();
+        });
+        items.add("Reset gear position");choices.add(()->gear.resetPosition());
+        items.add("Right-stick sensitivity · "+lookPercent()+"%");choices.add(this::showLookSettings);
+        items.add(sustainedLabel());
+        choices.add(()->{
+            if(!sustainedSupported())return;
+            getSharedPreferences("game-display",MODE_PRIVATE).edit().putBoolean("sustainedPerformance",!sustainedRequested()).apply();
+            applyGamePacing(true);
+        });
+        items.add("Stop session");choices.add(()->gamePanel.requestStop());
+        if(service!=null && service.forceStopAvailable()) {
+            items.add("Force stop · unsaved state may be lost");
+            choices.add(()->{if(service.forceStopAvailable())startService(new Intent(this,SessionService.class).setAction(SessionService.FORCE_STOP));});
+        }
         android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Game settings")
             .setItems(items.toArray(new String[0]),(d,i)->{
-                if(gamePanel==null)return;
-                switch(i){
-                case 0: showDisplaySettings();break;
-                case 1: gamePanel.requestKeyboard();break;
-                case 2:
-                    new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Local session")
-                        .setMessage(gamePanel.inputStatus()+"\n\n"+service.status())
-                        .setPositiveButton("Return",null).show();break;
-                case 3: if(service.supportExportAvailable())chooseExport();else
-                    android.widget.Toast.makeText(this,"Wait for the current operation to finish.",android.widget.Toast.LENGTH_SHORT).show();break;
-                case 4: gear.resetPosition();break;
-                case 5: showLookSettings();break;
-                case 6:
-                    if(!sustainedSupported())break;
-                    getSharedPreferences("game-display",MODE_PRIVATE).edit().putBoolean("sustainedPerformance",!sustainedRequested()).apply();
-                    applyGamePacing(true);break;
-                case 7: gamePanel.requestStop();break;
-                case 8: if(service.forceStopAvailable())startService(new Intent(this,SessionService.class).setAction(SessionService.FORCE_STOP));break;
-                default: break;
-                }
+                if(gamePanel==null||i<0||i>=choices.size())return;
+                choices.get(i).run();
             }).setNegativeButton("Return to game",null).create();
         gameSettings=dialog;
         dialog.setOnDismissListener(d->gameSettings=null);
