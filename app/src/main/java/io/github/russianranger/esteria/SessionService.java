@@ -163,6 +163,8 @@ public final class SessionService extends Service {
     // Real folder of the current linked client, or null for an imported copy. Kept for the
     // media receiver so an SD card removal never needs a disk read on the main thread.
     private volatile Path linkedClientRoot;
+    // How the active profile's client files are present, for the launcher's realm line.
+    private volatile String clientFiles="";
     private final BroadcastReceiver mediaRemoval = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) { linkedStorageRemoved(intent); }
     };
@@ -174,6 +176,8 @@ public final class SessionService extends Service {
     }
     boolean busy() { return busy.get(); }
     io.github.russianranger.esteria.core.profile.ServerProfile activeProfile() { return activeProfile; }
+    /** "linked folder", "imported" or "no client yet" for the active profile; empty before storage is read. */
+    String clientFiles() { return clientFiles; }
     String profileStatus() { return profileStatus; }
     boolean profileSwitchAvailable(){return !busy.get()&&!exporting.get()&&game==null&&worldSetup==null&&stockSetup==null&&graphicsProbe==null;}
     boolean supportExportAvailable(){return !exporting.get()&&!(busy.get()&&(EXPORT.equals(activeAction)||isStorageAction(activeAction)));}
@@ -252,9 +256,11 @@ public final class SessionService extends Service {
             Path current=new GameDataImporter(root.resolve("game")).resolveCurrent();
             LinkedClient linked=current==null?null:LinkedClient.forData(current);
             linkedClientRoot=linked==null?null:linked.root;
+            clientFiles=current==null?"no client yet":linked!=null?"linked folder":"imported";
             return current;
         } catch(IOException|RuntimeException unreadable) {
-            linkedClientRoot=null;log("Current client record unreadable: "+unreadable.getMessage());return null;
+            linkedClientRoot=null;clientFiles="client unreadable";
+            log("Current client record unreadable: "+unreadable.getMessage());return null;
         }
     }
     @SuppressLint("ApplySharedPref") // The recovery marker must be durable before touching imported data.
@@ -1659,6 +1665,10 @@ public final class SessionService extends Service {
         facts.put("game.input.lookPercent",String.valueOf(display.getInt("lookPercent",100)));
         facts.put("runtime.prootSeccompAcceleration.nextStart",Boolean.toString(ProotProcess.seccompAcceleration(this)));
         io.github.russianranger.esteria.runtime.ServerSettingsStore.supportFacts(this,facts);
+        // Whether the active profile's configuration can be read for server settings (no path, no values).
+        try{facts.put("server.settings.configurationReadable",Boolean.toString(
+            io.github.russianranger.esteria.runtime.ServerSettingsStore.configurations(this,activeProfile)!=null));}
+        catch(IOException|RuntimeException unreadable){facts.put("server.settings.configurationReadable","unreadable");}
         String lastSession=getSharedPreferences("session",MODE_PRIVATE).getString("lastSessionObservations",null);
         if(lastSession!=null && lastSession.length()<=8192)facts.put("game.lastSession.observations",lastSession);
         String lastHeat=getSharedPreferences("session",MODE_PRIVATE).getString("lastSessionThermal",null);

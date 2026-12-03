@@ -139,6 +139,96 @@ class EsteriaServerHelperTests(unittest.TestCase):
         self.assertEqual(oct((state / 'config/worldserver.conf').stat().st_mode & 0o777), '0o600')
         self.assertEqual(set(written), {'authserver.conf', 'worldserver.conf', 'modules/playerbots.conf'})
 
+    def configured_state(self):
+        state = self.root / 'state'
+        write(state, 'accounts/database-secret', 'ab' * 32 + '\n')
+        os.chmod(state / 'accounts/database-secret', 0o600)
+        write(self.programs, 'etc/worldserver.conf.dist',
+              '# template\nLoginDatabaseInfo = "127.0.0.1;3306;acore;acore;acore_auth"\nDataDir = "."\nLogsDir = ""\n'
+              'WorldServerPort = 8085\nUpdates.EnableDatabases = 7\nRate.XP.Kill = 1\nMotd = "Welcome"\nCloseIdleConnections = 1\n')
+        write(self.programs, 'etc/modules/mod_azeroth_plex.conf.dist',
+              'AzerothPlex.Enable = 1\nAzerothPlex.Port = 8086\nAzerothPlex.BindAddress = 0.0.0.0\n')
+        write(self.programs, 'etc/modules/mod_battlemon.conf.dist',
+              'Battlemon.Enable = 1\nBattlemon.Sidecar.Enable = 0\nBattlemon.Sidecar.Bind = 0.0.0.0\n')
+        write(self.programs, 'etc/modules/classless_wildcard.conf.dist', 'ClasslessWildcard.Enable = 1\nClasslessWildcard.MaxSpells = 40\n')
+        return state
+
+    def test_module_listeners_stay_on_this_device_and_stale_files_go(self):
+        state = self.configured_state()
+        write(state, 'config/modules/removed_module.conf', 'Removed.Enable = 1\n')
+        written = helper.configure(state, Path('/esteria-data/data'))
+        plex = (state / 'config/modules/mod_azeroth_plex.conf').read_text()
+        self.assertIn('AzerothPlex.BindAddress = "127.0.0.1"', plex)
+        self.assertNotIn('0.0.0.0', plex)
+        self.assertIn('AzerothPlex.Enable = 1', plex)
+        self.assertIn('Battlemon.Sidecar.Bind = "127.0.0.1"', (state / 'config/modules/mod_battlemon.conf').read_text())
+        self.assertIn('ClasslessWildcard.MaxSpells = 40', (state / 'config/modules/classless_wildcard.conf').read_text())
+        self.assertFalse((state / 'config/modules/removed_module.conf').exists())
+        self.assertIn('modules/classless_wildcard.conf', written)
+        # Every start renders again; files whose text is unchanged are not replaced.
+        before = {name: (state / 'config' / name).stat().st_ino for name in written}
+        self.assertEqual(helper.configure(state, Path('/esteria-data/data')), written)
+        self.assertEqual({name: (state / 'config' / name).stat().st_ino for name in written}, before)
+
+    def test_every_value_configure_writes_is_managed_or_left_to_the_owner(self):
+        policy = helper.world_settings.Policy.load(helper.policy_path())
+        self.assertEqual(helper.policy_path(), Path(helper.__file__).resolve().parents[1] / 'config/esteria-world-config-policy.json')
+        logs, data = self.root / 'logs', Path('/esteria-data/data')
+        written = set(helper.world_settings_for(self.root, data, logs, 'ab' * 32))
+        written |= set(helper.module_settings_for('playerbots.conf.dist', 'ab' * 32))
+        for settings in helper.MODULE_SETTINGS.values():
+            written |= set(settings)
+        self.assertTrue(helper.OWNER_CHOICES <= written)
+        for key in written - helper.OWNER_CHOICES:
+            self.assertTrue(policy.protected(key), key)
+        for key in helper.OWNER_CHOICES:
+            self.assertFalse(policy.protected(key), key)
+        # The Esteria profile's modules are the owner's to switch, unlike the stock profile's.
+        stock = helper.world_settings.Policy.load(Path(helper.__file__).resolve().parents[1] / 'config/world-config-policy.json')
+        for key in ('ClasslessWildcard.Enable', 'Battlemon.Enable', 'IndividualProgression.Enable', 'Transmogrification.Enable',
+                    'EsteriaChat.Enable', 'AzerothPlex.Enable', 'ChallengeModes.Enable', 'WxlDbc.Enable'):
+            self.assertFalse(policy.protected(key), key)
+            self.assertTrue(stock.protected(key), key)
+        for key in ('CloseIdleConnections', 'MaxCoreStuckTime', 'AzerothPlex.BindAddress', 'AzerothPlex.Port',
+                    'Battlemon.Sidecar.Bind', 'LauncherApi.Bind', 'ChatTransmitter.ElunaDatabaseInfo', 'Logger.root'):
+            self.assertTrue(policy.protected(key), key)
+        self.assertEqual(policy.launch_defaults, {})
+
+    def test_owner_settings_reach_only_keys_the_files_define(self):
+        state = self.configured_state()
+        helper.configure(state, Path('/esteria-data/data'))
+        document = state / helper.SETTINGS_NAME
+        document.write_text(json.dumps(dict(formatVersion=1, scope='esteria-world-config-overrides', settings=[
+            dict(file='worldserver.conf', key='Rate.XP.Kill', value='3'),
+            dict(file='modules/classless_wildcard.conf', key='ClasslessWildcard.Enable', value='0'),
+            dict(file='modules/classless_wildcard.conf', key='ClasslessWildcard.MaxSpells', value='60'),
+            dict(file='worldserver.conf', key='Motd', value='Hello from the Thor'),
+            dict(file='worldserver.conf', key='DataDir', value='/elsewhere'),
+            dict(file='worldserver.conf', key='CloseIdleConnections', value='1'),
+            dict(file='modules/mod_azeroth_plex.conf', key='AzerothPlex.BindAddress', value='0.0.0.0'),
+            dict(file='worldserver.conf', key='ClasslessWildcard.Enable', value='0'),
+            dict(file='modules/unknown.conf', key='Unknown.Enable', value='1'),
+        ])))
+        reserved = {'AC_DISABLE_INTERACTIVE': '1', 'AC_MOTD': 'kept'}
+        environment, applied, refused = helper.owner_settings(document, state / 'config', reserved)
+        self.assertEqual(environment, {'AC_RATE_XP_KILL': '3', 'AC_CLASSLESS_WILDCARD_ENABLE': '0',
+                                       'AC_CLASSLESS_WILDCARD_MAX_SPELLS': '60'})
+        self.assertEqual(applied, ['Rate.XP.Kill', 'ClasslessWildcard.Enable', 'ClasslessWildcard.MaxSpells'])
+        self.assertEqual(refused, ['DataDir', 'CloseIdleConnections', 'AzerothPlex.BindAddress', 'ClasslessWildcard.Enable',
+                                   'Unknown.Enable', 'Motd'])
+        self.assertEqual(helper.owner_settings(None, state / 'config', reserved), ({}, [], []))
+        self.assertEqual(helper.owner_settings(state / 'absent.json', state / 'config', reserved), ({}, [], []))
+        document.write_text('not json')
+        self.assertEqual(helper.owner_settings(document, state / 'config', reserved), ({}, [], ['document']))
+
+    def test_run_takes_the_settings_document(self):
+        calls = []
+        with unittest.mock.patch.object(helper, 'run_servers', lambda *args: calls.append(args) or 0), \
+                unittest.mock.patch.object(sys, 'argv', ['esteria_server.py', 'run', '--state', '/work/state', '--data',
+                                                         '/esteria-data/data', '--world-settings', '/work/state/world-overrides.json']):
+            self.assertEqual(helper.main(), 0)
+        self.assertEqual(calls, [(Path('/work/state'), Path('/esteria-data/data'), 600, None, Path('/work/state/world-overrides.json'))])
+
 
 import unittest.mock  # noqa: E402
 

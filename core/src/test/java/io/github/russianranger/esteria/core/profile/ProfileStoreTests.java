@@ -24,7 +24,27 @@ public final class ProfileStoreTests {
         interruptedRestoringFinishesOnRecovery();
         conflictingParkedCopyStopsBeforeMoving();
         busyGuardAndBadRecordsMoveNothing();
+        peekReadsTheSelectionWithoutRecovering();
         System.out.println("ProfileStoreTests passed");
+    }
+
+    /** A settings screen reads the active profile without the session service; it never finishes a switch. */
+    private static void peekReadsTheSelectionWithoutRecovering() throws Exception {
+        Path root = temporary();
+        check(new ProfileStore(root).peek() == ServerProfile.STOCK, "fresh storage peeks as stock");
+        write(root, "state/y", "stock state");
+        new ProfileStore(root).activate(ServerProfile.ESTERIA, () -> { });
+        check(new ProfileStore(root).peek() == ServerProfile.ESTERIA, "peek follows the selection");
+        ProfileStore crashing = new ProfileStore(root, (phase, component) -> {
+            if (phase.equals("parking")) throw new IOException("simulated power loss");
+        });
+        write(root, "state/z", "esteria state");
+        expectFailure(() -> crashing.activate(ServerProfile.STOCK, () -> { }), "simulated power loss");
+        Map<String, String> before = tree(root);
+        expectFailure(() -> new ProfileStore(root).peek(), "still being finished");
+        check(tree(root).equals(before), "peek moved nothing during an interrupted switch");
+        check(new ProfileStore(root).active() == ServerProfile.STOCK, "the service's recovery still finishes it");
+        check(new ProfileStore(root).peek() == ServerProfile.STOCK, "peek after recovery");
     }
 
     private static void freshInstallStartsAsStockAndSwitchesBothWays() throws Exception {

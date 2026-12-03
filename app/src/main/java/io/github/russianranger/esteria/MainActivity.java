@@ -58,6 +58,8 @@ public final class MainActivity extends Activity {
     private GameSession.Handle boundGame;
 
     private Button startGame,exportSupport,launcherForceStop;
+    // Options page entries; each shows its current choice.
+    private Button frameLimit,prootAcceleration,controllerLayoutOption,lookSensitivity,sustainedPerformance;
     private TextView profileLabel;
     private final List<View> esteriaOnly=new ArrayList<>();
     private boolean resumed;
@@ -80,6 +82,7 @@ public final class MainActivity extends Activity {
                 io.github.russianranger.esteria.core.profile.ServerProfile profile=service.activeProfile();
                 String profileText="Server profile: "+profile.label+" · "+profile.summary;
                 if(!android.text.TextUtils.equals(profileLabel.getText(),profileText))profileLabel.setText(profileText);
+                launcher.showRealm("Local realm   ·   "+profile.label,realmDetails(profile,service.clientFiles()));
                 for(View view:esteriaOnly)view.setVisibility(profile.isStock()?View.GONE:View.VISIBLE);
                 cancel.setEnabled(service.busy());
                 cancel.setVisibility(service.busy()?View.VISIBLE:View.GONE);
@@ -95,6 +98,8 @@ public final class MainActivity extends Activity {
                 }
                 syncGameView();
             }
+            // In-game changes (the gear) show here once the launcher returns.
+            if(launcher.getVisibility()==View.VISIBLE&&launcher.selectedPage()==RealmLauncher.OPTIONS)refreshOptionLabels();
             ui.postDelayed(this, 250);
         }
     };
@@ -191,9 +196,20 @@ public final class MainActivity extends Activity {
             operation(intent);
         });startGame.setEnabled(completeProfile());launcher.style(startGame,true);
         if(!completeProfile())layout.addView(text("This installation has an incomplete runtime profile.",14,RealmLauncher.GOLD));
-        button(layout,"Frame limit",this::showDisplaySettings);
-        button(layout,"PRoot acceleration",this::showProotSettings);
-        button(layout,"Server settings",()->startActivity(new Intent(this,ServerSettingsActivity.class)));
+        layout=launcher.options;
+        layout.addView(heading("Game · used from the next game start"));
+        frameLimit=button(layout,"Frame limit",this::showDisplaySettings);
+        prootAcceleration=button(layout,"PRoot acceleration",this::showProotSettings);
+        controllerLayoutOption=button(layout,"Controller layout",this::showControllerLayouts);esteriaOnly.add(controllerLayoutOption);
+        lookSensitivity=button(layout,"Right-stick sensitivity",this::showLookSettings);
+        sustainedPerformance=button(layout,"Sustained performance",this::toggleSustainedPerformance);
+        layout.addView(text("The gear in the game opens the same choices while you play.",13,Color.rgb(145,163,177)));
+        layout.addView(heading("Server"));
+        button(layout,"Server settings · world and modules",()->startActivity(new Intent(this,ServerSettingsActivity.class)));
+        layout.addView(text("Rates, gameplay and the options of every server module (worldserver.conf and each module's .conf). "
+            +"Change them here at any time without starting the server; they apply the next time you start the local game. "
+            +"Database, paths, network and logging stay managed by Esteria.",13,Color.rgb(145,163,177)));
+        refreshOptionLabels();
         layout=launcher.tools;
         exportSupport=button(layout,"Export support bundle",this::chooseExport);
         scanStorage=button(layout,"Check reclaimable storage",()->operation(new Intent(this,SessionService.class).setAction(SessionService.SCAN_STORAGE)));
@@ -218,6 +234,51 @@ public final class MainActivity extends Activity {
     }
     private TextView text(String text, int size, int color) {
         TextView view = new TextView(this); view.setText(text); view.setTextSize(size); view.setTextColor(color); return view;
+    }
+    private TextView heading(String label) {
+        TextView view=text(label,14,RealmLauncher.GOLD);view.setPadding(0,dp(10),0,dp(2));return view;
+    }
+    /** The server and client the active profile runs, by their pinned builds, and how its client files are present. */
+    private static String realmDetails(io.github.russianranger.esteria.core.profile.ServerProfile profile,String clientFiles) {
+        String server,client;
+        if(profile.isStock()) {
+            server="EsteriaWoW "+shortRevision(BuildConfig.SERVER_REVISION)+" server (stock world)";
+            client="3.3.5a client "+shortRevision(BuildConfig.CLIENT_REVISION);
+        } else if(!BuildConfig.ESTERIA_PROFILE_PACKAGED) {
+            return "Not included in this build";
+        } else {
+            server="EsteriaWoW "+shortRevision(BuildConfig.ESTERIA_SERVER_REVISION)+" custom server";
+            client=BuildConfig.ESTERIA_CLIENT_PACKAGED?"Esteria client "+shortRevision(BuildConfig.ESTERIA_CLIENT_REVISION):"Esteria client not included";
+        }
+        return server+" · "+client+(clientFiles==null||clientFiles.isEmpty()?"":" · "+clientFiles);
+    }
+    private static String shortRevision(String revision) {
+        return revision!=null&&revision.matches("[0-9a-f]{40}")?revision.substring(0,7):"unpinned";
+    }
+    /** Each Options entry names its current choice; read from the same preferences the dialogs write. */
+    private void refreshOptionLabels() {
+        if(frameLimit==null)return;
+        relabel(frameLimit,"Frame limit · "+frameCap()+" FPS");
+        relabel(prootAcceleration,"PRoot acceleration · "+(io.github.russianranger.esteria.runtime.ProotProcess.seccompAcceleration(this)?"On":"Off"));
+        relabel(controllerLayoutOption,"Controller layout · "+(preferredControllerLayout()==GameInputRouter.Layout.CONSOLEPORT?"ConsolePort":"Classic"));
+        relabel(lookSensitivity,"Right-stick sensitivity · "+lookPercent()+"%");
+        relabel(sustainedPerformance,sustainedLabel());
+    }
+    private static void relabel(Button button,String label) {
+        if(button!=null&&!android.text.TextUtils.equals(button.getText(),label))button.setText(label);
+    }
+    private int frameCap() {
+        int rate=getSharedPreferences("game-display",MODE_PRIVATE).getInt("frameCap",30);
+        return rate==24||rate==60?rate:30;
+    }
+    private void toggleSustainedPerformance() {
+        if(!sustainedSupported()) {
+            android.widget.Toast.makeText(this,"This device does not offer a sustained performance mode.",android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        getSharedPreferences("game-display",MODE_PRIVATE).edit().putBoolean("sustainedPerformance",!sustainedRequested()).apply();
+        if(gamePanel!=null)applyGamePacing(true);
+        refreshOptionLabels();
     }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private static boolean completeProfile(){return BuildConfig.PROOT_PACKAGED&&BuildConfig.CLIENT_RUNTIME_PACKAGED&&BuildConfig.GUEST_BRIDGES_PACKAGED&&
@@ -327,6 +388,7 @@ public final class MainActivity extends Activity {
             .setSingleChoiceItems(new String[]{"75% · precise","100% · standard","150% · fast"},percent==75?0:percent==150?2:1,(d,i)->{
                 getSharedPreferences("game-display",MODE_PRIVATE).edit().putInt("lookPercent",values[i]).apply();
                 if(gamePanel!=null)gamePanel.setLookPercent(values[i]);
+                refreshOptionLabels();
                 d.dismiss();
             }).setNegativeButton("Cancel",null).show();
     }
@@ -337,7 +399,7 @@ public final class MainActivity extends Activity {
         String[] choices={"24 FPS · lower load","30 FPS · balanced","60 FPS · higher load"};
         new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Frame limit · next game start")
             .setSingleChoiceItems(choices,rate==24?0:rate==60?2:1,(d,i)->{
-                prefs.edit().putInt("frameCap",rates[i]).apply(); d.dismiss();
+                prefs.edit().putInt("frameCap",rates[i]).apply(); refreshOptionLabels(); d.dismiss();
             }).setNegativeButton("Cancel",null).show();
     }
     /** Fallback only: full tracing is the v26 behavior, slower and hotter but kept for any device where the filter misbehaves. */
@@ -347,7 +409,8 @@ public final class MainActivity extends Activity {
         String[] choices={"On · faster and cooler (default)","Off · full tracing, use only if the game fails to start"};
         new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("PRoot acceleration · next start")
             .setSingleChoiceItems(choices,on?0:1,(d,i)->{
-                prefs.edit().putBoolean(io.github.russianranger.esteria.runtime.ProotProcess.SECCOMP_ACCELERATION,i==0).apply(); d.dismiss();
+                prefs.edit().putBoolean(io.github.russianranger.esteria.runtime.ProotProcess.SECCOMP_ACCELERATION,i==0).apply();
+                refreshOptionLabels(); d.dismiss();
             }).setNegativeButton("Cancel",null).show();
     }
     /**
@@ -356,6 +419,10 @@ public final class MainActivity extends Activity {
      */
     private GameInputRouter.Layout controllerLayout(){
         if(boundGame==null||!boundGame.consolePort())return GameInputRouter.Layout.CLASSIC;
+        return preferredControllerLayout();
+    }
+    /** The player's choice, used whenever the running client links ConsolePort. */
+    private GameInputRouter.Layout preferredControllerLayout(){
         return "classic".equals(getSharedPreferences("game-display",MODE_PRIVATE).getString("controllerLayout","consoleport"))
             ?GameInputRouter.Layout.CLASSIC:GameInputRouter.Layout.CONSOLEPORT;
     }
@@ -367,13 +434,14 @@ public final class MainActivity extends Activity {
             .putString("controllerLayoutApplied",layout==GameInputRouter.Layout.CONSOLEPORT?"consoleport":"classic").apply();
     }
     private void showControllerLayouts(){
-        boolean consolePort=controllerLayout()==GameInputRouter.Layout.CONSOLEPORT;
+        boolean consolePort=preferredControllerLayout()==GameInputRouter.Layout.CONSOLEPORT;
         String[] choices={"ConsolePort · the controller drives the ConsolePort AddOn",
             "Classic · the built-in mapping (Y switches camera and pointer)"};
-        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Controller layout")
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Controller layout · with ConsolePort")
             .setSingleChoiceItems(choices,consolePort?0:1,(d,i)->{
                 getSharedPreferences("game-display",MODE_PRIVATE).edit().putString("controllerLayout",i==0?"consoleport":"classic").apply();
                 applyControllerLayout();
+                refreshOptionLabels();
                 d.dismiss();
             })
             .setNegativeButton("Cancel",null).show();
@@ -400,12 +468,7 @@ public final class MainActivity extends Activity {
         });
         items.add("Reset gear position");choices.add(()->gear.resetPosition());
         items.add("Right-stick sensitivity · "+lookPercent()+"%");choices.add(this::showLookSettings);
-        items.add(sustainedLabel());
-        choices.add(()->{
-            if(!sustainedSupported())return;
-            getSharedPreferences("game-display",MODE_PRIVATE).edit().putBoolean("sustainedPerformance",!sustainedRequested()).apply();
-            applyGamePacing(true);
-        });
+        items.add(sustainedLabel());choices.add(this::toggleSustainedPerformance);
         items.add("Stop session");choices.add(()->gamePanel.requestStop());
         if(service!=null && service.forceStopAvailable()) {
             items.add("Force stop · unsaved state may be lost");

@@ -1,6 +1,7 @@
 package io.github.russianranger.esteria.runtime;
 
 import android.content.Context;
+import io.github.russianranger.esteria.core.profile.ServerProfile;
 import io.github.russianranger.esteria.core.server.ServerConfigFile;
 import io.github.russianranger.esteria.core.server.ServerConfigOverrides;
 import io.github.russianranger.esteria.core.server.ServerConfigRules;
@@ -20,18 +21,22 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** The owner's server settings: where the active rendered configuration is, the reviewed policy, the saved
- * choices, and the document the next server session reads. The rendered files themselves are never changed. */
+/** The owner's server settings: where the active profile's rendered configuration is, the reviewed policy,
+ * the saved choices, and the document the next server session reads. The rendered files themselves are never
+ * changed. Saved choices live in the profile-owned {@code state}, so each profile keeps its own. */
 public final class ServerSettingsStore {
     private static final String PREFERENCES = "server-settings", WORK = "work";
     private static final Pattern GENERATION = Pattern.compile("generations/[0-9a-f]{64}");
     public static final String DOCUMENT = "world-overrides.json";
-    private static volatile ServerConfigRules cachedRules;
+    /** Where the Esteria profile's guest helper renders its configuration (runtime/esteria_server.py configure). */
+    static final String ESTERIA_CONFIGURATION = "state/server-work/state/config";
+    private static final Map<ServerProfile, ServerConfigRules> cachedRules = new ConcurrentHashMap<>();
 
     private ServerSettingsStore() { }
 
@@ -46,6 +51,22 @@ public final class ServerSettingsStore {
 
     public static ServerConfigOverrides overrides(Context context) throws IOException {
         return ServerConfigOverrides.read(saved(context));
+    }
+
+    /**
+     * The directory with the active profile's worldserver.conf and modules/*.conf, or null before there is one:
+     * the stock session's active generation (written at its first start), or the configuration the Esteria
+     * profile's Prepare writes (and every Esteria start renders again), so no server needs to run to read it.
+     */
+    public static Path configurations(Context context, ServerProfile profile) throws IOException {
+        return profile.isStock() ? activeGeneration(context) : esteriaConfiguration(context);
+    }
+
+    /** Esteria's rendered configuration, or null before Setup → Prepare wrote it. */
+    static Path esteriaConfiguration(Context context) throws IOException {
+        Path root = context.getFilesDir().getCanonicalFile().toPath(), config = root.resolve(ESTERIA_CONFIGURATION);
+        if (!Files.isDirectory(config, LinkOption.NOFOLLOW_LINKS) || !config.toRealPath().equals(config)) return null;
+        return Files.isRegularFile(config.resolve("worldserver.conf"), LinkOption.NOFOLLOW_LINKS) ? config : null;
     }
 
     /** The active configuration generation, or null before the local world has started once. */
@@ -88,17 +109,21 @@ public final class ServerSettingsStore {
         return ServerConfigFile.read(generation.resolve(name), name);
     }
 
-    /** The policy packaged with the session helpers, the same document the guest enforces. */
-    public static ServerConfigRules rules(Context context) throws IOException {
-        ServerConfigRules rules = cachedRules;
+    /** The profile's policy, packaged with its guest helpers: the same document the guest enforces. */
+    public static ServerConfigRules rules(Context context, ServerProfile profile) throws IOException {
+        ServerConfigRules rules = cachedRules.get(profile);
         if (rules != null) return rules;
-        try (InputStream input = context.getAssets().open("server-session/world-config-policy.json")) {
+        String asset = profile.isStock() ? "server-session/world-config-policy.json" : "esteria-server/world-config-policy.json";
+        try (InputStream input = context.getAssets().open(asset)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] block = new byte[8192];
             for (int count; (count = input.read(block)) != -1;) { out.write(block, 0, count); if (out.size() > 65536) throw new IOException("Policy too large"); }
             JSONObject policy = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
             if (policy.getInt("formatVersion") != 1 || !"esteria-world-config-overrides-policy".equals(policy.getString("scope")))
                 throw new IOException("Unknown server settings policy");
+            // The stock document predates profiles; the Esteria one names its profile.
+            if (!profile.isStock() && !profile.id.equals(policy.optString("profile")))
+                throw new IOException("Server settings policy belongs to another profile");
             Map<String, String> defaults = new HashMap<>();
             JSONObject launch = policy.getJSONObject("launchDefaults");
             for (java.util.Iterator<String> keys = launch.keys(); keys.hasNext();) { String key = keys.next(); defaults.put(key, launch.getString(key)); }
@@ -109,7 +134,7 @@ public final class ServerSettingsStore {
         } catch (JSONException | RuntimeException error) {
             throw new IOException("Invalid server settings policy", error);
         }
-        cachedRules = rules;
+        cachedRules.put(profile, rules);
         return rules;
     }
 

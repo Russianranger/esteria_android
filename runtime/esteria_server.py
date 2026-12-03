@@ -13,6 +13,11 @@ profile's helpers and their pins are not used for any of this.
 
 Every command prints one JSON object per line on stdout. Credentials never appear in
 arguments, output or logs; the private MySQL option and configuration files are mode 0600.
+
+The owner's server settings from the app (world-overrides.json, passed with run --world-settings)
+reach the worldserver as AzerothCore environment overrides: keys the rendered files define and
+config/esteria-world-config-policy.json leaves open, module files included. The files themselves
+keep the templates with Esteria's values, so they remain the defaults the app shows.
 """
 from __future__ import annotations
 
@@ -39,11 +44,13 @@ import zipfile
 
 if __package__:
     from . import mysql_bootstrap as db, provision_local_realm as realm, provision_local_account as account
+    from . import world_config_overrides as world_settings
     from .owned_process_group import OwnedGroup
 else:
     import mysql_bootstrap as db
     import provision_local_realm as realm
     import provision_local_account as account
+    import world_config_overrides as world_settings
     from owned_process_group import OwnedGroup
 
 SCOPE = 'esteria-profile'
@@ -60,6 +67,20 @@ MMAP_MAGIC, MMAP_VERSION = 0x4D4D4150, 20
 MAX_TERRAIN_FILES = 200_000
 MAX_TERRAIN_BYTES = 64 << 30
 LOG_LIMIT = 256 << 10
+# Module listeners stay on this device: the client reaches them at 127.0.0.1, and the templates
+# would otherwise bind some of them to every network the handheld joins.
+MODULE_SETTINGS = {
+    'mod_azeroth_plex.conf.dist': {'AzerothPlex.BindAddress': '"127.0.0.1"'},
+    'mod_battlemon.conf.dist': {'Battlemon.Sidecar.Bind': '"127.0.0.1"'},
+    'mod_launcher_api.conf.dist': {'LauncherApi.Bind': '"127.0.0.1"'},
+}
+# Keys configure() writes that remain the owner's choice in server settings (the policy leaves them
+# open); every other key it writes is reserved by config/esteria-world-config-policy.json.
+OWNER_CHOICES = frozenset({
+    'vmap.enableLOS', 'vmap.enableHeight', 'MoveMaps.Enable',
+    'AiPlayerbot.RandomBotAutologin', 'AiPlayerbot.MinRandomBots', 'AiPlayerbot.MaxRandomBots',
+    'AiPlayerbot.RandomBotAccountCount', 'AiPlayerbot.RandomBotMaps'})
+SETTINGS_NAME = 'world-overrides.json'
 
 
 class Failure(Exception):
@@ -134,6 +155,15 @@ def write_private(path: Path, text: str) -> None:
     os.replace(temporary, path)
 
 
+def write_private_if_changed(path: Path, text: str) -> None:
+    """Every start renders the configuration again; unchanged files are left as they are."""
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        if path.is_file() and not path.is_symlink() and path.stat().st_size == len(text.encode()) and \
+                path.read_text(encoding='utf-8') == text:
+            return
+    write_private(path, text)
+
+
 def database_info(password: str, name: str) -> str:
     require(re.fullmatch('[A-Za-z0-9]{16,128}', password), 'unexpected database credential format')
     return f'"127.0.0.1;{db.PORT};esteria;{password};{name}"'
@@ -145,15 +175,9 @@ def common_settings(state: Path, logs: Path, password: str) -> dict:
             'Database.Reconnect.Attempts': 20, 'Database.Reconnect.Seconds': 3}
 
 
-def configure(state: Path, data: Path, overrides: dict | None = None) -> dict:
-    """Write authserver.conf, worldserver.conf and every module's .conf into state/config."""
-    password = db.read_secret(state / 'accounts/database-secret')
-    logs, config = state / 'logs/servers', state / 'config'
-    logs.mkdir(mode=0o700, parents=True, exist_ok=True)
-    base = common_settings(state, logs, password)
-    auth = base | {'RealmServerPort': AUTH_PORT, 'BindIP': quoted('127.0.0.1'), 'Updates.EnableDatabases': 0,
-                   'PidFile': quoted(state / 'run/authserver.pid'), 'Appender.Console': '"1,3,0"'}
-    world = base | {
+def world_settings_for(state: Path, data: Path, logs: Path, password: str) -> dict:
+    """The worldserver.conf values Esteria writes over the template."""
+    return common_settings(state, logs, password) | {
         'WorldDatabaseInfo': database_info(password, 'acore_world'),
         'CharacterDatabaseInfo': database_info(password, 'acore_characters'),
         'DataDir': quoted(data), 'RealmID': 1, 'WorldServerPort': WORLD_PORT, 'BindIP': quoted('127.0.0.1'),
@@ -161,24 +185,75 @@ def configure(state: Path, data: Path, overrides: dict | None = None) -> dict:
         'PidFile': quoted(state / 'run/worldserver.pid'), 'vmap.enableLOS': 1, 'vmap.enableHeight': 1,
         'MoveMaps.Enable': 1, 'Eluna.Enabled': 1, 'Eluna.ScriptPath': quoted(CONTENT / 'lua_scripts'),
         'Appender.Console': '"1,3,0"', 'MaxCoreStuckTime': 0}
+
+
+def module_settings_for(template: str, password: str) -> dict:
+    """The values Esteria writes over one module template (named as installed, *.conf.dist)."""
+    if template == 'playerbots.conf.dist':
+        return {'PlayerbotsDatabaseInfo': database_info(password, 'acore_playerbots'),
+                'AiPlayerbot.RandomBotAutologin': 0, 'AiPlayerbot.MinRandomBots': 0, 'AiPlayerbot.MaxRandomBots': 0,
+                'AiPlayerbot.RandomBotAccountCount': 0, 'AiPlayerbot.CommandServerPort': 0,
+                'AiPlayerbot.RandomBotMaps': quoted('65535')}
+    return dict(MODULE_SETTINGS.get(template, {}))
+
+
+def configure(state: Path, data: Path, overrides: dict | None = None) -> dict:
+    """Write authserver.conf, worldserver.conf and every module's .conf into state/config.
+
+    The files hold the templates with Esteria's values only; the owner's server settings reach the
+    worldserver at each start as AzerothCore overrides (run --world-settings), so these files stay the
+    defaults the app's settings screen shows."""
+    password = db.read_secret(state / 'accounts/database-secret')
+    logs, config = state / 'logs/servers', state / 'config'
+    logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base = common_settings(state, logs, password)
+    auth = base | {'RealmServerPort': AUTH_PORT, 'BindIP': quoted('127.0.0.1'), 'Updates.EnableDatabases': 0,
+                   'PidFile': quoted(state / 'run/authserver.pid'), 'Appender.Console': '"1,3,0"'}
+    world = world_settings_for(state, data, logs, password)
     world |= dict(overrides or {})
     (state / 'run').mkdir(mode=0o700, exist_ok=True)
     written = {}
     for name, settings in (('authserver', auth), ('worldserver', world)):
         text = overlay((PROGRAMS / 'etc' / f'{name}.conf.dist').read_text(), settings)
-        write_private(config / f'{name}.conf', text); written[name + '.conf'] = hashlib.sha256(text.encode()).hexdigest()
+        write_private_if_changed(config / f'{name}.conf', text); written[name + '.conf'] = hashlib.sha256(text.encode()).hexdigest()
     modules = PROGRAMS / 'etc/modules'
     for template in sorted(modules.glob('*.conf.dist')) if modules.is_dir() else []:
-        settings = {}
-        if template.name == 'playerbots.conf.dist':
-            settings = {'PlayerbotsDatabaseInfo': database_info(password, 'acore_playerbots'),
-                        'AiPlayerbot.RandomBotAutologin': 0, 'AiPlayerbot.MinRandomBots': 0, 'AiPlayerbot.MaxRandomBots': 0,
-                        'AiPlayerbot.RandomBotAccountCount': 0, 'AiPlayerbot.CommandServerPort': 0,
-                        'AiPlayerbot.RandomBotMaps': quoted('65535')}
-        text = overlay(template.read_text(), settings)
+        text = overlay(template.read_text(), module_settings_for(template.name, password))
         target = config / 'modules' / template.name[:-len('.dist')]
-        write_private(target, text); written['modules/' + target.name] = hashlib.sha256(text.encode()).hexdigest()
+        write_private_if_changed(target, text); written['modules/' + target.name] = hashlib.sha256(text.encode()).hexdigest()
+    # A module the installed programs no longer ship leaves no file behind for the settings screen.
+    if (config / 'modules').is_dir():
+        for stale in sorted((config / 'modules').glob('*.conf')):
+            if 'modules/' + stale.name not in written and stale.is_file() and not stale.is_symlink():
+                stale.unlink()
     return written
+
+
+def policy_path() -> Path:
+    """The Esteria policy packaged beside this helper; in the repository it lives in config/."""
+    here = Path(__file__).resolve().parent
+    packaged = here / 'world-config-policy.json'
+    return packaged if packaged.is_file() else here.parent / 'config/esteria-world-config-policy.json'
+
+
+def owner_settings(document: Path | None, configurations: Path, reserved) -> tuple[dict, list, list]:
+    """The owner's server settings as AzerothCore environment overrides for the worldserver.
+
+    Only keys the rendered files define and the Esteria policy leaves open are applied; a name the
+    session already sets itself (reserved) stays Esteria's. A missing or unreadable document starts the
+    servers with the files alone. Returns (environment, applied keys, refused keys)."""
+    if document is None or not Path(document).exists():
+        return {}, [], []
+    try:
+        policy = world_settings.Policy.load(policy_path())
+        environment, applied, refused = world_settings.environment(Path(document), configurations, policy)
+    except (world_settings.Rejected, ValueError, OSError, KeyError, TypeError):
+        return {}, [], ['document']
+    for key in list(applied):
+        name = world_settings.env_name(key)
+        if name in reserved:
+            environment.pop(name, None); applied.remove(key); refused.append(key)
+    return environment, applied, refused
 
 
 # ---------------------------------------------------------------- database
@@ -506,20 +581,29 @@ class Server:
         return code
 
 
-def run_servers(state: Path, data: Path, timeout: float, world_generation: str | None = None) -> int:
+def run_servers(state: Path, data: Path, timeout: float, world_generation: str | None = None,
+                settings: Path | None = None) -> int:
     """Start authserver, then worldserver; report readiness; stop both on 'shutdown' or EOF."""
     revision = bind_esteria_revision()
     generation = data.parent
     world = verify_world(generation, world_generation)
+    # Every start renders the configuration from the installed templates and Esteria's values, so it
+    # matches these programs; the owner's server settings then apply on top, to the worldserver only.
+    configure(state, data)
     environment = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'AC_DISABLE_INTERACTIVE': '1',
                    'AC_CLOSE_IDLE_CONNECTIONS': '0', 'MYSQL_TEST_LOGIN_FILE': os.devnull,
                    'AC_MANASTORM_NATIVE_DBCPATH': str(CONTENT / 'data/server/manastorm/Manastorm.dbc')}
+    owner, applied, refused = owner_settings(settings, state / 'config', environment)
+    # Names only, never values: the support bundle keeps this log.
+    emit(event='phase', phase='world-settings', applied=len(applied), keys=applied[:world_settings.MAX_REPORTED],
+         refused=refused[:world_settings.MAX_REPORTED])
     servers = []
     selector = selectors.DefaultSelector(); selector.register(sys.stdin, selectors.EVENT_READ)
     try:
         for name, port in (('authserver', AUTH_PORT), ('worldserver', WORLD_PORT)):
             emit(event='phase', phase=name + '-starting')
-            server = Server(name, state, environment); servers.append(server)
+            server = Server(name, state, (environment | owner) if name == 'worldserver' else environment)
+            servers.append(server)
             deadline = time.monotonic() + timeout
             while not listening(port):
                 require(server.alive(), f'{name} exited during startup: {tail(server.log)}')
@@ -529,7 +613,7 @@ def run_servers(state: Path, data: Path, timeout: float, world_generation: str |
                     if not line or line.strip() == 'shutdown':
                         emit(event='stopping', reason='requested-during-startup')
                         return 3
-        emit(event='ready', serverRevision=revision, worldGeneration=world['generation'])
+        emit(event='ready', serverRevision=revision, worldGeneration=world['generation'], worldSettingsApplied=len(applied))
         while all(server.alive() for server in servers):
             if selector.select(1.0):
                 line = sys.stdin.readline()
@@ -561,10 +645,11 @@ def main() -> int:
     world.add_argument('--link', action='store_true', help="hard-link this profile's own map pack instead of copying")
     configured = commands.add_parser('configure'); configured.add_argument('--state', type=Path, required=True)
     configured.add_argument('--data', type=Path, required=True)
-    configured.add_argument('--overrides', type=Path, help='JSON object of worldserver settings chosen by the owner')
+    configured.add_argument('--overrides', type=Path, help='JSON object of worldserver values written into the file')
     servers = commands.add_parser('run'); servers.add_argument('--state', type=Path, required=True)
     servers.add_argument('--data', type=Path, required=True); servers.add_argument('--timeout', type=float, default=600)
     servers.add_argument('--world-generation', help="the world data generation's own name, when it is mounted under another")
+    servers.add_argument('--world-settings', type=Path, help=f"the owner's server settings ({SETTINGS_NAME}) for this start")
     args = parser.parse_args()
     try:
         if args.command == 'database':
@@ -578,7 +663,7 @@ def main() -> int:
                     'owner settings must be a flat object of configuration keys')
             emit(event='done', result=configure(args.state, args.data, overrides))
         else:
-            return run_servers(args.state, args.data, args.timeout, args.world_generation)
+            return run_servers(args.state, args.data, args.timeout, args.world_generation, args.world_settings)
         return 0
     except (Failure, db.BootstrapError, OSError, ValueError, KeyError, zipfile.BadZipFile, tarfile.TarError,
             subprocess.SubprocessError, json.JSONDecodeError) as error:

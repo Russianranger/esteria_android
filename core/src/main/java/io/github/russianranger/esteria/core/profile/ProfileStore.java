@@ -63,6 +63,15 @@ public final class ProfileStore {
         return selected();
     }
 
+    /**
+     * The active profile for a reader outside the session service, such as a settings screen: it
+     * never moves anything, so it refuses while a switch journal waits for recover().
+     */
+    public synchronized ServerProfile peek() throws IOException {
+        if (exists(root.resolve(JOURNAL))) throw new IOException("A server profile switch is still being finished");
+        return selected();
+    }
+
     /** True when a switch journal is present (an interrupted switch that recover() finishes). */
     public synchronized boolean switchPending() { return exists(root.resolve(JOURNAL)); }
 

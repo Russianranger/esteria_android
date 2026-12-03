@@ -95,7 +95,8 @@ class CombinedPackageGuards(unittest.TestCase):
             'esteria-server': ('esteria_server.py', 'mysql_bootstrap.py', 'provision_local_realm.py', 'provision_local_account.py',
                 'owned_process_group.py', 'esteria_maps.py', 'server_data_generation.py', 'server_data_preflight.py',
                 'shader_generation.py', 'extractor_order.py', 'world_io.py', 'esteria_shaders.py',
-                'stock_content_inspection.py', 'stock_shader_translate.py')})
+                'stock_content_inspection.py', 'stock_shader_translate.py', 'world_config_overrides.py',
+                'world-config-policy.json')})
         repository, path = self.helper_fixture()
         with patch.object(bundle, 'ROOT', repository), zipfile.ZipFile(path) as archive:
             bundle.verify_helpers(archive)

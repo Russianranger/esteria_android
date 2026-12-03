@@ -198,6 +198,26 @@ public final class ServerConfigTests {
         catch (IllegalArgumentException expected) { /* Refused. */ }
     }
 
+    /** The Esteria custom profile's policy: its modules are the owner's, its listeners and plumbing are not. */
+    private static void esteriaRules(ServerConfigRules rules) {
+        for (String key : List.of("RealmID", "DataDir", "WorldDatabaseInfo", "PlayerbotsDatabaseInfo", "Database.Reconnect.Attempts",
+                "Updates.EnableDatabases", "Logger.root", "Appender.Console", "Console.Enable", "Eluna.Enabled", "Eluna.ScriptPath",
+                "MaxCoreStuckTime", "CloseIdleConnections", "AzerothPlex.BindAddress", "AzerothPlex.Port", "Battlemon.Sidecar.Bind",
+                "LauncherApi.Bind", "LauncherApi.Port", "ChatTransmitter.ElunaDatabaseInfo", "AiPlayerbot.CommandServerPort"))
+            check(rules.managed(key), "Esteria manages " + key);
+        for (String key : List.of("Rate.XP.Kill", "Motd", "MinWorldUpdateTime", "ClasslessWildcard.Enable", "Battlemon.Enable",
+                "Battlemon.CatchChance", "Transmogrification.Enable", "IndividualProgression.Enable", "AzerothPlex.Enable",
+                "EsteriaChat.Enable", "WxlDbc.Enable", "ChallengeModes.Enable", "vmap.enableLOS", "MoveMaps.Enable",
+                "AiPlayerbot.MaxRandomBots", "AiPlayerbot.RandomBotMaps", "AutoBalance.Enable"))
+            check(!rules.managed(key), "Esteria owner choice " + key);
+        check(rules.launchDefault("MinWorldUpdateTime") == null && rules.launchDefault("AiPlayerbot.RandomBotMaps") == null,
+            "Esteria's files already hold its values");
+        check(rules.heavy("AiPlayerbot.MaxRandomBots") && !rules.heavy("ClasslessWildcard.Enable"), "Esteria heavy");
+        check(rules.fileAllowed("modules/classless_wildcard.conf") && rules.fileAllowed("modules/mod-corpse-respawn.conf") &&
+            rules.fileAllowed("worldserver.conf") && !rules.fileAllowed("authserver.conf") && !rules.fileAllowed("modules/../x.conf"),
+            "Esteria files");
+    }
+
     public static void main(String[] args) throws Exception {
         Path repository = Paths.get(args.length > 0 ? args[0] : ".").toAbsolutePath().normalize();
         Path policy = repository.resolve("config/world-config-policy.json");
@@ -207,6 +227,7 @@ public final class ServerConfigTests {
         ServerConfigRules rules = policy(policy);
         rules(rules);
         store(rules, root);
-        System.out.println("Server settings passed 3 host groups: parsing, reviewed policy, saved choices; no server or Android run");
+        esteriaRules(policy(policy.resolveSibling("esteria-world-config-policy.json")));
+        System.out.println("Server settings passed 4 host groups: parsing, reviewed policies (stock and Esteria), saved choices; no server or Android run");
     }
 }

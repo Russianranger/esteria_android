@@ -27,6 +27,8 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
+import io.github.russianranger.esteria.core.profile.ProfileStore;
+import io.github.russianranger.esteria.core.profile.ServerProfile;
 import io.github.russianranger.esteria.core.server.ServerConfigFile;
 import io.github.russianranger.esteria.core.server.ServerConfigOverrides;
 import io.github.russianranger.esteria.core.server.ServerConfigRules;
@@ -39,8 +41,9 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Browse and change the local server's worldserver and module settings. Changes are saved in the app and
- * reach the next server start as AzerothCore overrides; the verified configuration files are never edited. */
+/** Browse and change the active profile's worldserver and module settings without starting a server. Changes
+ * are saved in the app, per profile, and reach the next server start as AzerothCore overrides; the rendered
+ * configuration files are never edited. */
 public final class ServerSettingsActivity extends Activity {
     private static final int MUTED = 0xff9aa59c, WARN = 0xffe0a86a, LIST = 0xff16201d;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -49,10 +52,11 @@ public final class ServerSettingsActivity extends Activity {
     private final List<Object> rows = new ArrayList<>();
     private ServerConfigRules rules;
     private ServerConfigOverrides overrides;
+    private ServerProfile profile = ServerProfile.STOCK;
     private Spinner fileChoice;
     private EditText search;
     private CheckBox changedOnly;
-    private TextView summary;
+    private TextView summary, realm;
     private ListView list;
     private Button resetAll;
     private final RowAdapter adapter = new RowAdapter();
@@ -66,6 +70,8 @@ public final class ServerSettingsActivity extends Activity {
         TextView title = text("Server settings", 26, RealmLauncher.GOLD);
         title.setTypeface(getResources().getFont(R.font.cinzel), Typeface.BOLD);
         page.addView(title);
+        realm = text("", 14, RealmLauncher.GOLD);
+        page.addView(realm);
         summary = text("Loading the server settings…", 14, RealmLauncher.PAPER);
         summary.setPadding(0, dp(2), 0, dp(8));
         page.addView(summary);
@@ -134,13 +140,18 @@ public final class ServerSettingsActivity extends Activity {
         ServerConfigRules loadedRules = null;
         ServerConfigOverrides loadedOverrides = null;
         List<ServerConfigFile> loaded = new ArrayList<>();
+        ServerProfile active = null;
         try {
-            loadedRules = ServerSettingsStore.rules(this);
+            // Read without the session service: the selection only, never a switch.
+            active = new ProfileStore(getFilesDir().getCanonicalFile().toPath()).peek();
+            loadedRules = ServerSettingsStore.rules(this, active);
             loadedOverrides = ServerSettingsStore.overrides(this);
-            Path generation = ServerSettingsStore.activeGeneration(this);
-            if (generation == null) problem = "Start the local game once, then come back. The settings are read from the prepared world.";
-            else for (String name : ServerSettingsStore.files(generation, loadedRules)) {
-                try { loaded.add(ServerSettingsStore.read(generation, name, loadedRules)); }
+            Path configurations = ServerSettingsStore.configurations(this, active);
+            if (configurations == null) problem = active.isStock()
+                ? "Start the local game once, then come back. Stock 3.3.5a writes its server configuration at its first start; after that these settings can be changed at any time without starting the server."
+                : "Prepare the Esteria server first (Setup → Prepare). The settings are read from the configuration it writes, so the server does not need to run.";
+            else for (String name : ServerSettingsStore.files(configurations, loadedRules)) {
+                try { loaded.add(ServerSettingsStore.read(configurations, name, loadedRules)); }
                 catch (IOException unreadable) { /* Skip a file that cannot be read; the others stay usable. */ }
             }
             if (problem == null && loaded.isEmpty()) problem = "No server settings files were found in the prepared world.";
@@ -150,9 +161,11 @@ public final class ServerSettingsActivity extends Activity {
         final String message = problem;
         final ServerConfigRules finalRules = loadedRules;
         final ServerConfigOverrides finalOverrides = loadedOverrides;
+        final ServerProfile finalProfile = active;
         ui.post(() -> {
             if (isFinishing() || isDestroyed()) return;
             rules = finalRules; overrides = finalOverrides;
+            if (finalProfile != null) { profile = finalProfile; realm.setText(finalProfile.label + " · its own settings, kept with this profile"); }
             files.clear(); files.addAll(loaded);
             if (message != null) { summary.setText(message); return; }
             List<String> labels = new ArrayList<>();
@@ -204,7 +217,9 @@ public final class ServerSettingsActivity extends Activity {
         adapter.notifyDataSetChanged();
         int changed = overrides.count();
         summary.setText((changed == 0 ? "No changes" : changed + (changed == 1 ? " setting changed" : " settings changed")) +
-            " · changes apply the next time you start the local game. Settings marked Esteria are managed by the app.");
+            " · changes apply the next time you start the local game; the server does not need to run to change them. " +
+            files.size() + (files.size() == 1 ? " file" : " files") + ": worldserver.conf and the server modules' own. " +
+            "Settings marked Esteria are managed by the app.");
         resetAll.setEnabled(changed > 0);
     }
 
@@ -235,8 +250,9 @@ public final class ServerSettingsActivity extends Activity {
     private void edit(ServerConfigFile.Setting setting) {
         if (rules.managed(setting.key)) {
             new AlertDialog.Builder(this, R.style.RealmDialog).setTitle(setting.key)
-                .setMessage("Esteria manages this setting, so it cannot be changed here. It covers the database, paths, network, " +
-                    "logging and the modules the stock 3.3.5a profile keeps off.\n\n" + setting.help)
+                .setMessage("Esteria manages this setting, so it cannot be changed here. It covers the database, paths, network " +
+                    (profile.isStock() ? "and logging, and the modules the stock 3.3.5a profile keeps off." :
+                        "and logging; every module listener stays on this device.") + "\n\n" + setting.help)
                 .setPositiveButton("OK", null).show();
             return;
         }

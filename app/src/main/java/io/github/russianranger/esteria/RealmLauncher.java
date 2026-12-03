@@ -16,13 +16,16 @@ import android.widget.TextView;
 
 /** Small-screen realm selection and maintenance pages. The landscape stays fixed while a page scrolls. */
 final class RealmLauncher extends FrameLayout {
-    static final int GOLD = 0xffe1bc76, INK = 0xff211c15, PAPER = 0xfff5edda;
-    final LinearLayout play, setup, tools, footer;
-    private final LinearLayout[] pages = new LinearLayout[3];
-    private final Button[] tabs = new Button[3];
+    static final int GOLD = 0xffe1bc76, INK = 0xff211c15, PAPER = 0xfff5edda, MUTED = 0xffb8c7d3;
+    static final int PLAY = 0, SETUP = 1, OPTIONS = 2, TOOLS = 3;
+    final LinearLayout play, setup, options, tools, footer;
+    private final LinearLayout[] pages = new LinearLayout[4];
+    private final Button[] tabs = new Button[4];
     private final ScrollView scroll;
     private final Activity activity;
     private final Typeface display;
+    // The active profile's realm: its name, then the server and client it runs.
+    private final TextView realm, realmDetails;
     private int selected;
 
     RealmLauncher(Activity activity, int initialPage) {
@@ -46,28 +49,41 @@ final class RealmLauncher extends FrameLayout {
         title.setIncludeFontPadding(false);
         title.setTypeface(display, Typeface.BOLD);
         column.addView(title);
-        column.addView(label("Local realm   ·   Stock 3.3.5a", 14, PAPER));
+        // Filled in by the launcher once the session service reports the active profile.
+        realm = label("Local realm", 14, PAPER);
+        column.addView(realm);
+        realmDetails = label("", 12, MUTED);
+        realmDetails.setVisibility(View.GONE);
+        column.addView(realmDetails);
         LinearLayout navigation = new LinearLayout(activity);
         LinearLayout.LayoutParams navSize = new LinearLayout.LayoutParams(-1,-2);
         navSize.setMargins(0,dp(14),0,dp(8));
         column.addView(navigation,navSize);
-        String[] names = {"Play","Setup","Tools"};
+        String[] names = {"Play","Setup","Options","Tools"};
         for (int i=0;i<names.length;i++) {
             final int page=i;
             Button tab = new Button(activity);
             tab.setText(names[i]); tab.setAllCaps(false);
             tab.setTypeface(display, Typeface.BOLD);
+            tab.setTextSize(14); tab.setSingleLine(true);
             tab.setPadding(0,0,0,0); tab.setMinWidth(0); tab.setMinimumWidth(0);
             tab.setOnClickListener(v -> select(page));
             tabs[i]=tab;
             navigation.addView(tab,new LinearLayout.LayoutParams(0,dp(48),1));
         }
         for (int i=0;i<pages.length;i++) {pages[i]=column(); column.addView(pages[i]);}
-        play=pages[0]; setup=pages[1]; tools=pages[2];
+        play=pages[PLAY]; setup=pages[SETUP]; options=pages[OPTIONS]; tools=pages[TOOLS];
         footer=column(); column.addView(footer);
         select(initialPage);
     }
     int selectedPage() {return selected;}
+    /** The realm under the title: the active profile, then the server and client it runs. */
+    void showRealm(String name,String details) {
+        if (!android.text.TextUtils.equals(realm.getText(),name)) realm.setText(name);
+        boolean shown = details != null && !details.isEmpty();
+        if (shown && !android.text.TextUtils.equals(realmDetails.getText(),details)) realmDetails.setText(details);
+        realmDetails.setVisibility(shown ? View.VISIBLE : View.GONE);
+    }
     void select(int page) {
         selected = Math.max(0,Math.min(pages.length-1,page));
         for (int i=0;i<pages.length;i++) {

@@ -5,16 +5,18 @@
 def esteriaHelpers = ['esteria_server.py', 'mysql_bootstrap.py', 'provision_local_realm.py', 'provision_local_account.py',
     'owned_process_group.py', 'esteria_maps.py', 'server_data_generation.py', 'server_data_preflight.py',
     'shader_generation.py', 'extractor_order.py', 'world_io.py', 'esteria_shaders.py', 'stock_content_inspection.py',
-    'stock_shader_translate.py']
+    'stock_shader_translate.py', 'world_config_overrides.py']
+def esteriaHelperInputs = esteriaHelpers.collectEntries { name -> [(name): rootProject.file('runtime/' + name)] }
+// The Esteria profile's server settings policy, read by the app and enforced again by esteria_server.py.
+esteriaHelperInputs['world-config-policy.json'] = rootProject.file('config/esteria-world-config-policy.json')
 def esteriaHelperAssets = layout.buildDirectory.dir('generated/esteriaServerHelpers')
 def packageEsteriaHelpers = tasks.register('packageEsteriaServerHelpers') {
-    def sources = esteriaHelpers.collect { rootProject.file('runtime/' + it) }
-    inputs.files(sources); outputs.dir(esteriaHelperAssets)
+    inputs.files(esteriaHelperInputs.values()); outputs.dir(esteriaHelperAssets)
     doLast {
         def directory = new File(esteriaHelperAssets.get().asFile, 'esteria-server'); delete directory; directory.mkdirs()
         def records = new TreeMap()
-        esteriaHelpers.each { name ->
-            byte[] bytes = rootProject.file('runtime/' + name).bytes
+        esteriaHelperInputs.each { name, source ->
+            byte[] bytes = source.bytes
             if (bytes.length == 0 || bytes.length > 131072) throw new GradleException('Unexpected Esteria helper size: ' + name)
             new File(directory, name).bytes = bytes
             records[name] = [bytes: bytes.length, sha256: java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()]

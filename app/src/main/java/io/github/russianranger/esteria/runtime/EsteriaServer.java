@@ -39,7 +39,9 @@ public final class EsteriaServer {
             "esteria_server.py", "mysql_bootstrap.py", "provision_local_realm.py", "provision_local_account.py",
             "owned_process_group.py", "esteria_maps.py", "server_data_generation.py", "server_data_preflight.py",
             "shader_generation.py", "extractor_order.py", "world_io.py", "esteria_shaders.py", "stock_content_inspection.py",
-            "stock_shader_translate.py")));
+            "stock_shader_translate.py", "world_config_overrides.py", "world-config-policy.json")));
+    /** The owner's server settings for one start, beside the configuration the guest renders. */
+    static final String WORLD_SETTINGS = "state/" + ServerSettingsStore.DOCUMENT;
     /** Guest mount of the Esteria profile's own map tools (its navigation generator). */
     static final String NAVIGATION_MOUNT = "/esteria-navigation";
     static final String DATABASE_RECEIPT = "state/esteria-database.json";
@@ -320,6 +322,18 @@ public final class EsteriaServer {
                 return "Navigation: " + event.optInt("copy") + " maps match the stock world and are copied, " + event.optInt("build") + " are built";
             if (phase.equals("archives-left-out"))
                 return "Archives the map extractors cannot open, left out (" + event.optInt("count") + "): " + event.optString("detail");
+            if (phase.equals("world-settings")) {
+                org.json.JSONArray refused = event.optJSONArray("refused");
+                int applied = event.optInt("applied");
+                String text = applied == 0 ? "Server settings: none of yours to apply" : "Server settings: " + applied + " of yours applied";
+                if (refused != null && refused.length() > 0) {
+                    StringBuilder names = new StringBuilder();
+                    for (int i = 0; i < refused.length() && names.length() < 300; i++)
+                        names.append(i == 0 ? "" : ", ").append(refused.optString(i));
+                    text += "; not applied (not in this server's files or managed by Esteria): " + names;
+                }
+                return text;
+            }
             // A phase with a reason keeps it, so the log says why (for example why the stock world was not used).
             String detail = event.optString("detail");
             return detail.isEmpty() ? phase : phase + ": " + detail.substring(0, Math.min(300, detail.length()));
@@ -344,14 +358,39 @@ public final class EsteriaServer {
         Path work = work(root);
         String generation = GuestHelperAssets.install(context, "esteria-server", GuestHelperAssets.directory(work, "esteria-helpers"), HELPERS);
         Path session = session(root);
+        List<String> arguments = new ArrayList<>(Arrays.asList("run", "--state", "/work/state", "--data", "/esteria-data/data",
+                "--world-generation", published.getFileName().toString()));
+        if (writeWorldSettings(context, work)) arguments.addAll(Arrays.asList("--world-settings", "/work/" + WORLD_SETTINGS));
         OwnedProcess process = ProotProcess.startInteractive(context, runtime.installer(), runtime.packagePlan(), work, session,
-                command(generation, Arrays.asList("run", "--state", "/work/state", "--data", "/esteria-data/data",
-                        "--world-generation", published.getFileName().toString())),
+                command(generation, arguments),
                 Collections.emptyMap(), mounts, child -> {
                     if (!child.writeInput("shutdown\n".getBytes(StandardCharsets.US_ASCII), Duration.ofSeconds(1)))
                         throw new IOException("Server shutdown request was not delivered");
                 });
         return new Session(process, session);
+    }
+
+    /**
+     * The owner's server settings (Options → Server settings) for this start, or none: a document
+     * from a previous start never outlives the choices it came from. The guest admits only keys of
+     * the configuration it renders that the Esteria policy leaves open.
+     */
+    static boolean writeWorldSettings(Context context, Path work) throws IOException {
+        Path document = work.resolve(WORLD_SETTINGS);
+        byte[] settings;
+        try { settings = ServerSettingsStore.sessionDocument(context); }
+        catch (IOException unreadable) { settings = null; }
+        if (settings == null) { Files.deleteIfExists(document); return false; }
+        Files.createDirectories(document.getParent());
+        Path temporary = document.resolveSibling(".world-overrides." + UUID.randomUUID() + ".json");
+        try {
+            Files.write(temporary, settings, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);
+            Files.setPosixFilePermissions(temporary, PosixFilePermissions.fromString("rw-------"));
+            Files.move(temporary, document, java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        return true;
     }
 
     private static Outcome guest(Context context, Path root, ServerRuntimeSetup runtime, List<ProotLaunch.Mount> mounts,

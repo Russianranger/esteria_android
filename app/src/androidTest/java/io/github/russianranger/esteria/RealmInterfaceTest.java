@@ -41,9 +41,12 @@ public final class RealmInterfaceTest {
                 RealmLauncher launcher=(RealmLauncher)((FrameLayout)content.getChildAt(0)).getChildAt(0);
                 assertTrue(launcher.play.isShown());
                 assertFalse(launcher.setup.isShown());
-                launcher.select(1);
+                launcher.select(RealmLauncher.SETUP);
                 assertTrue(screen.findViewById(R.id.preparation_speed).isShown());
-                launcher.select(2);
+                launcher.select(RealmLauncher.OPTIONS);
+                assertTrue(launcher.options.isShown());
+                assertFalse(launcher.play.isShown());
+                launcher.select(RealmLauncher.TOOLS);
                 assertTrue(launcher.tools.isShown());
                 AtomicInteger opens=new AtomicInteger();
                 FrameLayout frame=new FrameLayout(screen);
