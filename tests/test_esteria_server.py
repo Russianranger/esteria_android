@@ -175,9 +175,13 @@ class EsteriaServerHelperTests(unittest.TestCase):
         self.assertEqual(helper.policy_path(), Path(helper.__file__).resolve().parents[1] / 'config/esteria-world-config-policy.json')
         logs, data = self.root / 'logs', Path('/esteria-data/data')
         written = set(helper.world_settings_for(self.root, data, logs, 'ab' * 32))
-        written |= set(helper.module_settings_for('playerbots.conf.dist', 'ab' * 32))
-        for settings in helper.MODULE_SETTINGS.values():
-            written |= set(settings)
+        written |= set(helper.module_settings_for('playerbots.conf.dist', 'AiPlayerbot.Enabled = 1\n', 'ab' * 32))
+        listeners = helper.module_settings_for('any.conf.dist', 'AzerothPlex.BindAddress = 0.0.0.0\nAzerothPlex.Port = 8086\n'
+                                               'Battlemon.Sidecar.Bind = 0.0.0.0\n  LauncherApi.Bind = "127.0.0.1"\n'
+                                               '#Commented.Bind = 0.0.0.0\nSome.KeyBinding = 1\n', 'ab' * 32)
+        self.assertEqual(listeners, {'AzerothPlex.BindAddress': '"127.0.0.1"', 'Battlemon.Sidecar.Bind': '"127.0.0.1"',
+                                     'LauncherApi.Bind': '"127.0.0.1"'})
+        written |= set(listeners)
         self.assertTrue(helper.OWNER_CHOICES <= written)
         for key in written - helper.OWNER_CHOICES:
             self.assertTrue(policy.protected(key), key)

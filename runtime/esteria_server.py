@@ -68,12 +68,11 @@ MAX_TERRAIN_FILES = 200_000
 MAX_TERRAIN_BYTES = 64 << 30
 LOG_LIMIT = 256 << 10
 # Module listeners stay on this device: the client reaches them at 127.0.0.1, and the templates
-# would otherwise bind some of them to every network the handheld joins.
-MODULE_SETTINGS = {
-    'mod_azeroth_plex.conf.dist': {'AzerothPlex.BindAddress': '"127.0.0.1"'},
-    'mod_battlemon.conf.dist': {'Battlemon.Sidecar.Bind': '"127.0.0.1"'},
-    'mod_launcher_api.conf.dist': {'LauncherApi.Bind': '"127.0.0.1"'},
-}
+# would otherwise bind some of them to every network the handheld joins. A module setting that
+# names its listener's address (AzerothPlex.BindAddress, Battlemon.Sidecar.Bind, LauncherApi.Bind
+# in the pinned modules) is matched by name, whatever the module's file is called.
+LOOPBACK = '"127.0.0.1"'
+LISTENER_BIND = re.compile(r'^[ \t]*([A-Za-z0-9_.]+(?:Bind|BindAddress|BindIP))[ \t]*=', re.M)
 # Keys configure() writes that remain the owner's choice in server settings (the policy leaves them
 # open); every other key it writes is reserved by config/esteria-world-config-policy.json.
 OWNER_CHOICES = frozenset({
@@ -187,14 +186,15 @@ def world_settings_for(state: Path, data: Path, logs: Path, password: str) -> di
         'Appender.Console': '"1,3,0"', 'MaxCoreStuckTime': 0}
 
 
-def module_settings_for(template: str, password: str) -> dict:
+def module_settings_for(template: str, text: str, password: str) -> dict:
     """The values Esteria writes over one module template (named as installed, *.conf.dist)."""
+    settings = {key: LOOPBACK for key in LISTENER_BIND.findall(text)}
     if template == 'playerbots.conf.dist':
-        return {'PlayerbotsDatabaseInfo': database_info(password, 'acore_playerbots'),
-                'AiPlayerbot.RandomBotAutologin': 0, 'AiPlayerbot.MinRandomBots': 0, 'AiPlayerbot.MaxRandomBots': 0,
-                'AiPlayerbot.RandomBotAccountCount': 0, 'AiPlayerbot.CommandServerPort': 0,
-                'AiPlayerbot.RandomBotMaps': quoted('65535')}
-    return dict(MODULE_SETTINGS.get(template, {}))
+        settings |= {'PlayerbotsDatabaseInfo': database_info(password, 'acore_playerbots'),
+                     'AiPlayerbot.RandomBotAutologin': 0, 'AiPlayerbot.MinRandomBots': 0, 'AiPlayerbot.MaxRandomBots': 0,
+                     'AiPlayerbot.RandomBotAccountCount': 0, 'AiPlayerbot.CommandServerPort': 0,
+                     'AiPlayerbot.RandomBotMaps': quoted('65535')}
+    return settings
 
 
 def configure(state: Path, data: Path, overrides: dict | None = None) -> dict:
@@ -218,7 +218,8 @@ def configure(state: Path, data: Path, overrides: dict | None = None) -> dict:
         write_private_if_changed(config / f'{name}.conf', text); written[name + '.conf'] = hashlib.sha256(text.encode()).hexdigest()
     modules = PROGRAMS / 'etc/modules'
     for template in sorted(modules.glob('*.conf.dist')) if modules.is_dir() else []:
-        text = overlay(template.read_text(), module_settings_for(template.name, password))
+        source = template.read_text()
+        text = overlay(source, module_settings_for(template.name, source, password))
         target = config / 'modules' / template.name[:-len('.dist')]
         write_private_if_changed(target, text); written['modules/' + target.name] = hashlib.sha256(text.encode()).hexdigest()
     # A module the installed programs no longer ship leaves no file behind for the settings screen.
