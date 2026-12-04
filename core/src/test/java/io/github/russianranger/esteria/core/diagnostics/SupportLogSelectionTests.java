@@ -57,7 +57,7 @@ public final class SupportLogSelectionTests {
             for(String wrong:List.of("user.stdout.log","10.game.database.stdout.log","game.database.stdout.log\tsecret","game.database.stdout.log\nsecret","game.database.password.log","launcher.log"))refused(()->SupportLogSelection.encode(root,Map.of(wrong,logs.get(key))));
             String line=good.substring(good.indexOf('\n')+1);
             for(String changed:List.of(good.replace("v1","v2"),good.substring(0,good.length()-1),good+line,good+"\n",good.replace("\tstate/","\t/state/"),good.replace("logs/stdout.log","logs/../stdout.log"),good.replace("logs/stdout.log","logs\\stdout.log"),good.replace("stdout.log\n","stdout.log\r\n"),"x".repeat(SupportLogSelection.MAX_ENCODED_BYTES+1)))refused(()->SupportLogSelection.decode(root,changed));
-            Map<String,Path> tooMany=new TreeMap<>();for(int index=0;index<33;index++)tooMany.put("role"+index,logs.get(key));refused(()->SupportLogSelection.encode(root,tooMany));
+            Map<String,Path> tooMany=new TreeMap<>();for(int index=0;index<=SupportLogSelection.MAX_NAMES;index++)tooMany.put("role"+index,logs.get(key));refused(()->SupportLogSelection.encode(root,tooMany));
             refused(()->SupportLogSelection.decode(root,good.replace(OP,"a".repeat(1025))));
             refused(()->SupportLogSelection.encode(root,Map.of(key,logs.get("game.database.stderr.log"))));
             refused(()->SupportLogSelection.encode(root,Map.of("setup.turnip.stdout.log",root.resolve("state/turnip-probe-work/"+OP+"/probe.json"))));
@@ -151,8 +151,28 @@ public final class SupportLogSelectionTests {
             }
         } finally {remove(root);}
     }
+    /** Esteria's own roles: its operations' helper, its servers' consoles, and the run helper of a game session. */
+    private static void esteriaRoles()throws Exception {
+        Path root=Files.createTempDirectory("esteria-log-selection-").toRealPath();
+        try {
+            Map<String,Path> logs=new LinkedHashMap<>();
+            for(String stream:List.of("stdout","stderr")) {
+                logs.put("esteria.helper."+stream+".log",root.resolve("state/esteria-operations/"+OP+"/logs/"+stream+".log"));
+                logs.put("game.server.esteria."+stream+".log",root.resolve("state/esteria-operations/"+OP+"/logs/"+stream+".log"));
+            }
+            for(String server:List.of("authserver","worldserver"))logs.put("esteria."+server+".log",root.resolve("state/server-work/state/logs/servers/"+server+".console.log"));
+            check(SupportLogSelection.decode(root,SupportLogSelection.encode(root,logs)).equals(logs),"Esteria roles round-trip");
+            Map<String,Path> wrong=new LinkedHashMap<>();
+            wrong.put("game.server.esteria.stdout",root.resolve("state/esteria-operations/"+OP+"/logs/stdout.log"));
+            wrong.put("game.server.esteria.stderr.log",root.resolve("state/server-session-runtime-operations/"+OP+"/logs/stderr.log"));
+            wrong.put("game.server.esteria.stdout.log",root.resolve("state/esteria-operations/"+OP+"/logs/stdout.log"));
+            SupportLogSelection.Recovery recovery=SupportLogSelection.recover(root,wrong);
+            check(recovery.rejected==2&&recovery.logs.keySet().equals(java.util.Set.of("game.server.esteria.stdout.log")),
+                "A role without .log or at another path is refused; the run helper's own log is kept");
+        }finally{remove(root);}
+    }
     public static void main(String[] arguments)throws Exception {
-        roundTripAndRotation();badMetadata();privatePathsAndSymlinks();independentRecovery();exportRecoveredSession();
+        roundTripAndRotation();badMetadata();privatePathsAndSymlinks();independentRecovery();exportRecoveredSession();esteriaRoles();
         System.out.println("Support log selection passed4 actual filesystem metadata groups:28 fixed roles, missing/rotated roundtrip, bounds/private/foreign/traversal/symlink refusal, independently validated recovery; no log bytes read by selector");
     }
 }

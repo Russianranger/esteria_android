@@ -241,7 +241,7 @@ public final class GameSession {
             if(db!=null)db.diagnosticLogs().forEach((name,path)->result.put("game.database."+name+".log",path));
             if(server!=null)server.diagnosticLogs().forEach((name,path)->result.put("game.server."+name,path));
             EsteriaServer.Session esteriaServer=esteriaServers;
-            if(esteriaServer!=null)esteriaServer.diagnosticLogs().forEach((name,path)->result.put("game.server.esteria."+name,path));
+            if(esteriaServer!=null)esteriaServer.diagnosticLogs().forEach((name,path)->result.put("game.server.esteria."+name+".log",path));
             if(display!=null)display.diagnosticLogs().forEach((name,path)->result.put("game.presentation."+name,path));
             return java.util.Collections.unmodifiableMap(result);
         }

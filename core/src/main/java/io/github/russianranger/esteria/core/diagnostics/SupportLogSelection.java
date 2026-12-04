@@ -18,7 +18,8 @@ import java.util.regex.Pattern;
  * credentials, configuration or arbitrary caller-selected filesystem paths.
  * Revalidate immediately before export; metadata is not a future-open lease. */
 public final class SupportLogSelection {
-    public static final int MAX_NAMES=32,MAX_ENCODED_BYTES=64*1024,MAX_RELATIVE_PATH=1024;
+    // 28 stock roles and 6 Esteria roles can be selected at once (a selection outlives a profile switch).
+    public static final int MAX_NAMES=40,MAX_ENCODED_BYTES=64*1024,MAX_RELATIVE_PATH=1024;
     private static final String HEADER="Esteria owned support logs v1";
     private static final String PREFERENCE_HEADER="Esteria owned support logs b64 v2:";
     private static final String OP="[a-f0-9]{32}",SLOT="[a-f0-9]{16}";
@@ -30,6 +31,8 @@ public final class SupportLogSelection {
     private static final Pattern PRESENTATION=Pattern.compile("game\\.presentation\\.(xserver|frame|input|client)\\.(stdout|stderr)\\.log");
     private static final Pattern SETUP=Pattern.compile("setup\\.(data|shader|stock|installation|turnip|mysql|bootstrap)\\.(stdout|stderr)\\.log");
     private static final Pattern ESTERIA_HELPER=Pattern.compile("esteria\\.helper\\.(stdout|stderr)\\.log");
+    // The Esteria servers' run helper during a game session (its JSON events: phases, applied settings, readiness).
+    private static final Pattern GAME_ESTERIA=Pattern.compile("game\\.server\\.esteria\\.(stdout|stderr)\\.log");
     private static final Pattern ESTERIA_SERVER=Pattern.compile("esteria\\.(authserver|worldserver)\\.log");
     private SupportLogSelection(){ }
     /** Single-line transport avoids Android XML indentation on newline-terminated strings. */
@@ -167,6 +170,7 @@ public final class SupportLogSelection {
             expected="state/"+directory+"/"+OP+"/logs/"+match.group(2)+"\\.log";
         }
         if(expected==null&&(match=ESTERIA_HELPER.matcher(name)).matches())expected="state/esteria-operations/"+OP+"/logs/"+match.group(1)+"\\.log";
+        if(expected==null&&(match=GAME_ESTERIA.matcher(name)).matches())expected="state/esteria-operations/"+OP+"/logs/"+match.group(1)+"\\.log";
         if(expected==null&&(match=ESTERIA_SERVER.matcher(name)).matches())expected="state/server-work/state/logs/servers/"+match.group(1)+"\\.console\\.log";
         if(expected==null||!relative.matches(expected))throw new IOException("Unsupported owned diagnostic role or path");
         Path path=root.resolve(relative);
