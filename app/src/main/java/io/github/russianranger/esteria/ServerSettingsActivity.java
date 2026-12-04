@@ -30,6 +30,7 @@ import android.widget.TextView;
 import io.github.russianranger.esteria.core.profile.ProfileStore;
 import io.github.russianranger.esteria.core.profile.ServerProfile;
 import io.github.russianranger.esteria.core.server.ServerConfigFile;
+import io.github.russianranger.esteria.core.server.ServerModuleSwitches;
 import io.github.russianranger.esteria.core.server.ServerConfigOverrides;
 import io.github.russianranger.esteria.core.server.ServerConfigRules;
 import io.github.russianranger.esteria.runtime.ServerSettingsStore;
@@ -338,18 +339,56 @@ public final class ServerSettingsActivity extends Activity {
                 String value = toggle != null ? setting.switchValue(toggle.isChecked()) : field.getText().toString();
                 try {
                     overrides.set(setting, value, rules);
-                    if (save()) dialog.dismiss(); else error.setText("The change could not be saved on this device.");
+                    if (save()) { dialog.dismiss(); offerModuleSwitches(setting, value); }
+                    else error.setText("The change could not be saved on this device.");
                 } catch (IllegalArgumentException refused) {
                     error.setText(refused.getMessage());
                 }
             });
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
                 overrides.remove(setting.file, setting.key);
-                if (save()) dialog.dismiss(); else error.setText("The change could not be saved on this device.");
+                if (save()) { dialog.dismiss(); offerModuleSwitches(setting, base); }
+                else error.setText("The change could not be saved on this device.");
             });
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(mine != null);
         });
         dialog.show();
+    }
+
+    /**
+     * After a module switch changes, its module's other switches (in its other files too): turned off, the ones
+     * still on are offered to turn off as well; turned back on, the ones the owner turned off are offered back.
+     */
+    private void offerModuleSwitches(ServerConfigFile.Setting changed, String value) {
+        if (changed.kind != ServerConfigFile.Kind.SWITCH || !ServerModuleSwitches.isSwitch(changed.key)) return;
+        boolean on = ServerConfigFile.Setting.switchedOn(value);
+        List<ServerConfigFile.Setting> pending = new ArrayList<>();
+        for (ServerConfigFile.Setting other : ServerModuleSwitches.related(changed, files, rules)) {
+            String mine = overrides.get(other.file, other.key), launch = rules.launchDefault(other.key);
+            String base = launch != null ? launch : other.value;
+            boolean current = ServerConfigFile.Setting.switchedOn(mine != null ? mine : base);
+            if (on ? (!current && mine != null && ServerConfigFile.Setting.switchedOn(base)) : current) pending.add(other);
+        }
+        if (pending.isEmpty()) return;
+        String module = ServerModuleSwitches.module(changed.key);
+        StringBuilder names = new StringBuilder();
+        for (ServerConfigFile.Setting other : pending)
+            names.append("\n• ").append(other.key).append("  (").append(fileLabel(other.file)).append(')');
+        new AlertDialog.Builder(this, R.style.RealmDialog)
+            .setTitle(on ? "Turn " + module + "'s other parts back on?" : "Turn off the rest of " + module + "?")
+            .setMessage((on ? "You turned these off too:" :
+                "Parts of this module have their own switches, some in its other settings files, and keep running while they are on:")
+                + names + "\n\nChanges apply the next time you start the local game.")
+            .setPositiveButton(on ? "Turn them on" : "Turn them off", (dialog, which) -> {
+                for (ServerConfigFile.Setting other : pending) {
+                    try {
+                        if (on) overrides.remove(other.file, other.key);
+                        else overrides.set(other, other.switchValue(false), rules);
+                    } catch (IllegalArgumentException refused) { /* Over the limit; the rest stay as they are. */ }
+                }
+                save();
+            })
+            .setNegativeButton(on ? "Leave them off" : "Only " + changed.key, null).show();
     }
 
     private boolean save() {

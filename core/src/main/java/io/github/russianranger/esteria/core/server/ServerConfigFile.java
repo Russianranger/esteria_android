@@ -179,6 +179,8 @@ public final class ServerConfigFile {
             return binary ? Kind.SWITCH : Kind.CHOICE;
         }
         if (INTEGER.matcher(value).matches()) {
+            // Module files often leave their main switch undocumented: Battlemon.Enable = 1.
+            if ((value.equals("0") || value.equals("1")) && ServerModuleSwitches.isSwitch(key)) return Kind.SWITCH;
             String lower = help.toLowerCase(Locale.ROOT);
             boolean documentedSwitch = (value.equals("0") || value.equals("1")) &&
                 (lower.contains("(enabled)") || lower.contains("(disabled)") || lower.contains("(enable)") || lower.contains("(disable)") ||

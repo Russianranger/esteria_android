@@ -218,6 +218,37 @@ public final class ServerConfigTests {
             "Esteria files");
     }
 
+    /** Turning off one part of a module names its other parts' switches, across its files. */
+    private static void moduleSwitches(ServerConfigRules rules) {
+        ServerConfigFile main = ServerConfigFile.parse("modules/mod_battlemon.conf",
+            "# Server-side Battlemon. Catalog tables live in world.\nBattlemon.Enable = 1\n# Announce on player login.\n" +
+            "Battlemon.Announce = 1\nBattlemon.Sidecar.Enable = 0\nBattlemon.Sidecar.Bind = \"127.0.0.1\"\n" +
+            "Battlemon.Follower.Enable = 1\nBattlemon.Trade.Enable = 1\n");
+        ServerConfigFile battles = ServerConfigFile.parse("modules/mod_battlemon_battles.conf",
+            "[worldserver]\nBattlemonBattles.Enable = 1\nBattlemonBattles.AllowClassic = 1\n");
+        ServerConfigFile overworld = ServerConfigFile.parse("modules/mod_battlemon_overworld.conf",
+            "BattlemonOverworld.Enable = 1\nBattlemonOverworld.MorphCritters = 1\n");
+        ServerConfigFile other = ServerConfigFile.parse("modules/mod_battlemonx.conf", "Battlemonx.Enable = 1\nBattle.Enable = 1\n");
+        ServerConfigFile.Setting enable = setting(main, "Battlemon.Enable");
+        check(enable.kind == ServerConfigFile.Kind.SWITCH, "an undocumented 0/1 Enable is a switch");
+        check(setting(main, "Battlemon.Announce").kind == ServerConfigFile.Kind.INTEGER, "other 0/1 settings keep their kind");
+        List<String> names = new java.util.ArrayList<>();
+        for (ServerConfigFile.Setting related : ServerModuleSwitches.related(enable, List.of(main, battles, overworld, other), rules))
+            names.add(related.key);
+        check(names.equals(List.of("Battlemon.Sidecar.Enable", "Battlemon.Follower.Enable", "Battlemon.Trade.Enable",
+            "BattlemonBattles.Enable", "BattlemonOverworld.Enable")), "the module's other switches " + names);
+        check(ServerModuleSwitches.related(setting(main, "Battlemon.Announce"), List.of(main, battles), rules).isEmpty(),
+            "only a switch has related switches");
+        check(ServerModuleSwitches.module("BattlemonOverworld.Enable").equals("BattlemonOverworld") &&
+            ServerModuleSwitches.isSwitch("AiPlayerbot.Enabled") && !ServerModuleSwitches.isSwitch("Enable") &&
+            !ServerModuleSwitches.isSwitch("Battlemon.EnableTrade"), "switch names");
+    }
+
+    private static ServerConfigFile.Setting setting(ServerConfigFile file, String key) {
+        for (ServerConfigFile.Setting setting : file.settings) if (setting.key.equals(key)) return setting;
+        throw new AssertionError("missing " + key);
+    }
+
     public static void main(String[] args) throws Exception {
         Path repository = Paths.get(args.length > 0 ? args[0] : ".").toAbsolutePath().normalize();
         Path policy = repository.resolve("config/world-config-policy.json");
@@ -227,7 +258,10 @@ public final class ServerConfigTests {
         ServerConfigRules rules = policy(policy);
         rules(rules);
         store(rules, root);
-        esteriaRules(policy(policy.resolveSibling("esteria-world-config-policy.json")));
-        System.out.println("Server settings passed 4 host groups: parsing, reviewed policies (stock and Esteria), saved choices; no server or Android run");
+        ServerConfigRules esteria = policy(policy.resolveSibling("esteria-world-config-policy.json"));
+        esteriaRules(esteria);
+        moduleSwitches(esteria);
+        System.out.println("Server settings passed 5 host groups: parsing, reviewed policies (stock and Esteria), saved choices, " +
+            "module switches; no server or Android run");
     }
 }

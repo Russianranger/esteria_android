@@ -3,7 +3,7 @@
   "sources": {
     "client": {
       "url": "https://github.com/Russianranger/wowdecomp_esteria.git",
-      "commit": "63074db0e62bccb9f6b1709eabcb023e07372566",
+      "commit": "46430547f262b4bce41b6ad8eb076d5701f43198",
       "branch": "android/esteria",
       "submodules": {},
       "patches": []
