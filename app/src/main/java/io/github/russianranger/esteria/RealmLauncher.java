@@ -77,6 +77,12 @@ final class RealmLauncher extends FrameLayout {
         select(initialPage);
     }
     int selectedPage() {return selected;}
+    int pageCount() {return pages.length;}
+    /** Shows the page and highlights its first control (its tab when it has none enabled). */
+    void selectAndHighlight(int page) {
+        select(page);
+        ControllerNavigation.highlightFirst(pages[selected], tabs[selected]);
+    }
     /** The realm under the title: the active profile, then the server and client it runs. */
     void showRealm(String name,String details) {
         if (!android.text.TextUtils.equals(realm.getText(),name)) realm.setText(name);

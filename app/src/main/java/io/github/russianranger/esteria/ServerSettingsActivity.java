@@ -61,6 +61,7 @@ public final class ServerSettingsActivity extends Activity {
     private ListView list;
     private Button resetAll;
     private final RowAdapter adapter = new RowAdapter();
+    private ControllerNavigation navigation;
 
     @Override protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -128,10 +129,29 @@ public final class ServerSettingsActivity extends Activity {
         actions.addView(done, new LinearLayout.LayoutParams(0, -2, 1));
         page.addView(actions);
         setContentView(page);
+        ControllerNavigation.listSelector(list);
+        // Controller: d-pad / left stick move, A selects, B goes back, LB/RB step through the settings files.
+        navigation = new ControllerNavigation(this, new ControllerNavigation.Sections() {
+            @Override public void previous() { stepFile(-1); }
+            @Override public void next() { stepFile(1); }
+        }, this::onBackPressed);
         worker.execute(this::load);
     }
 
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        return (navigation != null && navigation.key(event)) || super.dispatchKeyEvent(event);
+    }
+    @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+        return (navigation != null && navigation.motion(event)) || super.dispatchGenericMotionEvent(event);
+    }
+    private void stepFile(int step) {
+        int count = fileChoice.getCount();
+        if (!fileChoice.isEnabled() || count < 2) return;
+        fileChoice.setSelection((fileChoice.getSelectedItemPosition() + step + count) % count);
+    }
+
     @Override protected void onDestroy() {
+        if (navigation != null) navigation.release();
         worker.shutdownNow();
         super.onDestroy();
     }

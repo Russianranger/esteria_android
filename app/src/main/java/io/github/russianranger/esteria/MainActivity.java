@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private Button scanStorage, trimStorage;
     private FrameLayout rootView;
     private RealmLauncher launcher;
+    private ControllerNavigation navigation;
     private FrameLayout gameRoot;
     private io.github.russianranger.esteria.presentation.SettingsGear gear;
     private android.app.AlertDialog gameSettings;
@@ -225,6 +226,11 @@ public final class MainActivity extends Activity {
         status = text("Connecting to local storage…", 16, Color.WHITE); status.setTextIsSelectable(true);
         status.setPadding(0, dp(20), 0, dp(12)); layout.addView(status);
         rootView=new FrameLayout(this);rootView.addView(launcher,new FrameLayout.LayoutParams(-1,-1));setContentView(rootView);
+        // Controller: d-pad / left stick move, A selects, B goes back, LB/RB switch pages (launcher only, never the game).
+        navigation=new ControllerNavigation(this,new ControllerNavigation.Sections(){
+            @Override public void previous(){int n=launcher.pageCount();launcher.selectAndHighlight((launcher.selectedPage()+n-1)%n);}
+            @Override public void next(){launcher.selectAndHighlight((launcher.selectedPage()+1)%launcher.pageCount());}
+        },this::controllerBack);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 20);
     }
@@ -593,15 +599,22 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause(){resumed=false;if(gamePanel!=null)gamePanel.pause();super.onPause();}
     @Override public boolean onKeyDown(int code, KeyEvent event) {
-        if(gamePanel!=null&&code!=KeyEvent.KEYCODE_BUTTON_B)return super.onKeyDown(code,event);
-        if (code == KeyEvent.KEYCODE_BUTTON_B) { if (event.getRepeatCount() == 0) moveTaskToBack(true); return true; }
-        if (code == KeyEvent.KEYCODE_BUTTON_A) {
-            View focus = getCurrentFocus(); if (event.getRepeatCount() == 0 && focus != null) focus.performClick(); return true;
-        }
-        if (code == KeyEvent.KEYCODE_BUTTON_L1 || code == KeyEvent.KEYCODE_BUTTON_R1) {
-            View focus = getCurrentFocus(); View next = focus == null ? actions.get(0) : focus.focusSearch(code == KeyEvent.KEYCODE_BUTTON_L1 ? View.FOCUS_UP : View.FOCUS_DOWN);
-            if (next != null) next.requestFocus(); return true;
-        }
+        // In the game the controller belongs to the game; a B it leaves over sends the app to the background.
+        if (gamePanel != null && code == KeyEvent.KEYCODE_BUTTON_B) { if (event.getRepeatCount() == 0) moveTaskToBack(true); return true; }
         return super.onKeyDown(code, event);
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (gamePanel == null && navigation != null && navigation.key(event)) return true;
+        return super.dispatchKeyEvent(event);
+    }
+    @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+        if (gamePanel == null && navigation != null && navigation.motion(event)) return true;
+        if (navigation != null) navigation.release();
+        return super.dispatchGenericMotionEvent(event);
+    }
+    /** B: back to Play from another page; on Play the launcher steps aside (the session keeps running). */
+    private void controllerBack() {
+        if (launcher.selectedPage() != RealmLauncher.PLAY) { launcher.selectAndHighlight(RealmLauncher.PLAY); return; }
+        moveTaskToBack(true);
     }
 }
