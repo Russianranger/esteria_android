@@ -5,7 +5,7 @@ the map, inventory, quest journal and other windows, tappable, and able to use t
 on `multi-profile` at `566b284` before any development (below, unchanged).
 
 **Decision (owner, 2026-12-06): B**, "I dont want to sacrifice too much performance with option A",
-with the icons and art read from the client's own files. Being built for v50; see "B as built" at the end.
+with the icons and art read from the client's own files. Built in v50; see "B as built" at the end.
 
 ## What the device and the pipeline give us
 
@@ -79,7 +79,7 @@ The reconstructed client accepting a 2108×720 window under Wine/Xtigervnc; `UIP
 ConsolePort and the Esteria AddOns; WorldMap windowed mode scaled into 828×720; measured CPU and fps with
 the companion on and off on the Thor.
 
-## B as built (v50, in progress)
+## B as built (v50)
 
 - **Client** (wowdecomp_esteria `android/esteria` `0bc07115`, `Extensions/EsteriaCompanion`): when the app
   passes `ESTERIA_COMPANION_PORT` and a per-session 256-bit `ESTERIA_COMPANION_TOKEN`, a worker thread
@@ -107,4 +107,4 @@ the companion on and off on the Thor.
   and port never reach a log or a support bundle; bundles get counts (`game.companion.*`).
 - **Not covered**: AddOn windows (Details, DBM, WIM and the Esteria windows) are not shown; no character,
   spellbook or talent pages yet; no text entry; the map zooms 2.5x on the player by double tap.
-
+- **Evidence**: host tests only (Lua 5.1 harness, core `CompanionTests` with loopback sockets), the client's CI build with its native ARM64 Wine job (startup, not companion traffic), [launcher checks](https://github.com/Russianranger/esteria_android/actions/runs/47634181881), [package run 47634181825](https://github.com/Russianranger/esteria_android/actions/runs/47634181825), [signing run 47635692392](https://github.com/Russianranger/esteria_android/actions/runs/47635692392) (`Esteria-multi-profile-test-v50-arm64.apk`, SHA-256 `fd026822e7d68a2822e025b53de4a66f56c4a6489f706e9f654b799db318420d`). Not yet run on the Thor.
