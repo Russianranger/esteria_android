@@ -752,9 +752,11 @@ public final class SessionService extends Service {
         }catch(IOException|RuntimeException error){operationFailure=error;throw error;}
         finally {
             thermal.sampleAtClientStop();
-            // A reading as the client stops: a process killed while it stops or while the servers shut
-            // down then shows which (v47 died 8 s after the last client reading, with 5.6 GiB free).
-            persistLiveMemory(thermal,cancelled.get()?"exit-requested":"client-stopped");
+            // A reading as the client loop ends (the client exited, a component failed or the app
+            // asked to stop): an interrupted record still at stage "client" then means a kill while
+            // the client ran or exited, "client-stopped" one while the session closed (v47 was killed
+            // 8 s after its last client reading, which showed 5.5 GiB available).
+            persistLiveMemory(thermal,"client-stopped");
             if (!windowFacts.isEmpty()) collectWrapperUsage(windowFacts, "game.usage.beforeCleanup.", owner);
             windowFacts.putAll(thermal.facts());
             rememberLogs(owner.diagnosticLogs());
