@@ -708,19 +708,15 @@ public final class SessionService extends Service {
         android.content.SharedPreferences sessionRecord=getSharedPreferences("session",MODE_PRIVATE);
         String unfinished=sessionRecord.getString("liveSessionMemory",null);
         if(unfinished!=null)sessionRecord.edit().putString("interruptedSessionMemory",unfinished).remove("liveSessionMemory").commit();
-        // Four memory readings a second for the whole session, kept if the app is killed before it ends
-        // (v47 and v48 were killed for low memory with 5.5 and 9 GiB available at the last regular reading).
-        io.github.russianranger.esteria.runtime.SessionMemoryFlight flight=io.github.russianranger.esteria.runtime.SessionMemoryFlight.begin(this);
-        try{playGame(owner,flight);}
-        finally{if(flight!=null)flight.finish();}
-    }
-    private void playGame(GameSession.Handle owner,io.github.russianranger.esteria.runtime.SessionMemoryFlight flight) throws Exception {
         SessionThermalDiagnostics thermal = new SessionThermalDiagnostics(this);
         // Server startup has its own sampler, so the client window keeps its own 3 s early readings.
         SessionThermalDiagnostics startupMemory = new SessionThermalDiagnostics(this);
         Map<String,String> windowFacts = new LinkedHashMap<>();
         game=owner;lastRecoveryRequired=false;lastClientExitAcknowledged=false;
         Throwable operationFailure=null;
+        // Four memory readings a second for the whole session, kept if the app is killed before it ends
+        // (v47 and v48 were killed for low memory with 5.5 and 9 GiB available at the last regular reading).
+        io.github.russianranger.esteria.runtime.SessionMemoryFlight flight=io.github.russianranger.esteria.runtime.SessionMemoryFlight.begin(this);
         try {
             // A new owner rechecks actual payload integrity; keep reads paced,
             // cancellable and observed without extending the scope into play.
@@ -772,7 +768,11 @@ public final class SessionService extends Service {
             rememberLogs(owner.diagnosticLogs());
             // Without a client window, the closed record keeps the server startup readings.
             Map<String,String> sessionDetail=thermal.detail().isEmpty()?startupMemory.detail():thermal.detail();
-            IOException cleanup=closeGame(owner,windowFacts,sessionDetail);lastRecoveryRequired=owner.recoveryRequired();lastClientExitAcknowledged=owner.clientExitAcknowledged();
+            IOException cleanup;
+            // The session has ended once its owner closed: its memory ring is no longer needed.
+            try{cleanup=closeGame(owner,windowFacts,sessionDetail);}
+            finally{if(flight!=null)flight.finish();}
+            lastRecoveryRequired=owner.recoveryRequired();lastClientExitAcknowledged=owner.clientExitAcknowledged();
             // An owner keeps its start failure and close() reports it again: that exception is
             // already on its way out and cannot suppress itself (v37 replaced the real error so).
             if(cleanup!=null&&cleanup!=operationFailure){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
