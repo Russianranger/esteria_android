@@ -392,6 +392,9 @@ public final class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean focus){
         super.onWindowFocusChanged(focus);
         if(focus && gamePanel!=null)immersive(true);
+        // Starting the bottom-screen panel can take input focus to the other display: take it back.
+        SessionService bound=service;
+        if(!focus&&bound!=null&&bound.game()!=null&&BottomScreenHold.justHeld())BottomScreenHold.refocus(this,bound::note);
     }
     @Override protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);out.putInt("realmPage",launcher.selectedPage());out.putBoolean("linkAfterAccess",linkAfterAccess);

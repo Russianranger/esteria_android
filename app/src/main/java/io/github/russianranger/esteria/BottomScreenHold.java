@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
+import android.os.SystemClock;
 import android.view.Display;
 import java.util.function.Consumer;
 
@@ -19,6 +20,9 @@ final class BottomScreenHold {
     static final String PREFERENCE = "holdBottomScreen";
     /** The session a panel was started for, and the one the player gave the screen back for. */
     private static Object heldFor, releasedFor;
+    /** When the panel was last started (uptime): a focus loss right after it is the launch's, not the player's. */
+    private static long heldAtMs = -1;
+    static final long FOCUS_WINDOW_MS = 3000;
 
     private BottomScreenHold() { }
 
@@ -54,26 +58,40 @@ final class BottomScreenHold {
             if (target == null) return;
             Intent intent = new Intent(host, BottomScreenActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            heldAtMs = SystemClock.uptimeMillis();
             host.startActivity(intent, ActivityOptions.makeBasic().setLaunchDisplayId(target.getDisplayId()).toBundle());
             log.accept("Bottom screen held for the session on display " + target.getDisplayId());
-            // Starting an activity on the other display can move input focus there; the panel takes none,
-            // so give focus back to the game (or the launcher) on this display.
+            // Starting an activity on the other display can move that display to the top. The panel takes no
+            // focus, so keys would wait there: give focus back to this display (MainActivity also does this
+            // when it loses window focus within FOCUS_WINDOW_MS of the start).
             host.getWindow().getDecorView().postDelayed(() -> {
-                if (host.isFinishing() || host.isDestroyed() || host.hasWindowFocus()) return;
-                try {
-                    ActivityManager activities = host.getSystemService(ActivityManager.class);
-                    if (activities != null) activities.moveTaskToFront(host.getTaskId(), 0);
-                    log.accept("Input focus returned to the game display after holding the bottom screen");
-                } catch (RuntimeException refused) {
-                    log.accept("Input focus could not be returned: " + refused.getClass().getSimpleName());
-                }
+                if (!host.isFinishing() && !host.isDestroyed() && !host.hasWindowFocus()) refocus(host, log);
             }, 700);
         } catch (RuntimeException refused) {
             log.accept("Bottom screen not held: " + refused.getClass().getSimpleName());
         }
     }
 
-    /** The first other display that apps may use, or null on a single-screen device. */
+    /** True for a window-focus loss of the game's activity caused by starting the panel. */
+    static boolean justHeld() {
+        return heldAtMs >= 0 && SystemClock.uptimeMillis() - heldAtMs < FOCUS_WINDOW_MS;
+    }
+
+    /** Moves the host's task to the front of its display, which makes that display take input focus again. */
+    static void refocus(Activity host, Consumer<String> log) {
+        try {
+            ActivityManager activities = host.getSystemService(ActivityManager.class);
+            if (activities != null) activities.moveTaskToFront(host.getTaskId(), 0);
+            log.accept("Input focus returned to the game display after holding the bottom screen");
+        } catch (RuntimeException refused) {
+            log.accept("Input focus could not be returned: " + refused.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * The first other display that apps may use, while Esteria itself is on the main display (the Thor's
+     * top screen); null on a single-screen device or when Esteria was moved to another display.
+     */
     static Display secondDisplay(Activity host) {
         DisplayManager displays = host.getSystemService(DisplayManager.class);
         if (displays == null) return null;
@@ -81,6 +99,7 @@ final class BottomScreenHold {
         if (Build.VERSION.SDK_INT >= 30) own = host.getDisplay();
         @SuppressWarnings("deprecation")
         int ownId = own != null ? own.getDisplayId() : host.getWindowManager().getDefaultDisplay().getDisplayId();
+        if (ownId != Display.DEFAULT_DISPLAY) return null;
         for (Display display : displays.getDisplays()) {
             if (display.getDisplayId() != ownId && display.isValid() && (display.getFlags() & Display.FLAG_PRIVATE) == 0) return display;
         }
