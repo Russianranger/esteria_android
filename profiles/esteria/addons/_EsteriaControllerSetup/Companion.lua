@@ -270,6 +270,10 @@ end
 local use = CreateFrame('Button', 'EsteriaCompanionUse', UIParent, 'SecureActionButtonTemplate')
 use:SetAttribute('type', 'item')
 use:Hide()
+-- One press per use: the button forgets the item once it has been used.
+use:SetScript('PostClick', function(self)
+	if not InCombatLockdown() then self:SetAttribute('item', nil) end
+end)
 local bound = false
 
 local function bind()

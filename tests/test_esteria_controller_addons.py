@@ -220,6 +220,14 @@ class CompanionTest(unittest.TestCase):
             "command('collapse 3')\ncommand('expand 99')\ncommand('expand x')\n")
         self.assertEqual(notes, ['expand 1', 'collapse 2'])
 
+    def test_the_use_button_forgets_its_item_after_a_press(self):
+        _, notes = self.run_harness(
+            "load_addon()\nfire('PLAYER_ENTERING_WORLD')\ncommand('use 0 2')\n"
+            "EsteriaCompanionUse.scripts.PostClick(EsteriaCompanionUse)\n"
+            "command('use 0 2')\ninCombat = true\nEsteriaCompanionUse.scripts.PostClick(EsteriaCompanionUse)\n")
+        # In combat the attribute cannot change; the next use out of combat replaces it.
+        self.assertEqual(notes, ['binding ALT-CTRL-SHIFT-F12 EsteriaCompanionUse', 'item 0 2', 'item nil', 'item 0 2'])
+
     def test_nothing_is_built_while_the_app_is_away(self):
         sent, notes = self.run_harness(
             "linked = false\n"
