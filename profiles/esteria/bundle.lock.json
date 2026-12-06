@@ -2,14 +2,14 @@
   "formatVersion": 1,
   "scope": "esteria-profile-bundle-artifact",
   "repository": "Russianranger/esteria_android",
-  "artifactId": 15819211065,
-  "workflowRun": 47288257100,
+  "artifactId": 15981345299,
+  "workflowRun": 47633226597,
   "artifact": {
-    "bytes": 223346150,
-    "sha256": "b8a3b8790519c828c8989790b964ea9f67feaff31568a6acd3a3a3c4541595ed"
+    "bytes": 223346148,
+    "sha256": "fdde3883e3f4c4265f8fe2db2fa66d00a33710d39e914346df1a85b14a431e8f"
   },
-  "bundleDescriptorSha256": "9d67e159a4f77ed2091b7eb84da35041385efc05e746b26d84c767dad7e7bb3c",
+  "bundleDescriptorSha256": "7e4b59c6b0d443376138cc93de3dd879b8dd595d3f42af415d57242a1c6060c6",
   "serverRevision": "ccb64f091a3e73425e37d88b0a6e20af7b60f1da",
-  "serverBuildRun": 47269007120,
-  "artifactExpiresAt": "2027-03-04T07:19:21Z"
+  "serverBuildRun": 47632038977,
+  "artifactExpiresAt": "2027-03-06T09:27:39Z"
 }
