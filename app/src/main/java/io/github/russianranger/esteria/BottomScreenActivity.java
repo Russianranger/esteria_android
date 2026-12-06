@@ -10,6 +10,8 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import io.github.russianranger.esteria.companion.CompanionHub;
+import io.github.russianranger.esteria.companion.CompanionScreen;
 import java.lang.ref.WeakReference;
 
 /**
@@ -22,10 +24,15 @@ import java.lang.ref.WeakReference;
  * panel covers the bottom screen, the launcher there is stopped, so a kill does not relaunch it, and both
  * resumed activities are Esteria's. The panel never takes input focus, so the controller stays with the
  * game; touch still reaches its button, which gives the screen back for the rest of the session.
+ *
+ * <p>When the session runs the companion (Options → Bottom screen in game → Companion, Esteria profile),
+ * this screen is {@link CompanionScreen} instead of the plain panel: the map, bags and quest log from the
+ * game, by touch.
  */
 public final class BottomScreenActivity extends Activity {
     private static WeakReference<BottomScreenActivity> current = new WeakReference<>(null);
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private CompanionScreen companion;
     private final Runnable watch = new Runnable() {
         @Override public void run() {
             if (!SessionService.gameSessionActive()) { finish(); return; }
@@ -38,6 +45,11 @@ public final class BottomScreenActivity extends Activity {
         // Never take input focus: the controller and keys stay with the game on the top screen.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         current = new WeakReference<>(this);
+        if (CompanionHub.active()) {
+            companion = new CompanionScreen(this, this::release);
+            setContentView(companion.view());
+            return;
+        }
         float density = getResources().getDisplayMetrics().density;
         int pad = Math.round(32 * density);
         LinearLayout page = new LinearLayout(this);
@@ -61,18 +73,26 @@ public final class BottomScreenActivity extends Activity {
         page.addView(body);
         Button release = new Button(this);
         release.setText("Give this screen back");
-        release.setOnClickListener(view -> { BottomScreenHold.released(); finish(); });
+        release.setOnClickListener(view -> release());
         page.addView(release);
         setContentView(page);
+    }
+
+    /** Gives the screen back to Android for the rest of the session. */
+    private void release() {
+        BottomScreenHold.released();
+        finish();
     }
 
     @Override protected void onResume() {
         super.onResume();
         handler.post(watch);
+        if (companion != null) companion.start();
     }
 
     @Override protected void onPause() {
         handler.removeCallbacks(watch);
+        if (companion != null) companion.stop();
         super.onPause();
     }
 

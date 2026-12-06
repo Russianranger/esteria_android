@@ -209,8 +209,10 @@ public final class MainActivity extends Activity {
         sustainedPerformance=button(layout,"Sustained performance",this::toggleSustainedPerformance);
         bottomScreenOption=button(layout,"Bottom screen in game",this::toggleBottomScreen);
         layout.addView(text("The gear in the game opens the same choices while you play. On a second screen (the Thor's bottom "
-            +"screen) Esteria shows its own panel while a session runs, so Android does not close the game when it relaunches "
-            +"the launcher there.",13,Color.rgb(145,163,177)));
+            +"screen) Esteria keeps the screen while a session runs, so Android does not close the game when it relaunches "
+            +"the launcher there. Companion shows the Esteria profile's map, bags and quest log there, from the game itself "
+            +"and with its own icons; tap an item or a quest to open it, use it out of combat or track it. Esteria panel "
+            +"shows a plain panel instead. A change applies from the next game start.",13,Color.rgb(145,163,177)));
         layout.addView(heading("Server"));
         button(layout,"Server settings · world and modules",()->startActivity(new Intent(this,ServerSettingsActivity.class)));
         layout.addView(text("Rates, gameplay and the options of every server module (worldserver.conf and each module's .conf). "
@@ -275,10 +277,10 @@ public final class MainActivity extends Activity {
         relabel(controllerLayoutOption,"Controller layout · "+(preferredControllerLayout()==GameInputRouter.Layout.CONSOLEPORT?"ConsolePort":"Classic"));
         relabel(lookSensitivity,"Right-stick sensitivity · "+lookPercent()+"%");
         relabel(sustainedPerformance,sustainedLabel());
-        relabel(bottomScreenOption,"Bottom screen in game · "+(BottomScreenHold.enabled(this)?"Esteria holds it":"Left to Android"));
+        relabel(bottomScreenOption,"Bottom screen in game · "+BottomScreenHold.mode(this).label);
     }
     private void toggleBottomScreen() {
-        BottomScreenHold.setEnabled(this,!BottomScreenHold.enabled(this));
+        BottomScreenHold.setMode(this,BottomScreenHold.mode(this).next());
         refreshOptionLabels();
     }
     /** A session's focus changes go to the launcher log: v48 was killed 61 ms after losing it. */

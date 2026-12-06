@@ -241,6 +241,15 @@ tasks.register('memoryFlightRecorderTest', JavaExec) {
 }
 check.dependsOn memoryFlightRecorderTest
 
+// The bottom-screen companion's wire format, JSON reader, messages and map tiles; no client or socket.
+tasks.register('companionTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.companion.CompanionTests'
+    maxHeapSize = '32m'
+}
+check.dependsOn companionTest
+
 // Pure game-window display mode selection from the session frame cap.
 tasks.register('displayRefreshChoiceTest', JavaExec) {
     dependsOn testClasses

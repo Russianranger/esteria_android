@@ -63,6 +63,8 @@ import io.github.russianranger.esteria.runtime.ProotProcess;
 import io.github.russianranger.esteria.runtime.ClientRuntimeSetup;
 import io.github.russianranger.esteria.runtime.ClientLaunchSetup;
 import io.github.russianranger.esteria.runtime.ControllerAddOnsSetup;
+import io.github.russianranger.esteria.companion.CompanionHub;
+import io.github.russianranger.esteria.core.companion.CompanionLink;
 import io.github.russianranger.esteria.runtime.EsteriaProfileSetup;
 import io.github.russianranger.esteria.runtime.EsteriaServer;
 import io.github.russianranger.esteria.runtime.ServerDatabaseService;
@@ -1261,13 +1263,31 @@ public final class SessionService extends Service {
         io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns=
             ControllerAddOnsSetup.packaged()?new ControllerAddOnsSetup(this,root).bundled():null;
         if(ControllerAddOnsSetup.packaged()&&addOns==null)throw new IOException("The controller AddOns are not prepared; start again");
-        GameSession.EsteriaSetup setup=new GameSession.EsteriaSetup(new RuntimeSetup(this,root),ShaderToolsSetup.esteria(this,root),
-            shaders[0],new ServerRuntimeSetup(this,root),profile,world,addOns);
-        log("Esteria game starting world="+world.getFileName()+" shaders="+shaders[0].generation+" locale="+shaders[0].locale);
-        GameSession.Handle owner=GameSession.beginEsteria(this,root,setup,ClientRuntimeSetup.esteria(this,root),new GuestBridgeSetup(this,root),
-            new TurnipSetup(this,root),sessionEvents());
-        try{playGame(owner);}
-        finally{rememberEsteriaLogs(null);}
+        // The bottom-screen companion (Options → Bottom screen in game → Companion): a loopback link the client's
+        // EsteriaCompanion extension connects to; the bundled add-on feeds it. It lives exactly as long as this session.
+        CompanionLink companion=startCompanion(addOns!=null);
+        try {
+            GameSession.EsteriaSetup setup=new GameSession.EsteriaSetup(new RuntimeSetup(this,root),ShaderToolsSetup.esteria(this,root),
+                shaders[0],new ServerRuntimeSetup(this,root),profile,world,addOns,companion==null?java.util.Map.of():companion.environment());
+            log("Esteria game starting world="+world.getFileName()+" shaders="+shaders[0].generation+" locale="+shaders[0].locale
+                +" companion="+(companion!=null));
+            GameSession.Handle owner=GameSession.beginEsteria(this,root,setup,ClientRuntimeSetup.esteria(this,root),new GuestBridgeSetup(this,root),
+                new TurnipSetup(this,root),sessionEvents());
+            try{playGame(owner);}
+            finally{rememberEsteriaLogs(null);}
+        } finally {CompanionHub.stop(companion);}
+    }
+    /** The companion's link for an Esteria session, when the player chose it and the build bundles its add-on. */
+    private CompanionLink startCompanion(boolean addOnsBundled) {
+        if(!addOnsBundled||BottomScreenHold.mode(this)!=BottomScreenHold.Mode.COMPANION)return null;
+        try{return CompanionHub.start(this::log,this::companionInput);}
+        catch(IOException|RuntimeException failure){log("Companion link not started: "+failure.getClass().getSimpleName());return null;}
+    }
+    /** The running game's input, for the companion's use key; null until the display is ready. */
+    private io.github.russianranger.esteria.core.presentation.InputSink companionInput() {
+        GameSession.Handle owner=game;
+        try{return owner==null||owner.presentation()==null?null:owner.presentation().input();}
+        catch(IOException unavailable){return null;}
     }
     /**
      * The Esteria client side: the shared Wine, display and graphics support, the Esteria client and its
@@ -1680,6 +1700,9 @@ public final class SessionService extends Service {
         facts.put("game.frameCap.nextStart",String.valueOf(display.getInt("frameCap",30)));
         facts.put("game.input.lookPercent",String.valueOf(display.getInt("lookPercent",100)));
         facts.put("game.bottomScreen.hold",Boolean.toString(display.getBoolean(BottomScreenHold.PREFERENCE,true)));
+        facts.put("game.bottomScreen.mode",BottomScreenHold.mode(this).name().toLowerCase(java.util.Locale.ROOT));
+        // Counts only: the link's port and token never leave the session.
+        for(java.util.Map.Entry<String,String> fact:CompanionHub.facts().entrySet())facts.put("game.companion."+fact.getKey(),fact.getValue());
         facts.put("runtime.prootSeccompAcceleration.nextStart",Boolean.toString(ProotProcess.seccompAcceleration(this)));
         io.github.russianranger.esteria.runtime.ServerSettingsStore.supportFacts(this,facts);
         // Whether the active profile's configuration can be read for server settings (no path, no values).

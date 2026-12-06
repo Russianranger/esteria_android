@@ -98,10 +98,11 @@ class ControllerAddOnsTest(unittest.TestCase):
                 self.assertIn(parent, names[:index])
         self.assertEqual(set(descriptor['requiredFiles']), {'NOTICE.txt', 'ConsolePort/LICENSE.md', 'ConsolePort/ConsolePort.toc',
                                                             '_EsteriaControllerSetup/Setup.lua', '_EsteriaControllerSetup/HeroAdvancement.lua',
+                                                            '_EsteriaControllerSetup/Companion.lua',
                                                             '_EsteriaControllerSetup/_EsteriaControllerSetup.toc'})
         manifest = addons.java_manifest(first).splitlines()
         self.assertTrue(manifest[0].startswith('P\testeria-controller-addons\t' + addons.sha256((first / addons.DESCRIPTOR).read_bytes())))
-        self.assertEqual(len(manifest), 7)
+        self.assertEqual(len(manifest), 8)
 
     def test_an_asset_that_differs_from_its_pin_is_refused(self):
         source, root, lock_path = self.synthetic(self.GOOD)
@@ -176,7 +177,270 @@ class HeroAdvancementTest(unittest.TestCase):
 
     def test_the_toc_loads_it_after_the_setup(self):
         files = [line for line in (SETUP / '_EsteriaControllerSetup.toc').read_text().splitlines() if line and not line.startswith('#')]
-        self.assertEqual(files, ['Setup.lua', 'HeroAdvancement.lua'])
+        self.assertEqual(files, ['Setup.lua', 'HeroAdvancement.lua', 'Companion.lua'])
+
+
+def lua_interpreter():
+    return next((shutil.which(name) for name in ('lua5.1', 'luajit', 'lua', 'texlua') if shutil.which(name)), None)
+
+
+class CompanionTest(unittest.TestCase):
+    """Companion.lua against a model of the 3.3.5 API the reconstructed client registers (QuestLog_Scripts,
+    ContainerFrame_Scripts, WorldMap_Scripts) and the EsteriaCompanion extension's two functions."""
+
+    def run_harness(self, scenario):
+        interpreter = lua_interpreter()
+        if interpreter is None:
+            self.skipTest('no Lua interpreter on this host')
+        with tempfile.TemporaryDirectory() as temp:
+            harness = Path(temp) / 'harness.lua'
+            harness.write_text(COMPANION_HARNESS + scenario)
+            completed = subprocess.run([interpreter, str(harness), str(SETUP / 'Companion.lua')],
+                                       capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        sent = [json.loads(line[5:]) for line in completed.stdout.splitlines() if line.startswith('SENT ')]
+        notes = [line[5:] for line in completed.stdout.splitlines() if line.startswith('NOTE ')]
+        return sent, notes
+
+    def test_dungeon_floors_name_their_tiles_like_the_stock_map(self):
+        sent, _ = self.run_harness(
+            "function GetMapInfo() return 'Ulduar', 668 end\n"
+            "function GetCurrentMapDungeonLevel() return 3 end\n"
+            "function DungeonUsesTerrainMap() return 1 end\n"
+            "load_addon()\ncommand('page map')\ntick(0.3)\n")
+        game_map = next(message for message in sent if message['t'] == 'map')
+        self.assertEqual((game_map['tiles'], game_map['floor']), ('Interface\\WorldMap\\Ulduar\\Ulduar2_', 2))
+
+    def test_headers_expand_and_collapse_through_the_quest_log(self):
+        _, notes = self.run_harness(
+            "function ExpandQuestHeader(i) note('expand ' .. i) end\n"
+            "function CollapseQuestHeader(i) note('collapse ' .. i) end\n"
+            "load_addon()\n"
+            "command('expand 1')\ncommand('expand 2')\ncommand('collapse 2')\ncommand('collapse 1')\n"
+            "command('collapse 3')\ncommand('expand 99')\ncommand('expand x')\n")
+        self.assertEqual(notes, ['expand 1', 'collapse 2'])
+
+    def test_nothing_is_built_while_the_app_is_away(self):
+        sent, notes = self.run_harness(
+            "linked = false\n"
+            "local built = 0\n"
+            "local realQuests = GetNumQuestLogEntries\n"
+            "GetNumQuestLogEntries = function() built = built + 1 return realQuests() end\n"
+            "load_addon()\nfire('PLAYER_ENTERING_WORLD')\nfire('QUEST_LOG_UPDATE')\ntick(1)\ntick(1)\n"
+            "note('while away ' .. built)\n"
+            "linked = true\ntick(1)\nnote('after ' .. built)\n")
+        self.assertEqual(notes[-2:], ['while away 0', 'after 1'])
+        # The ready message went nowhere while away; the snapshots marked then are built once connected.
+        self.assertEqual(sorted(message['t'] for message in sent), ['bags', 'player', 'quests'])
+
+    def test_nothing_runs_without_the_link(self):
+        sent, notes = self.run_harness('EsteriaCompanion_Send = nil\nlocal before = #frames\nload_addon()\nnote(#frames - before)\n')
+        self.assertEqual(sent, [])
+        self.assertEqual(notes, ['0'])
+
+    def test_snapshots_and_commands(self):
+        sent, notes = self.run_harness(COMPANION_SCENARIO)
+        kinds = [message['t'] for message in sent]
+        # Login says the UI is ready, then sends quests, bags and the player; the map waits until the app shows it.
+        self.assertEqual(sent[0], {'t': 'ready'})
+        first = {message['t']: message for message in sent[1:4]}
+        self.assertEqual(set(first), {'quests', 'bags', 'player'})
+        quests = first['quests']['list']
+        self.assertEqual(quests[0], {'header': 'Eversong Woods', 'collapsed': True, 'index': 1})
+        self.assertEqual(quests[1], {'header': 'Sunstrider Isle', 'collapsed': False, 'index': 2})
+        self.assertEqual(quests[2]['title'], 'Solanian\'s Belongings')
+        self.assertEqual(quests[2]['objectives'], [{'text': 'Scrying Orb: 0/1', 'done': False}, {'text': 'Journal: 1/1', 'done': True}])
+        self.assertEqual((quests[2]['id'], quests[2]['index'], quests[2]['level'], quests[2]['watched'], quests[2]['complete'],
+                          quests[2]['header']), (8330, 3, 4, False, 0, 'Sunstrider Isle'))
+        self.assertEqual(quests[3]['complete'], 1)
+        # Each quest carries GetQuestDifficultyColor's answer (the harness's stand-in: yellow below 5, orange from 5).
+        self.assertEqual((quests[2]['color'], quests[3]['color']), ('ffd100', 'ff8040'))
+        bags = first['bags']['bags']
+        self.assertEqual([bag['bag'] for bag in bags], [0, 1])
+        self.assertEqual(bags[0]['icon'], 'Interface\\Buttons\\Button-Backpack-Up')
+        self.assertEqual(bags[0]['items'], [{'slot': 2, 'id': 6948, 'icon': 'Interface\\Icons\\INV_Misc_Rune_01', 'count': 1,
+                                             'name': 'Hearthstone', 'quality': 1, 'locked': False}])
+        self.assertEqual(bags[1]['items'][0]['count'], 5)
+        self.assertEqual(first['player']['money'], 12345)
+        self.assertIn('map', kinds)
+        game_map = next(message for message in sent if message['t'] == 'map')
+        self.assertEqual((game_map['file'], game_map['zone'], game_map['floor']), ('EversongWoods', 'Eversong Woods', 0))
+        self.assertEqual(game_map['tiles'], 'Interface\\WorldMap\\EversongWoods\\EversongWoods')
+        self.assertEqual(game_map['overlays'], [{'name': 'SunstriderIsle', 'w': 512, 'h': 512, 'x': 100, 'y': 20}])
+        self.assertEqual(game_map['markers'], [{'id': 8330, 'x': 0.3, 'y': 0.4, 'complete': False}])
+        positions = [message for message in sent if message['t'] == 'pos']
+        self.assertTrue(positions and positions[-1]['x'] == 0.25 and positions[-1]['file'] == 'EversongWoods')
+        info = next(message for message in sent if message['t'] == 'questinfo')
+        self.assertEqual((info['id'], info['description'], info['money'], info['rewards'][0]['name']),
+                         (8330, 'Find the orb.\nBring it back.', 250, 'Sunstrider Ring'))
+        item = next(message for message in sent if message['t'] == 'iteminfo')
+        self.assertEqual(item['lines'][0], {'text': 'Hearthstone', 'color': 'ffffff'})
+        self.assertEqual(item['lines'][1], {'text': 'Use: Return home', 'color': '00ff00', 'right': 'Cooldown', 'rightColor': 'ff0000'})
+        uses = [message for message in sent if message['t'] == 'use']
+        self.assertEqual(uses[0], {'t': 'use', 'bag': 0, 'slot': 2, 'ok': True, 'key': 'ALT-CTRL-SHIFT-F12'})
+        self.assertEqual(uses[1], {'t': 'use', 'bag': 0, 'slot': 2, 'ok': False, 'reason': 'combat'})
+        self.assertEqual(uses[2], {'t': 'use', 'bag': 0, 'slot': 9, 'ok': False, 'reason': 'missing'})
+        self.assertEqual(uses[3], {'t': 'use', 'bag': 0, 'slot': 2, 'ok': False, 'reason': 'window'})
+        self.assertEqual(uses[4], {'t': 'use', 'quest': 8330, 'ok': True, 'key': 'ALT-CTRL-SHIFT-F12'})
+        self.assertEqual(len(uses), 5)
+        # The quest is the log's third line (two headers come first); a hello resends all four snapshots
+        # because the app shows the map.
+        self.assertEqual(notes, ['binding ALT-CTRL-SHIFT-F12 EsteriaCompanionUse', 'item 0 2', 'watch 3', 'item Orb of Truth',
+                                 'unwatch 3', 'quests resent after track', 'hello resends 4'])
+        tracked = [message for message in sent if message['t'] == 'quests' and message['list'][2]['watched']]
+        self.assertEqual(len(tracked), 1)
+
+
+# A model of the client's API for Companion.lua. Lines "SENT <json>" are EsteriaCompanion_Send's text.
+COMPANION_HARNESS = r'''
+local file = arg[1]
+frames = {}
+local now = 100
+function note(text) print('NOTE ' .. tostring(text)) end
+function GetTime() return now end
+local function newFrame(kind, name, parent)
+  local f = {kind = kind, scripts = {}, events = {}, attributes = {}, shown = true}
+  function f:SetScript(n, fn) self.scripts[n] = fn end
+  function f:RegisterEvent(e) self.events[e] = true end
+  function f:SetAttribute(k, v) self.attributes[k] = v; if k == 'item' then note('item ' .. tostring(v)) end end
+  function f:Hide() self.shown = false end
+  function f:Show() self.shown = true end
+  function f:IsShown() return self.shown end
+  if name then _G[name] = f end
+  frames[#frames + 1] = f
+  return f
+end
+function CreateFrame(kind, name, parent, template)
+  local f = newFrame(kind, name, parent)
+  if template == 'GameTooltipTemplate' then
+    local lines = {}
+    function f:SetOwner() end
+    function f:ClearLines() lines = {} end
+    function f:SetBagItem(bag, slot)
+      lines = {{'Hearthstone', {1, 1, 1}}, {'Use: Return home', {0, 1, 0}, 'Cooldown', {1, 0, 0}}}
+      for i, line in ipairs(lines) do
+        local left = {text = line[1], color = line[2]}
+        function left:GetText() return self.text end
+        function left:GetTextColor() return unpack(self.color) end
+        local right = {text = line[3], color = line[4] or {1, 1, 1}}
+        function right:GetText() return self.text end
+        function right:IsShown() return self.text ~= nil end
+        function right:GetTextColor() return unpack(self.color) end
+        _G[name .. 'TextLeft' .. i], _G[name .. 'TextRight' .. i] = left, right
+      end
+    end
+    function f:NumLines() return #lines end
+  end
+  return f
+end
+UIParent, WorldFrame = newFrame('Frame'), newFrame('Frame')
+WorldMapFrame = newFrame('Frame'); WorldMapFrame:Hide()
+local inCombat = false
+function InCombatLockdown() return inCombat end
+function SetOverrideBindingClick(owner, priority, key, button) note('binding ' .. key .. ' ' .. button) end
+NUM_BAG_SLOTS = 4
+local quests = {
+  {'Eversong Woods', 0, '', 0, 1, 1},
+  {'Sunstrider Isle', 0, '', 0, 1, nil},
+  {"Solanian's Belongings", 4, '', 0, nil, nil, nil, nil, 8330},
+  {'Report to Lanthan Perilon', 5, '', 0, nil, nil, 1, nil, 8335},
+}
+local watched = {}
+function GetNumQuestLogEntries() return #quests end
+function GetQuestLogTitle(i) local q = quests[i]; return q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9] end
+function GetNumQuestLeaderBoards(i) return i == 3 and 2 or 0 end
+function GetQuestLogLeaderBoard(j, i) if j == 1 then return 'Scrying Orb: 0/1', 'item', nil end return 'Journal: 1/1', 'item', 1 end
+function GetQuestLogSpecialItemInfo(i) if i == 3 then return 'item:1234', 'Interface\\Icons\\INV_Orb' end end
+function IsQuestWatched(i) return watched[i] end
+function AddQuestWatch(i) watched[i] = true; note('watch ' .. i) end
+function RemoveQuestWatch(i) watched[i] = nil; note('unwatch ' .. i) end
+function GetNumQuestWatches() local n = 0; for _ in pairs(watched) do n = n + 1 end; return n end
+local selection = 0
+function GetQuestLogSelection() return selection end
+function SelectQuestLogEntry(i) selection = i end
+function GetQuestLogQuestText() return 'Find the orb.\nBring it back.', 'Find it.' end
+function GetNumQuestLogRewards() return 1 end
+function GetQuestLogRewardInfo(i) return 'Sunstrider Ring', 'Interface\\Icons\\INV_Jewelry_Ring_01', 1, 2 end
+function GetNumQuestLogChoices() return 0 end
+function GetQuestLogChoiceInfo(i) end
+function GetQuestLogRewardMoney() return 250 end
+function GetQuestLogRewardXP() return 400 end
+local bagItems = {[0] = {[2] = {'Interface\\Icons\\INV_Misc_Rune_01', 1, nil, 1, 6948, 'Hearthstone'}},
+                  [1] = {[1] = {'Interface\\Icons\\INV_Misc_Food_01', 5, nil, 1, 4540, 'Tough Hunk of Bread'}}}
+function GetContainerNumSlots(bag) return bag == 0 and 16 or (bag == 1 and 6 or 0) end
+function GetContainerItemInfo(bag, slot) local i = bagItems[bag] and bagItems[bag][slot]; if i then return i[1], i[2], i[3], i[4] end end
+function GetContainerItemID(bag, slot) local i = bagItems[bag] and bagItems[bag][slot]; return i and i[5] end
+function GetContainerItemLink(bag, slot) local i = bagItems[bag] and bagItems[bag][slot]; return i and ('item:' .. i[5]) end
+function GetItemInfo(link)
+  if link == 'item:1234' then return 'Orb of Truth', link, 1 end
+  for _, bag in pairs(bagItems) do for _, i in pairs(bag) do if 'item:' .. i[5] == link then return i[6], link, i[4] end end end
+end
+function GetBagName(bag) return bag == 0 and 'Backpack' or 'Small Pouch' end
+function ContainerIDToInventoryID(bag) return 19 + bag end
+function GetInventoryItemTexture(unit, slot) return 'Interface\\Icons\\INV_Misc_Bag_09' end
+function GetMoney() return 12345 end
+function GetQuestDifficultyColor(level)
+  if level >= 5 then return {r = 1, g = 0.5, b = 0.25} end
+  return {r = 1, g = 0.82, b = 0}
+end
+function UnitLevel() return 5 end
+function GetRealZoneText() return 'Eversong Woods' end
+function GetSubZoneText() return 'Sunstrider Isle' end
+local mapSet = false
+function SetMapToCurrentZone() mapSet = true end
+function GetPlayerMapPosition() if mapSet then return 0.25, 0.5 end return 0, 0 end
+function GetPlayerFacing() return 1.5 end
+function GetMapInfo() return 'EversongWoods', 668 end
+function GetCurrentMapDungeonLevel() return 0 end
+function GetNumMapOverlays() return 1 end
+function GetMapOverlayInfo(i) return 'SunstriderIsle', 512, 512, 100, 20 end
+function QuestMapUpdateAllQuests() return 1 end
+function QuestPOIUpdateIcons() end
+function QuestPOIGetQuestIDByVisibleIndex(i) return 8330, 3 end
+function QuestPOIGetIconInfo(id) return false, 0.3, 0.4, 1 end
+linked = true
+EsteriaCompanion_Send = function(text) if not linked then return false end print('SENT ' .. text) return true end
+EsteriaCompanion_IsConnected = function() return linked end
+
+local watcherFrame
+function load_addon()
+  dofile(file)
+  watcherFrame = frames[#frames]
+end
+function fire(event, ...) watcherFrame.scripts.OnEvent(watcherFrame, event, ...) end
+function tick(seconds) now = now + seconds; watcherFrame.scripts.OnUpdate(watcherFrame, seconds) end
+function command(text) fire('ESTERIA_COMPANION_COMMAND', text) end
+'''
+
+COMPANION_SCENARIO = '''
+load_addon()
+fire('PLAYER_ENTERING_WORLD')
+tick(0.3)
+command('page map')
+tick(0.3)
+tick(0.3)
+command('questinfo 8330')
+command('iteminfo 0 2')
+command('use 0 2')
+inCombat = true
+command('use 0 2')
+inCombat = false
+command('use 0 9')
+MerchantFrame = CreateFrame('Frame', 'MerchantFrame')
+command('use 0 2')
+MerchantFrame:Hide()
+command('track 8330')
+command('usequest 8330')
+tick(0.3)
+command('untrack 8330')
+note('quests resent after track')
+command('hello')
+local count = 0
+local realSend = EsteriaCompanion_Send
+EsteriaCompanion_Send = function(text) count = count + 1 return realSend(text) end
+tick(0.3)
+note('hello resends ' .. count)
+'''
 
 
 # ClasslessWildcard's class rail as its source at EsteriaWoW ccb64f0 builds it (rows with classId,

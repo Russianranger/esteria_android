@@ -1,8 +1,11 @@
-# Bottom-screen companion: investigation (no implementation yet)
+# Bottom-screen companion
 
 Owner request (2026-12-06): turn the v49 bottom-screen panel into an optional, toggleable companion with
 the map, inventory, quest journal and other windows, tappable, and able to use the AddOns. Investigated
-on `multi-profile` at `566b284` before any development. Nothing below is built.
+on `multi-profile` at `566b284` before any development (below, unchanged).
+
+**Decision (owner, 2026-12-06): B**, "I dont want to sacrifice too much performance with option A",
+with the icons and art read from the client's own files. Being built for v50; see "B as built" at the end.
 
 ## What the device and the pipeline give us
 
@@ -75,3 +78,33 @@ individual native widgets later.
 The reconstructed client accepting a 2108×720 window under Wine/Xtigervnc; `UIParent` re-anchoring with
 ConsolePort and the Esteria AddOns; WorldMap windowed mode scaled into 828×720; measured CPU and fps with
 the companion on and off on the Thor.
+
+## B as built (v50, in progress)
+
+- **Client** (wowdecomp_esteria `android/esteria` `0bc07115`, `Extensions/EsteriaCompanion`): when the app
+  passes `ESTERIA_COMPANION_PORT` and a per-session 256-bit `ESTERIA_COMPANION_TOKEN`, a worker thread
+  connects to the app on 127.0.0.1, says hello with the token and carries `EsteriaCompanion_Send` text to
+  the app and the app's commands back (`ESTERIA_COMPANION_COMMAND`). The app may also ask for a texture
+  by path (only BLP files under `Interface\`): the client decodes it with its own `CBLPFile` from its own
+  archives, at the largest mip no wider than asked, four per frame on its main thread. Without the
+  variables nothing starts. Build run 47629527933 (ARM64, x64, native Linux ARM64 Wine job) passed.
+- **AddOn** (`profiles/esteria/addons/_EsteriaControllerSetup/Companion.lua`): JSON snapshots of the quest
+  log (headers with their lines, quests, objectives, difficulty colors, quest items, tracking), bags, the
+  zone map (tile names as the stock `WorldMapFrame_Update` builds them, explored overlays, quest markers),
+  position (five times a second, only while the app shows the map and only on change) and player (money,
+  zone, combat). Nothing is built while the app is not connected; snapshots are paced per kind (quests
+  0.5 s, map 1 s, bags and player 0.25 s). Commands: hello, page, track/untrack, expand/collapse a header,
+  questinfo, iteminfo (hidden tooltip scan), use/usequest. Using an item points a
+  `SecureActionButtonTemplate` button at it and answers ready; the app then presses the button's
+  override binding `ALT-CTRL-SHIFT-F12` (a real key event, as a protected use needs). Refused in combat
+  and while a vendor, bank, guild bank, mailbox, trade or auction window is open (there a use sells or
+  moves the item).
+- **App**: `core/companion` (wire format, strict JSON reader, message model, map tile layout, the loopback
+  link: hello within 5 s or closed, bounded frames, one client at a time, a newer one replaces it) and
+  `app/companion` (state, 24 MiB texture cache, the screen: Map / Bags / Quests tabs, money with the
+  client's coin icons, item and quest details, Use, Track, header expand/collapse). Options → Bottom
+  screen in game: Companion / Esteria panel / Left to Android (applies from the next start). The token
+  and port never reach a log or a support bundle; bundles get counts (`game.companion.*`).
+- **Not covered**: AddOn windows (Details, DBM, WIM and the Esteria windows) are not shown; no character,
+  spellbook or talent pages yet; no text entry; the map zooms 2.5x on the player by double tap.
+

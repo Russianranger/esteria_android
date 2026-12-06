@@ -296,7 +296,12 @@ public final class ClientPresentationSession implements AutoCloseable {
      * The higher session owner establishes local services/account first. */
     public OwnedProcess startClient(ClientRuntimeSetup provider,ClientLaunchSetup.Prepared view,ShaderSetup.Result shaders,
             TurnipSetup turnip)throws IOException {
-        return startClient(provider,view,shaders,turnip,true);
+        return startClient(provider,view,shaders,turnip,true,Map.of());
+    }
+    /** As above, with the bottom-screen companion's endpoint for the Esteria client (CompanionLink.environment()). */
+    public OwnedProcess startClient(ClientRuntimeSetup provider,ClientLaunchSetup.Prepared view,ShaderSetup.Result shaders,
+            TurnipSetup turnip,Map<String,String> companion)throws IOException {
+        return startClient(provider,view,shaders,turnip,true,companion);
     }
     /** Internal asset-backed title investigation. This deliberately supplies no
      * local-login request/account handoff and requires no database or world.
@@ -304,10 +309,10 @@ public final class ClientPresentationSession implements AutoCloseable {
      * The caller must retain the import/view leases until confirmed cleanup. */
     public OwnedProcess startClientTitle(ClientRuntimeSetup provider,ClientLaunchSetup.Prepared view,ShaderSetup.Result shaders,
             TurnipSetup turnip)throws IOException {
-        return startClient(provider,view,shaders,turnip,false);
+        return startClient(provider,view,shaders,turnip,false,Map.of());
     }
     private OwnedProcess startClient(ClientRuntimeSetup provider,ClientLaunchSetup.Prepared view,ShaderSetup.Result shaders,
-            TurnipSetup turnip,boolean localLogin)throws IOException {
+            TurnipSetup turnip,boolean localLogin,Map<String,String> companion)throws IOException {
         background();return operations.run(()->{
             check();if(!ready||clientStartAttempted)throw new IOException("Client presentation launch is unavailable or already attempted");
             clientStartAttempted=true;providersUnchanged(prepared);
@@ -323,6 +328,10 @@ public final class ClientPresentationSession implements AutoCloseable {
             Map<String,String> environment=clientEnvironment(wineEnvironment(),view.plan.environment(),
                     io.github.russianranger.esteria.BuildConfig.CONTENT_PROFILE,localLogin);
             if(provider.esteria())environment.putAll(ESTERIA_CLIENT_DIAGNOSTICS);
+            if(companion!=null&&!companion.isEmpty()) {
+                if(!provider.esteria()||!localLogin)throw new IOException("The companion link is for the Esteria client's game only");
+                environment.putAll(companionEnvironment(companion));
+            }
             List<ProotLaunch.Mount> mounts=clientMounts(view.importedData,view.plan.looseAddOns,view.plan.bundledAddOns,shaders.shaders,prepared.bridgeRoot);
             if(turnip!=null) {
                 turnip.requireWineArchive(prepared.runtime.archiveSha256());Path driver=turnip.current();
@@ -345,6 +354,17 @@ public final class ClientPresentationSession implements AutoCloseable {
      * support bundle. The stock client ignores these variables. */
     static final Map<String,String> ESTERIA_CLIENT_DIAGNOSTICS=Map.of(
             "WOWCLIENT_STALL_WATCH","15","WOWCLIENT_STALL_ABORT","60","WOWCLIENT_UI_TRACE","1");
+    /** Exactly the companion's port and token, as CompanionWire writes them; nothing else enters the client this way. */
+    static Map<String,String> companionEnvironment(Map<String,String> companion)throws IOException {
+        try {
+            String port=companion.get(io.github.russianranger.esteria.core.companion.CompanionWire.PORT_VARIABLE);
+            String token=companion.get(io.github.russianranger.esteria.core.companion.CompanionWire.TOKEN_VARIABLE);
+            Map<String,String> checked=io.github.russianranger.esteria.core.companion.CompanionWire.environment(
+                    port==null?0:Integer.parseInt(port),token);
+            if(!checked.equals(companion))throw new IOException("Unexpected companion environment");
+            return checked;
+        }catch(IllegalArgumentException invalid){throw new IOException("Invalid companion environment",invalid);}
+    }
     private static Map<String,String> clientEnvironment(Map<String,String> presentation,Map<String,String> view,
             String contentProfile,boolean localLogin) {
         Map<String,String> environment=new java.util.TreeMap<>(presentation);

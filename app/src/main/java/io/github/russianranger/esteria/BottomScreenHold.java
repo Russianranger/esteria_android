@@ -17,7 +17,20 @@ import java.util.function.Consumer;
  * it for the rest of that session.
  */
 final class BottomScreenHold {
-    static final String PREFERENCE = "holdBottomScreen";
+    /** What the second display shows during a session (Options → Bottom screen in game). */
+    enum Mode {
+        /** The Esteria profile's companion (map, bags, quests from the game); the panel for the stock profile. */
+        COMPANION("Companion"),
+        /** Esteria's plain panel. */
+        PANEL("Esteria panel"),
+        /** Nothing: Android keeps the screen. */
+        ANDROID("Left to Android");
+        final String label;
+        Mode(String label) { this.label = label; }
+        Mode next() { return values()[(ordinal() + 1) % values().length]; }
+    }
+
+    static final String PREFERENCE = "holdBottomScreen", COMPANION_PREFERENCE = "bottomScreenCompanion";
     /** The session a panel was started for, and the one the player gave the screen back for. */
     private static Object heldFor, releasedFor;
     /** When the panel was last started (uptime): a focus loss right after it is the launch's, not the player's. */
@@ -30,9 +43,17 @@ final class BottomScreenHold {
         return context.getSharedPreferences("game-display", Context.MODE_PRIVATE).getBoolean(PREFERENCE, true);
     }
 
-    static void setEnabled(Context context, boolean hold) {
-        context.getSharedPreferences("game-display", Context.MODE_PRIVATE).edit().putBoolean(PREFERENCE, hold).apply();
-        if (!hold) BottomScreenActivity.finishCurrent();
+    static Mode mode(Context context) {
+        if (!enabled(context)) return Mode.ANDROID;
+        return context.getSharedPreferences("game-display", Context.MODE_PRIVATE).getBoolean(COMPANION_PREFERENCE, true)
+            ? Mode.COMPANION : Mode.PANEL;
+    }
+
+    /** The companion's link starts with a session, so a change to or from it applies from the next start. */
+    static void setMode(Context context, Mode mode) {
+        context.getSharedPreferences("game-display", Context.MODE_PRIVATE).edit()
+            .putBoolean(PREFERENCE, mode != Mode.ANDROID).putBoolean(COMPANION_PREFERENCE, mode == Mode.COMPANION).apply();
+        if (mode == Mode.ANDROID) BottomScreenActivity.finishCurrent();
     }
 
     /** The player gave the screen back: not again for this session. */

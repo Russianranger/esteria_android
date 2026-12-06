@@ -77,14 +77,22 @@ public final class GameSession {
         final Path world;
         /** The app's controller AddOns (ConsolePort and its setup) for the view; null when the build has none. */
         final io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns;
+        /** The bottom-screen companion's port and token for the client; empty when the companion is off. */
+        final java.util.Map<String,String> companion;
         public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
                 EsteriaProfileSetup profile,Path world) {
             this(wine,shaderTools,shaders,server,profile,world,null);
         }
         public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
                 EsteriaProfileSetup profile,Path world,io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns) {
+            this(wine,shaderTools,shaders,server,profile,world,addOns,java.util.Map.of());
+        }
+        /** companion: the bottom-screen companion's endpoint for the client (empty when it is off). */
+        public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
+                EsteriaProfileSetup profile,Path world,io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns,
+                java.util.Map<String,String> companion) {
             this.wine=wine;this.shaderTools=shaderTools;this.shaders=shaders;this.server=server;this.profile=profile;this.world=world;
-            this.addOns=addOns;
+            this.addOns=addOns;this.companion=companion==null?java.util.Map.of():java.util.Map.copyOf(companion);
         }
         /** The world pointer and database receipt the session was set up with are still current. */
         void requireUnchanged(Path root)throws IOException {
@@ -342,7 +350,7 @@ public final class GameSession {
             check(stop);esteria.requireUnchanged(root);
             rendererObservation=GameRendererObservation.beforeStart(view.work);
             clientWork=view.work;
-            process=presentation.startClient(client,view,shaders,turnip);
+            process=presentation.startClient(client,view,shaders,turnip,esteria.companion);
             state=State.CLIENT_STARTED;updates.update("client-started-not-gameplay-qualified","",0,-1);
             monitor=new Thread(this::monitor,"esteria-game-session-owner");monitor.setDaemon(true);monitor.start();
         }
