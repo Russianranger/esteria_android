@@ -176,11 +176,17 @@ public final class CompanionScreen implements CompanionHub.Listener {
 
     @Override public void changed(String kind) {
         switch (kind) {
-            case "link": case "player":
+            case "player":
                 refreshStatus();
                 money.requestLayout();
                 money.invalidate();
-                if ("link".equals(kind)) { map.invalidate(); bagGrid.requestLayout(); bagGrid.invalidate(); }
+                break;
+            case "link":
+                // A new connection: everything shown asks for its textures again.
+                refreshStatus();
+                refreshQuests();
+                bagGrid.requestLayout();
+                redrawTextures();
                 break;
             case "map":
                 map.invalidate();
@@ -213,15 +219,19 @@ public final class CompanionScreen implements CompanionHub.Listener {
                 else if (openQuest > 0) showQuest();
                 break;
             case "texture":
-                map.invalidate();
-                bagGrid.invalidate();
-                money.requestLayout();
-                money.invalidate();
-                for (View icon : questIcons) icon.invalidate();
-                for (View icon : detailIcons) icon.invalidate();
+                redrawTextures();
                 break;
             default:
         }
+    }
+
+    private void redrawTextures() {
+        map.invalidate();
+        bagGrid.invalidate();
+        money.requestLayout();
+        money.invalidate();
+        for (View icon : questIcons) icon.invalidate();
+        for (View icon : detailIcons) icon.invalidate();
     }
 
     private void select(String name) {
