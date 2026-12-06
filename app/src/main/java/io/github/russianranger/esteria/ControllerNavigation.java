@@ -26,6 +26,7 @@ final class ControllerNavigation {
     private static final float ENTER = 0.55f, LEAVE = 0.3f;
     private static final long FIRST_REPEAT_MS = 380, REPEAT_MS = 130;
     private final Activity activity;
+    private final View scope;
     private final Sections sections;
     private final Runnable back;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -41,8 +42,10 @@ final class ControllerNavigation {
         }
     };
 
-    ControllerNavigation(Activity activity, Sections sections, Runnable back) {
+    /** scope: the screen the highlight rim belongs to (the launcher, never the game shown beside it). */
+    ControllerNavigation(Activity activity, View scope, Sections sections, Runnable back) {
         this.activity = activity;
+        this.scope = scope;
         this.sections = sections;
         this.back = back;
         View decor = activity.getWindow().getDecorView();
@@ -153,12 +156,20 @@ final class ControllerNavigation {
         return true;
     }
 
+    private boolean within(View view) {
+        for (View at = view; at != null; at = at.getParent() instanceof View ? (View) at.getParent() : null)
+            if (at == scope) return at != view;
+        return false;
+    }
+
     private void forward(KeyEvent event) {
         activity.getWindow().superDispatchKeyEvent(event);
     }
 
     private void rim(View view) {
-        if (view == null || view instanceof ListView || view.getForeground() != null) return;
+        // v47 put the rim on whatever took focus, the game's input view included: a gold frame
+        // over the whole game. Only the controls of this screen get it.
+        if (view == null || view instanceof ListView || view.getForeground() != null || !within(view)) return;
         float density = view.getResources().getDisplayMetrics().density;
         GradientDrawable rim = new GradientDrawable();
         rim.setColor(0x00000000);

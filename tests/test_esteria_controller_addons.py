@@ -97,10 +97,11 @@ class ControllerAddOnsTest(unittest.TestCase):
             if parent is not None:
                 self.assertIn(parent, names[:index])
         self.assertEqual(set(descriptor['requiredFiles']), {'NOTICE.txt', 'ConsolePort/LICENSE.md', 'ConsolePort/ConsolePort.toc',
-                                                            '_EsteriaControllerSetup/Setup.lua', '_EsteriaControllerSetup/_EsteriaControllerSetup.toc'})
+                                                            '_EsteriaControllerSetup/Setup.lua', '_EsteriaControllerSetup/HeroAdvancement.lua',
+                                                            '_EsteriaControllerSetup/_EsteriaControllerSetup.toc'})
         manifest = addons.java_manifest(first).splitlines()
         self.assertTrue(manifest[0].startswith('P\testeria-controller-addons\t' + addons.sha256((first / addons.DESCRIPTOR).read_bytes())))
-        self.assertEqual(len(manifest), 6)
+        self.assertEqual(len(manifest), 7)
 
     def test_an_asset_that_differs_from_its_pin_is_refused(self):
         source, root, lock_path = self.synthetic(self.GOOD)
@@ -158,6 +159,120 @@ class ControllerAddOnsTest(unittest.TestCase):
         completed = subprocess.run([interpreter, str(harness), str(SETUP / 'Setup.lua')], capture_output=True, text=True, timeout=60)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn('harness passed', completed.stdout)
+
+
+class HeroAdvancementTest(unittest.TestCase):
+    def test_the_cursor_scrolls_the_class_rail(self):
+        interpreter = next((shutil.which(name) for name in ('lua5.1', 'luajit', 'lua', 'texlua') if shutil.which(name)), None)
+        if interpreter is None:
+            self.skipTest('no Lua interpreter on this host')
+        with tempfile.TemporaryDirectory() as temp:
+            harness = Path(temp) / 'harness.lua'
+            harness.write_text(HERO_HARNESS)
+            completed = subprocess.run([interpreter, str(harness), str(SETUP / 'HeroAdvancement.lua')],
+                                       capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn('hero harness passed', completed.stdout)
+
+    def test_the_toc_loads_it_after_the_setup(self):
+        files = [line for line in (SETUP / '_EsteriaControllerSetup.toc').read_text().splitlines() if line and not line.startswith('#')]
+        self.assertEqual(files, ['Setup.lua', 'HeroAdvancement.lua'])
+
+
+# ClasslessWildcard's class rail as its source at EsteriaWoW ccb64f0 builds it (rows with classId,
+# listed and slot; twelve visible; a wheel script moving railOffset), and ConsolePort's exposed cursor.
+HERO_HARNESS = r'''
+local file = arg[1]
+local frames = {}
+local function newFrame(kind, name, parent)
+  local f = {kind = kind, scripts = {}, children = {}, shown = true, parent = parent, events = {}, wheel = false}
+  function f:GetChildren() return unpack(self.children) end
+  function f:IsMouseWheelEnabled() return self.wheel end
+  function f:EnableMouseWheel(on) self.wheel = on end
+  function f:EnableMouse(on) self.mouse = on end
+  function f:GetScript(n) return self.scripts[n] end
+  function f:SetScript(n, fn) self.scripts[n] = fn end
+  function f:HookScript(n, fn) local old = self.scripts[n]; self.scripts[n] = function(...) if old then old(...) end; fn(...) end end
+  function f:IsObjectType(t) return self.kind == t end
+  function f:IsShown() return self.shown end
+  function f:Show() if not self.shown then self.shown = true; if self.scripts.OnShow then self.scripts.OnShow(self) end end end
+  function f:Hide() if self.shown then self.shown = false; if self.scripts.OnHide then self.scripts.OnHide(self) end end end
+  function f:GetParent() return self.parent end
+  function f:SetWidth() end; function f:SetHeight() end; function f:SetPoint() end; function f:SetAlpha() end
+  function f:RegisterEvent(e) self.events[e] = true end
+  function f:UnregisterEvent(e) self.events[e] = nil end
+  function f:Click() if self.scripts.OnClick then self.scripts.OnClick(self, 'LeftButton') end end
+  if parent then table.insert(parent.children, f) end
+  if name then _G[name] = f end
+  table.insert(frames, f)
+  return f
+end
+CreateFrame = newFrame
+local function fire(event, ...) for _, f in ipairs(frames) do if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end end end
+local function tick() for _, f in ipairs(frames) do if f.shown and f.scripts.OnUpdate then f.scripts.OnUpdate(f, 0.1) end end end
+local function check(ok, what) if not ok then error('failed: ' .. what, 2) end end
+
+local panel = newFrame('Frame', 'ClasslessWildcardFrame')
+panel.shown = false
+local header = newFrame('Button', nil, panel)
+local rail = newFrame('Frame', nil, panel)
+local ROWS, offset, rows = 12, 0, {}
+local function layout()
+  local n = 0
+  for _, b in ipairs(rows) do if b.listed then n = n + 1; b.slot = n end end
+  offset = math.max(0, math.min(offset, n - ROWS))
+  for _, b in ipairs(rows) do b.shown = b.listed and b.slot > offset and b.slot <= offset + ROWS end
+end
+local function addRow(classId, listed)
+  local b = newFrame('Button', nil, rail); b.classId = classId; b.listed = listed ~= false
+  rows[#rows + 1] = b; layout(); return b
+end
+for i = 1, 20 do addRow(i, i ~= 6) end            -- Death Knight switched off: 19 listed rows
+rail:EnableMouseWheel(true)
+rail:SetScript('OnMouseWheel', function(_, delta) offset = offset - delta; layout() end)
+local function row(slot) for _, b in ipairs(rows) do if b.listed and b.slot == slot then return b end end end
+
+local current, placed = nil, 0
+ConsolePort = {GetCurrentNode = function() return current end, SetCurrentNode = function(_, node) placed = placed + 1; current = node end}
+
+dofile(file)
+fire('ADDON_LOADED', 'ClasslessWildcard')
+check(_G.EsteriaHeroAdvancementRailBar == nil, 'nothing is attached before login')
+fire('PLAYER_LOGIN')
+local bar = _G.EsteriaHeroAdvancementRailBar
+check(bar ~= nil and bar:GetParent() == rail, 'the scroll bar belongs to the rail')
+local firstSlider
+for _, child in ipairs({rail:GetChildren()}) do if child.kind == 'Slider' then firstSlider = firstSlider or child end end
+check(firstSlider == bar, 'the bar is the rail\'s first Slider child')
+local up, down = bar:GetChildren()
+check(up == _G.EsteriaHeroAdvancementRailUp and down == _G.EsteriaHeroAdvancementRailDown, 'its children are up, then down')
+
+panel:Show()
+current = row(12); tick()
+check(offset == 1 and current == row(12) and placed == 1, 'the last visible row scrolls the rail down one')
+current = row(13); tick()
+check(offset == 2, 'and the next one')
+current = row(7); tick()
+check(offset == 2, 'a row inside the view scrolls nothing')
+current = row(3); tick()
+check(offset == 1, 'the first visible row scrolls the rail up one')
+current = header; tick()
+check(offset == 1, 'other controls are left alone')
+for _ = 1, 10 do down:Click() end
+check(offset == 7, 'the scroll buttons turn the wheel, as far as the list goes')
+up:Click()
+check(offset == 6, 'and back')
+down:Click()
+current = row(19); tick()
+check(offset == 7, 'the last row of the list scrolls nothing further')
+addRow(40)                                        -- an imported class arrives later
+current = row(14); tick(); current = row(19); tick()
+check(offset == 8, 'a row added later is reached the same way')
+panel:Hide()
+current = row(9); tick(); current = row(20); tick()
+check(offset == 8, 'nothing moves while the panel is closed')
+print('hero harness passed')
+'''
 
 
 # ConsolePort's Xbox preset (shape as in ConsolePortLK 1.5.0-rc2 Controllers/XBOX/Xbox.lua), and the

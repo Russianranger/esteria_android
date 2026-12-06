@@ -227,7 +227,7 @@ public final class MainActivity extends Activity {
         status.setPadding(0, dp(20), 0, dp(12)); layout.addView(status);
         rootView=new FrameLayout(this);rootView.addView(launcher,new FrameLayout.LayoutParams(-1,-1));setContentView(rootView);
         // Controller: d-pad / left stick move, A selects, B goes back, LB/RB switch pages (launcher only, never the game).
-        navigation=new ControllerNavigation(this,new ControllerNavigation.Sections(){
+        navigation=new ControllerNavigation(this,launcher,new ControllerNavigation.Sections(){
             @Override public void previous(){int n=launcher.pageCount();launcher.selectAndHighlight((launcher.selectedPage()+n-1)%n);}
             @Override public void next(){launcher.selectAndHighlight((launcher.selectedPage()+1)%launcher.pageCount());}
         },this::controllerBack);

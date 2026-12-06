@@ -131,7 +131,7 @@ public final class ServerSettingsActivity extends Activity {
         setContentView(page);
         ControllerNavigation.listSelector(list);
         // Controller: d-pad / left stick move, A selects, B goes back, LB/RB step through the settings files.
-        navigation = new ControllerNavigation(this, new ControllerNavigation.Sections() {
+        navigation = new ControllerNavigation(this, page, new ControllerNavigation.Sections() {
             @Override public void previous() { stepFile(-1); }
             @Override public void next() { stepFile(1); }
         }, this::onBackPressed);

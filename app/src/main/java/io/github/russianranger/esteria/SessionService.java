@@ -752,6 +752,9 @@ public final class SessionService extends Service {
         }catch(IOException|RuntimeException error){operationFailure=error;throw error;}
         finally {
             thermal.sampleAtClientStop();
+            // A reading as the client stops: a process killed while it stops or while the servers shut
+            // down then shows which (v47 died 8 s after the last client reading, with 5.6 GiB free).
+            persistLiveMemory(thermal,cancelled.get()?"exit-requested":"client-stopped");
             if (!windowFacts.isEmpty()) collectWrapperUsage(windowFacts, "game.usage.beforeCleanup.", owner);
             windowFacts.putAll(thermal.facts());
             rememberLogs(owner.diagnosticLogs());
