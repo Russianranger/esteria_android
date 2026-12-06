@@ -307,6 +307,41 @@ public final class GameSessionOwnerTests {
             !SessionThermalDiagnostics.memoryFact("gpu.busyMaxPct"), "Memory facts are split from heat facts");
     }
 
+    /** A fast fall of MemAvailable takes a full sample between the regular ones, at most once a second. */
+    private static void memoryFallSampling() throws IOException {
+        Path root = Files.createTempDirectory("esteria-memory-fall");
+        try {
+            Path proc = root.resolve("proc"), meminfo = proc.resolve("meminfo");
+            Files.createDirectories(proc);
+            Files.createDirectories(root.resolve("sys"));
+            java.util.function.LongConsumer available = kib -> {
+                try { Files.writeString(meminfo, "MemTotal: 16000000 kB\nMemAvailable: " + kib + " kB\n"); }
+                catch (IOException error) { throw new java.io.UncheckedIOException(error); }
+            };
+            available.accept(6_000_000);
+            java.util.concurrent.atomic.AtomicLong elapsed = new java.util.concurrent.atomic.AtomicLong(1_000);
+            SessionThermalDiagnostics thermal = new SessionThermalDiagnostics(elapsed::get, () -> null, () -> null, () -> null, () -> null,
+                new io.github.russianranger.esteria.core.diagnostics.ThermalTelemetry(proc, root.resolve("sys"), 1, 100));
+            check(!thermal.sampleIfMemoryFalling(), "No memory watch before the first sample");
+            check(thermal.sampleIfDue(), "First sample");
+            elapsed.addAndGet(1_000); available.accept(5_200_000);
+            check(!thermal.sampleIfMemoryFalling(), "A fall under 1 GiB waits for the regular sample");
+            elapsed.addAndGet(1_000); available.accept(4_900_000);
+            check(thermal.sampleIfMemoryFalling(), "A fall of 1 GiB or more samples at once");
+            check("4785".equals(thermal.detail().get("memory.availableLastMiB")) && "2".equals(thermal.facts().get("game.thermal.samples")),
+                "The early sample holds the fallen reading");
+            elapsed.addAndGet(500); available.accept(2_000_000);
+            check(!thermal.sampleIfMemoryFalling(), "At most one watch sample a second");
+            elapsed.addAndGet(600);
+            check(thermal.sampleIfMemoryFalling() && "1953".equals(thermal.detail().get("memory.availableLastMiB")),
+                "The fall goes on: the next second samples again");
+            elapsed.addAndGet(1_000); available.accept(7_000_000);
+            check(!thermal.sampleIfMemoryFalling(), "Memory coming back takes no sample");
+            elapsed.addAndGet(10_000);
+            check(thermal.sampleIfDue() && "4".equals(thermal.facts().get("game.thermal.samples")), "The regular cadence goes on");
+        } finally {remove(root);}
+    }
+
     private static void rendererObservation() throws Exception {
         Path work = Files.createTempDirectory("esteria-engine-log").toRealPath();
         try {
@@ -349,8 +384,8 @@ public final class GameSessionOwnerTests {
             try(ExclusiveFileLease lease=ExclusiveFileLease.acquire(Path.of(arguments[1]),"TEST_ONLY_BUSY")){System.exit(0);}
             catch(IOException busy){if("TEST_ONLY_BUSY".equals(busy.getMessage()))System.exit(73);throw busy;}
         }
-        rendererObservation();thermalSampling();
+        rendererObservation();thermalSampling();memoryFallSampling();
         crossProcessDuplicateRefusal();gracefulFailureThenExplicitForce();naturalExit();prelaunch();typedViewLease();preservedForeignHandoff();persistentShutdownBudgets();startupCancellationHandoff();sourceCloseSequenceAndShaderSelection();
-        System.out.println("Game owner passed11 host groups: fresh engine-selected adapter, thermal summary/cadence, cross-JVM duplicate/refusal/release, real owners/import+view locks, explicit-force/reap/bindings, source close sequence and shader stale guards; no native/SQL/Android/gameplay run");
+        System.out.println("Game owner passed 12 host groups: fresh engine-selected adapter, thermal summary/cadence, memory-fall sampling, cross-JVM duplicate/refusal/release, real owners/import+view locks, explicit-force/reap/bindings, source close sequence and shader stale guards; no native/SQL/Android/gameplay run");
     }
 }

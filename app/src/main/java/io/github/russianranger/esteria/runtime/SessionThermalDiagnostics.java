@@ -21,6 +21,7 @@ import java.util.function.Supplier;
 /** Worker-owned readings over the reconstructed client lifetime. Holds no listener or timer. */
 public final class SessionThermalDiagnostics {
     static final long INTERVAL_MS = 10_000, EARLY_INTERVAL_MS = 3_000, EARLY_WINDOW_MS = 120_000;
+    static final long MEMORY_WATCH_MS = 1_000, MEMORY_FALL_KIB = 1L << 20;
     private final LongSupplier clock;
     private final Supplier<Integer> readBattery;
     private final Supplier<Integer> readStatus;
@@ -29,7 +30,7 @@ public final class SessionThermalDiagnostics {
     private final ThermalTelemetry telemetry;
     private final Summary battery = new Summary();
     private final Summary status = new Summary();
-    private long samples, startMs, lastMs;
+    private long samples, startMs, lastMs, nextWatchMs;
     /** World entry is where memory peaks; on the device the first two minutes are read every 3 s. */
     private long earlyWindowMs;
 
@@ -86,6 +87,29 @@ public final class SessionThermalDiagnostics {
         long now = clock.getAsLong();
         long interval = samples > 0 && now - startMs < earlyWindowMs ? EARLY_INTERVAL_MS : INTERVAL_MS;
         if (samples != 0 && now - lastMs < interval) return false;
+        sample(now);
+        return true;
+    }
+
+    /**
+     * Between the regular samples MemAvailable alone is read, at most once a second; when it has fallen
+     * by 1 GiB or more since the last sample, a full sample is taken at once (true, so the caller can
+     * persist it). v47 was killed for low memory 8 s after a regular reading that showed 5.5 GiB
+     * available: a fall that fast now leaves readings of which process grew.
+     */
+    public boolean sampleIfMemoryFalling() {
+        if (telemetry == null || samples == 0) return false;
+        long now = clock.getAsLong();
+        if (now < nextWatchMs || now - lastMs < MEMORY_WATCH_MS) return false;
+        nextWatchMs = now + MEMORY_WATCH_MS;
+        Long sampled, available;
+        try {
+            sampled = telemetry.sampledAvailableKib();
+            available = telemetry.availableKib();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+        if (sampled == null || available == null || sampled - available < MEMORY_FALL_KIB) return false;
         sample(now);
         return true;
     }

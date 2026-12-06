@@ -747,6 +747,7 @@ public final class SessionService extends Service {
             }
             while(!cancelled.get()&&owner.state()==GameSession.State.CLIENT_STARTED&&owner.isClientAlive()) {
                 if(thermal.sampleIfDue())persistLiveMemory(thermal,"client");
+                else if(thermal.sampleIfMemoryFalling())persistLiveMemory(thermal,"client-memory-falling");
                 keepAwake();try{Thread.sleep(100);}catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Session worker interrupted",error);}
             }
         }catch(IOException|RuntimeException error){operationFailure=error;throw error;}

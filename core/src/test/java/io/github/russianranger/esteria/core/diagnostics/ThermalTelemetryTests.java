@@ -97,7 +97,10 @@ public final class ThermalTelemetryTests {
         write(sys.resolve("class/kgsl/kgsl/proc/100/gpumem_unmapped"), "0\n");
         write(sys.resolve("class/kgsl/kgsl/page_alloc"), "524288000\n");
         ThermalTelemetry telemetry = new ThermalTelemetry(proc, sys, 100, 100);
+        check(telemetry.sampledAvailableKib() == null && Long.valueOf(6000000).equals(telemetry.availableKib()),
+            "MemAvailable alone is readable before the first sample");
         telemetry.sample(1_000, 0.40, 120.0);
+        check(Long.valueOf(6000000).equals(telemetry.sampledAvailableKib()), "the sampled MemAvailable");
 
         // Ten seconds later: worldserver used 5 s of CPU, the tracer 1 s; a new frame helper started.
         write(sys.resolve("devices/system/cpu/cpufreq/policy0/scaling_cur_freq"), "2000000\n");
@@ -109,6 +112,8 @@ public final class ThermalTelemetryTests {
         process(proc, 4321, "worldserver", "/esteria-server-programs/bin/worldserver", 1300, 200, 11);
         process(proc, 300, "frame", "/esteria-bridges/bin/esteria-x11-frame", 50, 0, 900);
         write(proc.resolve("meminfo"), "MemTotal:       16000000 kB\nMemAvailable:    2000000 kB\nSwapTotal:       4000000 kB\nSwapFree:        1000000 kB\n");
+        check(Long.valueOf(2000000).equals(telemetry.availableKib()) && Long.valueOf(6000000).equals(telemetry.sampledAvailableKib()),
+            "a read between samples leaves the sampled value alone");
         write(proc.resolve("pressure/memory"), "some avg10=12.00 avg60=3.00 avg300=1.00 total=999\nfull avg10=4.50 avg60=1.00 avg300=0.20 total=99\n");
         write(proc.resolve("4321/status"), "Name:\tworldserver\nRssAnon:\t1500000 kB\nRssShmem:\t24000 kB\nVmSwap:\t2048 kB\n");
         write(proc.resolve("300/status"), "Name:\tframe\nRssAnon:\t51200 kB\n");
@@ -164,6 +169,7 @@ public final class ThermalTelemetryTests {
         check(telemetry.facts().isEmpty(), "no window before a sample");
         telemetry.sample(5, null, null);
         telemetry.sample(10, null, null);
+        check(telemetry.availableKib() == null && telemetry.sampledAvailableKib() == null, "no MemAvailable without meminfo");
         Map<String, String> facts = telemetry.facts();
         check("unavailable".equals(facts.get("cpu.status")) && "unavailable".equals(facts.get("gpu.status")) &&
             "unavailable".equals(facts.get("zones.status")) && "unavailable".equals(facts.get("process.status")) &&

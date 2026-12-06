@@ -117,6 +117,18 @@ public final class ThermalTelemetry {
 
     public long samples() { return samples; }
 
+    /** MemAvailable alone, without a full sample: a cheap check between samples. Null when unreadable. */
+    public Long availableKib() {
+        if (meminfo == Source.UNAVAILABLE) return null;
+        String info = text(proc.resolve("meminfo"));
+        return info == null ? null : statusKib(info, "MemAvailable:");
+    }
+
+    /** MemAvailable as the latest full sample that read it found it; null before one. */
+    public Long sampledAvailableKib() {
+        return memoryAvailable.count == 0 ? null : (long) memoryAvailable.last;
+    }
+
     // ---- CPU frequency policies ----
 
     private void readPolicies() {
