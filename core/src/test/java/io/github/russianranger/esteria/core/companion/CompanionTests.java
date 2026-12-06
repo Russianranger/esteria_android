@@ -348,8 +348,12 @@ public final class CompanionTests {
         CompanionState.Use quest2 = (CompanionState.Use) CompanionState.parse("{\"t\":\"use\",\"quest\":8330,\"ok\":false,\"reason\":\"combat\"}");
         check(!quest2.ok && quest2.quest == 8330 && quest2.bag == -1 && quest2.reason.equals("combat"), "use refused");
 
+        CompanionState.Quests trimmed = (CompanionState.Quests) CompanionState.parse(
+            "{\"t\":\"quests\",\"more\":12,\"list\":[{\"id\":5,\"title\":\"q\",\"brief\":true}]}");
+        check(trimmed.more == 12 && trimmed.lines.get(0).brief && trimmed.lines.get(0).objectives.isEmpty() && !quest.brief && quests.more == 0,
+            "a long log's brief quests and the count left out");
         StringBuilder many = new StringBuilder("{\"t\":\"quests\",\"list\":[");
-        for (int i = 0; i < 600; i++) many.append(i == 0 ? "" : ",").append("{\"id\":").append(i + 1).append(",\"title\":\"q\"}");
+        for (int i = 0; i < 2100; i++) many.append(i == 0 ? "" : ",").append("{\"id\":").append(i + 1).append(",\"title\":\"q\"}");
         CompanionState.Quests bounded = (CompanionState.Quests) CompanionState.parse(many.append("]}").toString());
         check(bounded.lines.size() == CompanionState.MAX_LIST, "lists are bounded");
         fails(() -> CompanionState.parse("[1]"), "not an object");

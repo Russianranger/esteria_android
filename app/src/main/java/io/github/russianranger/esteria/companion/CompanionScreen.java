@@ -274,10 +274,15 @@ public final class CompanionScreen implements CompanionHub.Listener {
         }
         int count = 0;
         for (CompanionState.QuestLine line : quests.lines) if (!line.header) count++;
-        questList.addView(label(count + " quests · " + quests.watches + " tracked", 13, MUTED));
+        questList.addView(label((count + quests.more) + " quests · " + quests.watches + " tracked", 13, MUTED));
         for (CompanionState.QuestLine line : quests.lines) {
             if (line.header) questList.addView(header(line));
-            else questList.addView(questRow(line, false));
+            else questList.addView(questRow(line));
+        }
+        if (quests.more > 0) {
+            TextView rest = label(quests.more + " more quests did not fit; collapse the zones you are not working on to see the rest.", 13, MUTED);
+            rest.setPadding(0, dp(12), 0, 0);
+            questList.addView(rest);
         }
     }
 
@@ -289,7 +294,7 @@ public final class CompanionScreen implements CompanionHub.Listener {
         return view;
     }
 
-    private View questRow(CompanionState.QuestLine quest, boolean numbered) {
+    private View questRow(CompanionState.QuestLine quest) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(dp(8), dp(6), dp(4), dp(6));

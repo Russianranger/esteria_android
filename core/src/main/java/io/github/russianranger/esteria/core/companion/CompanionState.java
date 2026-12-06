@@ -19,7 +19,8 @@ import static io.github.russianranger.esteria.core.companion.CompanionJson.whole
  * field reads as empty or zero.
  */
 public final class CompanionState {
-    static final int MAX_LIST = 512;
+    /** Enough for the Esteria client's 1000-quest log with its headers; a message is at most 256 KiB anyway. */
+    static final int MAX_LIST = 2048;
 
     private CompanionState() { }
 
@@ -37,7 +38,8 @@ public final class CompanionState {
 
     /** A quest log line: a zone header, or a quest under the zone {@link #zone}; {@link #index} is its line in the log. */
     public static final class QuestLine {
-        public final boolean header, collapsed, daily, watched;
+        /** brief: sent without objectives to keep a long log within one message (the details have them). */
+        public final boolean header, collapsed, daily, watched, brief;
         public final int id, index, level;
         /** 1 complete, -1 failed, 0 in progress. */
         public final int complete;
@@ -57,6 +59,7 @@ public final class CompanionState {
             complete = Integer.signum(integer(m, "complete"));
             daily = bool(m, "daily");
             watched = bool(m, "watched");
+            brief = bool(m, "brief");
             item = string(m, "item");
             color = hexColor(string(m, "color"), "ffd100");
             List<Objective> list = new ArrayList<>();
@@ -67,12 +70,14 @@ public final class CompanionState {
 
     public static final class Quests {
         public final List<QuestLine> lines;
-        public final int watches;
+        /** more: quests left out at the end of a log too long for one message. */
+        public final int watches, more;
         Quests(Map<String, Object> m) {
             List<QuestLine> list = new ArrayList<>();
             for (Map<String, Object> o : bounded(objects(m, "list"))) list.add(new QuestLine(o));
             lines = Collections.unmodifiableList(list);
             watches = integer(m, "watches");
+            more = Math.max(0, integer(m, "more"));
         }
         public QuestLine quest(int id) {
             for (QuestLine line : lines) if (!line.header && line.id == id) return line;

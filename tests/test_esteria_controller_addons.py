@@ -220,6 +220,30 @@ class CompanionTest(unittest.TestCase):
             "command('collapse 3')\ncommand('expand 99')\ncommand('expand x')\n")
         self.assertEqual(notes, ['expand 1', 'collapse 2'])
 
+    def test_a_thousand_quest_log_fits_one_message(self):
+        sent, _ = self.run_harness(
+            "quests = {{'A zone with a long name for this test', 0, '', 0, 1, nil}}\n"
+            "for i = 1, 1000 do quests[#quests + 1] = {'A quest title long enough to matter ' .. i, 60, 'Elite', 0, nil, nil, nil, nil, 20000 + i} end\n"
+            "GetNumQuestLeaderBoards = function(i) return 3 end\n"
+            "GetQuestLogLeaderBoard = function(j, i) return 'Objective number ' .. j .. ' of quest line ' .. i .. ': 0/10', 'monster', nil end\n"
+            "GetQuestLogSpecialItemInfo = function(i) end\n"
+            "IsQuestWatched = function(i) return i == 1000 end\n"
+            "load_addon()\nfire('PLAYER_ENTERING_WORLD')\ntick(1)\n")
+        message = next(m for m in sent if m['t'] == 'quests')
+        size = len(json.dumps(message, separators=(',', ':')).encode())
+        self.assertLess(size, 256 * 1024)
+        lines = message['list']
+        quests = [line for line in lines if 'id' in line]
+        brief = [line for line in quests if line.get('brief')]
+        # Every line is either listed or counted; early quests keep objectives, later ones go brief,
+        # and the tracked quest keeps its objectives wherever it is.
+        self.assertEqual(len(lines) + message['more'], 1001)
+        self.assertTrue(brief and 'objectives' in quests[0] and 'objectives' not in brief[0])
+        tracked = [line for line in quests if line['watched']]
+        self.assertEqual([line['id'] for line in tracked], [20999])
+        self.assertIn('objectives', tracked[0])
+        self.assertGreater(message['more'], 0)
+
     def test_the_use_button_forgets_its_item_after_a_press(self):
         _, notes = self.run_harness(
             "load_addon()\nfire('PLAYER_ENTERING_WORLD')\ncommand('use 0 2')\n"
@@ -347,7 +371,7 @@ local inCombat = false
 function InCombatLockdown() return inCombat end
 function SetOverrideBindingClick(owner, priority, key, button) note('binding ' .. key .. ' ' .. button) end
 NUM_BAG_SLOTS = 4
-local quests = {
+quests = {
   {'Eversong Woods', 0, '', 0, 1, 1},
   {'Sunstrider Isle', 0, '', 0, 1, nil},
   {"Solanian's Belongings", 4, '', 0, nil, nil, nil, nil, 8330},

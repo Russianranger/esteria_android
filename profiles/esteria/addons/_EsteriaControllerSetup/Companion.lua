@@ -4,7 +4,8 @@
 -- The client's EsteriaCompanion extension links the game to the app; without it (another client, or the
 -- companion turned off in the app) this file does nothing. Through EsteriaCompanion_Send it sends JSON:
 --   quests     the quest log as the quest log lists it: zone headers and quests, each with its line; a
---              collapsed header's quests are not listed, as in the log
+--              collapsed header's quests are not listed, as in the log; a long log is kept under one
+--              message's size (see QUEST_BUDGET)
 --   questinfo  one quest's description, objectives text and rewards
 --   bags       the backpack and bags: item id, name, icon, count, quality
 --   iteminfo   one item's tooltip lines
@@ -87,7 +88,11 @@ local function encode(value)
 	return table.concat(out)
 end
 
-local function send(value) return EsteriaCompanion_Send(encode(value)) end
+-- A table is encoded here; a string is JSON built already (the quest log, which builds its own).
+local function send(value)
+	if type(value) == 'string' then return EsteriaCompanion_Send(value) end
+	return EsteriaCompanion_Send(encode(value))
+end
 
 -- Snapshots ----------------------------------------------------------------------------------------------
 local function hex(r, g, b)
@@ -108,28 +113,59 @@ local function questIndex(questID)
 	end
 end
 
+-- The Esteria quest log holds up to 1000 quests, more than one message carries (256 KiB). Past half the
+-- budget a quest that is not tracked goes without its objectives (brief; its details still have them);
+-- past the whole budget untracked quests are left out from the end and counted in "more".
+local QUEST_BUDGET = 192 * 1024
+
 local function quests()
-	local list, header = array(), ''
-	for i = 1, GetNumQuestLogEntries() do
+	local parts, keep, size, more, header = {}, {}, 0, 0, ''
+	local entries = GetNumQuestLogEntries()
+	for i = 1, entries do
 		local title, level, tag, _, isHeader, isCollapsed, isComplete, isDaily, questID = GetQuestLogTitle(i)
+		local line
 		if isHeader then
 			header = title or ''
-			list[#list + 1] = { header = header, collapsed = isCollapsed and true or false, index = i }
+			line = { header = header, collapsed = isCollapsed and true or false, index = i }
 		elseif title then
-			local objectives = array()
-			for j = 1, GetNumQuestLeaderBoards(i) or 0 do
-				local text, _, finished = GetQuestLogLeaderBoard(j, i)
-				objectives[#objectives + 1] = { text = text or '', done = finished and true or false }
-			end
 			local _, itemIcon = GetQuestLogSpecialItemInfo(i)
-			list[#list + 1] = {
+			local watched = IsQuestWatched(i) and true or false
+			line = {
 				id = questID or 0, index = i, title = title, level = level or 0, tag = tag or '', header = header, color = difficulty(level),
 				complete = isComplete == 1 and 1 or (isComplete == -1 and -1 or 0), daily = isDaily and true or false,
-				watched = IsQuestWatched(i) and true or false, objectives = objectives, item = itemIcon or '',
+				watched = watched, item = itemIcon or '',
 			}
+			if watched or size < QUEST_BUDGET / 2 then
+				local objectives = array()
+				for j = 1, GetNumQuestLeaderBoards(i) or 0 do
+					local text, _, finished = GetQuestLogLeaderBoard(j, i)
+					objectives[#objectives + 1] = { text = text or '', done = finished and true or false }
+				end
+				line.objectives = objectives
+			else
+				line.brief = true
+			end
+		end
+		if line then
+			local text = encode(line)
+			parts[#parts + 1] = text
+			keep[#parts] = isHeader or line.watched
+			size = size + #text + 1
 		end
 	end
-	return { t = 'quests', list = list, watches = GetNumQuestWatches() or 0 }
+	-- Still too long: untracked quests go from the end of the log, so tracked ones always stay.
+	for i = #parts, 1, -1 do
+		if size <= QUEST_BUDGET then break end
+		if not keep[i] then
+			size = size - #parts[i] - 1
+			parts[i] = false
+			more = more + 1
+		end
+	end
+	local kept = {}
+	for i = 1, #parts do if parts[i] then kept[#kept + 1] = parts[i] end end
+	return '{"list":[' .. table.concat(kept, ',') .. '],"more":' .. more .. ',"t":"quests","watches":'
+		.. (GetNumQuestWatches() or 0) .. '}'
 end
 
 local function rewards(count, info)
