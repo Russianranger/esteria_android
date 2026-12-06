@@ -14,6 +14,7 @@
 --   player     money, level, zone, combat
 --   use        whether an item is ready to use (or why not)
 --   ready      the game UI is loaded (after a login, a reload or a loading screen)
+--   error      the first Lua error of one part of this file (it is caught, never shown in the game)
 -- and answers the app's commands (ESTERIA_COMPANION_COMMAND):
 --   hello                        send everything again
 --   page map|bags|quests         the page the app shows
@@ -348,6 +349,18 @@ end
 
 -- The link ---------------------------------------------------------------------------------------------
 local page, dirty, sentAt, since, lastPosition = '', {}, {}, 0, nil
+
+-- A Lua error here must not reach the player (an OnUpdate error would repeat every frame): each part
+-- runs protected, and its first error goes to the app's launcher log instead.
+local reported = {}
+local function guarded(where, fn, ...)
+	local ok, result = pcall(fn, ...)
+	if ok then return result end
+	if not reported[where] then
+		reported[where] = true
+		send({ t = 'error', where = where, message = string.sub(tostring(result), 1, 300) })
+	end
+end
 local builders = { quests = quests, bags = bags, map = map, player = player }
 
 local function mark(...)
@@ -420,7 +433,7 @@ local function run(text)
 	local words = {}
 	for word in tostring(text):gmatch('%S+') do words[#words + 1] = word end
 	local handler = commands[words[1] or '']
-	if handler then handler(unpack(words, 2)) end
+	if handler then guarded('command ' .. words[1], handler, unpack(words, 2)) end
 end
 
 local watcher = CreateFrame('Frame')
@@ -435,14 +448,15 @@ watcher:SetScript('OnUpdate', function(_, elapsed)
 		if dirty[kind] and (kind ~= 'map' or page == 'map') and now - (sentAt[kind] or 0) >= SEND_GAP[kind] then
 			dirty[kind] = nil
 			sentAt[kind] = now
-			send(build())
+			local snapshot = guarded(kind, build)
+			if snapshot then send(snapshot) end
 		end
 	end
 	if page == 'map' and since >= POSITION_GAP then
 		since = 0
-		local current = position()
-		local key = string.format('%.4f %.4f %.2f %s', current.x, current.y, current.facing, current.file)
-		if key ~= lastPosition then
+		local current = guarded('pos', position)
+		local key = current and string.format('%.4f %.4f %.2f %s', current.x, current.y, current.facing, current.file)
+		if key and key ~= lastPosition then
 			lastPosition = key
 			send(current)
 		end

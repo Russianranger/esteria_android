@@ -352,6 +352,9 @@ public final class CompanionTests {
             "{\"t\":\"quests\",\"more\":12,\"list\":[{\"id\":5,\"title\":\"q\",\"brief\":true}]}");
         check(trimmed.more == 12 && trimmed.lines.get(0).brief && trimmed.lines.get(0).objectives.isEmpty() && !quest.brief && quests.more == 0,
             "a long log's brief quests and the count left out");
+        CompanionState.AddOnError error = (CompanionState.AddOnError) CompanionState.parse(
+            "{\"t\":\"error\",\"where\":\"player\",\"message\":\"Companion.lua:200: boom\\nstack\"}");
+        check(error.where.equals("player") && error.message.equals("Companion.lua:200: boom stack"), "add-on error, one line");
         StringBuilder many = new StringBuilder("{\"t\":\"quests\",\"list\":[");
         for (int i = 0; i < 2100; i++) many.append(i == 0 ? "" : ",").append("{\"id\":").append(i + 1).append(",\"title\":\"q\"}");
         CompanionState.Quests bounded = (CompanionState.Quests) CompanionState.parse(many.append("]}").toString());

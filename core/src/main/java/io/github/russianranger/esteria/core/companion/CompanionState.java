@@ -245,6 +245,23 @@ public final class CompanionState {
         }
     }
 
+    /** The add-on caught a Lua error in one of its parts (reported once per part per UI load). */
+    public static final class AddOnError {
+        public final String where, message;
+        AddOnError(Map<String, Object> m) {
+            where = clip(string(m, "where"), 40);
+            message = clip(string(m, "message"), 300);
+        }
+        private static String clip(String text, int length) {
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < text.length() && out.length() < length; i++) {
+                char c = text.charAt(i);
+                out.append(c < 32 ? ' ' : c);
+            }
+            return out.toString();
+        }
+    }
+
     /** One message as its value above, or null for a kind this app does not know. */
     public static Object parse(String json) throws IOException {
         Map<String, Object> m = CompanionJson.object(json);
@@ -258,6 +275,7 @@ public final class CompanionState {
             case "questinfo": return new QuestInfo(m);
             case "iteminfo": return new ItemInfo(m);
             case "use": return new Use(m);
+            case "error": return new AddOnError(m);
             default: return null;
         }
     }

@@ -244,6 +244,21 @@ class CompanionTest(unittest.TestCase):
         self.assertIn('objectives', tracked[0])
         self.assertGreater(message['more'], 0)
 
+    def test_errors_are_caught_and_reported_once(self):
+        sent, notes = self.run_harness(
+            "load_addon()\n"
+            "GetMoney = function() error('money is broken') end\n"
+            "GetContainerItemInfo = nil\n"
+            "fire('PLAYER_ENTERING_WORLD')\ntick(1)\nfire('PLAYER_MONEY')\ntick(1)\n"
+            "command('use 0 2')\ncommand('use 0 2')\nnote('still running')\n")
+        errors = [message for message in sent if message['t'] == 'error']
+        # Snapshot order follows a Lua table walk; each part reports once.
+        self.assertEqual(sorted(error['where'] for error in errors), ['bags', 'command use', 'player'])
+        self.assertIn('money is broken', next(error for error in errors if error['where'] == 'player')['message'])
+        self.assertTrue(all(len(error['message']) <= 300 for error in errors))
+        self.assertEqual(notes[-1], 'still running')
+        self.assertIn('quests', [message['t'] for message in sent])
+
     def test_the_use_button_forgets_its_item_after_a_press(self):
         _, notes = self.run_harness(
             "load_addon()\nfire('PLAYER_ENTERING_WORLD')\ncommand('use 0 2')\n"

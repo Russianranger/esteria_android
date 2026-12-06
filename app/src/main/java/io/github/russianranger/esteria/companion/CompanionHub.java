@@ -43,6 +43,7 @@ public final class CompanionHub {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getByteCount(); }
     };
     private static final Map<Integer, String> PENDING = new HashMap<>();
+    private static final java.util.concurrent.atomic.AtomicInteger ADDON_ERRORS = new java.util.concurrent.atomic.AtomicInteger();
     private static final Set<String> MISSING = new LinkedHashSet<>();
     private static final Set<String> CHANGED = new LinkedHashSet<>();
     private static boolean deliveryPosted;
@@ -183,6 +184,7 @@ public final class CompanionHub {
         facts.put("active", Boolean.toString(current != null));
         if (current != null) facts.putAll(current.facts());
         facts.put("texturesCachedKiB", Integer.toString(TEXTURES.size() >> 10));
+        facts.put("addOnErrors", Integer.toString(ADDON_ERRORS.get()));
         return facts;
     }
 
@@ -265,6 +267,10 @@ public final class CompanionHub {
                 questInfo = (CompanionState.QuestInfo) value; changed("questinfo");
             } else if (value instanceof CompanionState.ItemInfo) {
                 itemInfo = (CompanionState.ItemInfo) value; changed("iteminfo");
+            } else if (value instanceof CompanionState.AddOnError) {
+                CompanionState.AddOnError error = (CompanionState.AddOnError) value;
+                ADDON_ERRORS.incrementAndGet();
+                note("Companion add-on error in " + error.where + ": " + error.message);
             } else if (value instanceof CompanionState.Use) {
                 use = (CompanionState.Use) value;
                 pressForUse(use);
