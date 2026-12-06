@@ -232,6 +232,15 @@ tasks.register('thermalTelemetryTest', JavaExec) {
 }
 check.dependsOn thermalTelemetryTest
 
+// The session memory flight ring over procfs/sysfs-shaped temporary trees; no device sensors.
+tasks.register('memoryFlightRecorderTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.diagnostics.MemoryFlightRecorderTests'
+    maxHeapSize = '32m'
+}
+check.dependsOn memoryFlightRecorderTest
+
 // Pure game-window display mode selection from the session frame cap.
 tasks.register('displayRefreshChoiceTest', JavaExec) {
     dependsOn testClasses

@@ -708,6 +708,13 @@ public final class SessionService extends Service {
         android.content.SharedPreferences sessionRecord=getSharedPreferences("session",MODE_PRIVATE);
         String unfinished=sessionRecord.getString("liveSessionMemory",null);
         if(unfinished!=null)sessionRecord.edit().putString("interruptedSessionMemory",unfinished).remove("liveSessionMemory").commit();
+        // Four memory readings a second for the whole session, kept if the app is killed before it ends
+        // (v47 and v48 were killed for low memory with 5.5 and 9 GiB available at the last regular reading).
+        io.github.russianranger.esteria.runtime.SessionMemoryFlight flight=io.github.russianranger.esteria.runtime.SessionMemoryFlight.begin(this);
+        try{playGame(owner,flight);}
+        finally{if(flight!=null)flight.finish();}
+    }
+    private void playGame(GameSession.Handle owner,io.github.russianranger.esteria.runtime.SessionMemoryFlight flight) throws Exception {
         SessionThermalDiagnostics thermal = new SessionThermalDiagnostics(this);
         // Server startup has its own sampler, so the client window keeps its own 3 s early readings.
         SessionThermalDiagnostics startupMemory = new SessionThermalDiagnostics(this);
@@ -740,6 +747,7 @@ public final class SessionService extends Service {
                 catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
             }
             rememberLogs(owner.diagnosticLogs());
+            if(flight!=null)flight.stage("client");
             status="Local client started. Displayed login and world state have not been automatically verified.";
             if (owner.state()==GameSession.State.CLIENT_STARTED && !cancelled.get()) {
                 if(thermal.sampleIfDue())persistLiveMemory(thermal,"client");
@@ -752,6 +760,7 @@ public final class SessionService extends Service {
             }
         }catch(IOException|RuntimeException error){operationFailure=error;throw error;}
         finally {
+            if(flight!=null)flight.stage("closing");
             thermal.sampleAtClientStop();
             // A reading as the client loop ends (the client exited, a component failed or the app
             // asked to stop): an interrupted record still at stage "client" then means a kill while
@@ -1648,6 +1657,7 @@ public final class SessionService extends Service {
         // Kernel release decides which Wine synchronization backends are possible (futex_waitv 5.16, ntsync 6.14).
         String kernel = System.getProperty("os.version", "");
         facts.put("device.kernelRelease", kernel.matches("[0-9A-Za-z._+-]{1,96}") ? kernel : "unavailable");
+        io.github.russianranger.esteria.runtime.SessionMemoryFlight.lowMemoryKillerFacts(this,facts);
         facts.put("status", previousStatus); facts.put("runtime.qualified", "false");
         facts.put("operation.busy", Boolean.toString(busy.get()));
         facts.put("operation.action", activeAction == null ? "none" : activeAction);
@@ -1682,6 +1692,7 @@ public final class SessionService extends Service {
         android.content.SharedPreferences sessionRecord=getSharedPreferences("session",MODE_PRIVATE);
         String lastMemory=sessionRecord.getString("lastSessionMemory",null);
         if(lastMemory!=null && lastMemory.length()<=8192)facts.put("game.lastSession.memory",lastMemory);
+        io.github.russianranger.esteria.runtime.SessionMemoryFlight.supportFacts(this,gameOwner!=null,facts);
         String interruptedMemory=sessionRecord.getString("interruptedSessionMemory",null);
         if(interruptedMemory!=null && interruptedMemory.length()<=8192)facts.put("game.interruptedSession.memory",interruptedMemory);
         String liveMemory=sessionRecord.getString("liveSessionMemory",null);

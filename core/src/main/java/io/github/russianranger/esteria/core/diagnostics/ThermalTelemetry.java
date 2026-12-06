@@ -485,7 +485,7 @@ public final class ThermalTelemetry {
         return state == Source.UNKNOWN ? Source.UNAVAILABLE : state;
     }
 
-    private static List<Path> children(Path directory, String prefix, int limit) {
+    static List<Path> children(Path directory, String prefix, int limit) {
         List<Path> result = new ArrayList<>();
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
             for (Path entry : entries) {
@@ -509,14 +509,14 @@ public final class ThermalTelemetry {
         }
     }
 
-    private static String argumentZero(Path cmdline) {
+    static String argumentZero(Path cmdline) {
         String value = text(cmdline);
         if (value == null) return null;
         int end = value.indexOf('\0');
         return end < 0 ? value.trim() : value.substring(0, end);
     }
 
-    private static Long number(Path file) {
+    static Long number(Path file) {
         String value = text(file);
         if (value == null) return null;
         try { return Long.parseLong(value.trim()); }
