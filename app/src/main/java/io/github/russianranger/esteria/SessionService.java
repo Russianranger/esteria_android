@@ -712,7 +712,7 @@ public final class SessionService extends Service {
         // Server startup has its own sampler, so the client window keeps its own 3 s early readings.
         SessionThermalDiagnostics startupMemory = new SessionThermalDiagnostics(this);
         Map<String,String> windowFacts = new LinkedHashMap<>();
-        game=owner;lastRecoveryRequired=false;lastClientExitAcknowledged=false;
+        game=owner;gameSessionActive=true;lastRecoveryRequired=false;lastClientExitAcknowledged=false;
         Throwable operationFailure=null;
         // Four memory readings a second for the whole session, kept if the app is killed before it ends
         // (v47 and v48 were killed for low memory with 5.5 and 9 GiB available at the last regular reading).
@@ -877,7 +877,7 @@ public final class SessionService extends Service {
             log("Closed session heat detail unavailable: "+unavailable.getClass().getSimpleName());
         }
         if(!session.commit())log("Closed session diagnostics could not be persisted");
-        game=null;if(interrupted)Thread.currentThread().interrupt();return failure;
+        game=null;gameSessionActive=false;if(interrupted)Thread.currentThread().interrupt();return failure;
     }
     private void prepareRuntime() throws IOException { prepareRuntime(true); }
     private void prepareStockRuntime(String locale)throws IOException {
@@ -1679,6 +1679,7 @@ public final class SessionService extends Service {
         android.content.SharedPreferences display=getSharedPreferences("game-display",MODE_PRIVATE);
         facts.put("game.frameCap.nextStart",String.valueOf(display.getInt("frameCap",30)));
         facts.put("game.input.lookPercent",String.valueOf(display.getInt("lookPercent",100)));
+        facts.put("game.bottomScreen.hold",Boolean.toString(display.getBoolean(BottomScreenHold.PREFERENCE,true)));
         facts.put("runtime.prootSeccompAcceleration.nextStart",Boolean.toString(ProotProcess.seccompAcceleration(this)));
         io.github.russianranger.esteria.runtime.ServerSettingsStore.supportFacts(this,facts);
         // Whether the active profile's configuration can be read for server settings (no path, no values).
@@ -2104,6 +2105,11 @@ public final class SessionService extends Service {
             facts.put("snapshot.storage.status", "unavailable: " + unavailable.getClass().getSimpleName());
         }
     }
+    /** True from a game owner's start until it has closed; the bottom-screen panel watches it. */
+    private static volatile boolean gameSessionActive;
+    static boolean gameSessionActive(){return gameSessionActive;}
+    /** A line from the activities (display focus, the bottom-screen panel) for the launcher log. */
+    void note(String line){log(line);}
     private void log(String line) {
         if (root == null) return;
         try {

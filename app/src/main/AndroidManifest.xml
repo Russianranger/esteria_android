@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Returns input focus to the game's task after the bottom-screen panel starts on the other display. -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <!-- Optional, user-granted on Android 11+: read a linked client folder in place on an SD card.
          Esteria only reads that folder; imports keep using the system picker without it. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage,ProtectedPermissions" />
@@ -22,6 +24,11 @@
         </activity>
         <activity android:name=".ServerSettingsActivity" android:exported="false" android:label="Server settings"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" android:windowSoftInputMode="adjustResize" />
+        <!-- While a game session runs: the second display (bottom screen), its own task, never focusable. -->
+        <activity android:name=".BottomScreenActivity" android:exported="false" android:excludeFromRecents="true"
+            android:taskAffinity="io.github.russianranger.esteria.bottomscreen" android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode" />
         <service android:name=".SessionService" android:exported="false" android:foregroundServiceType="dataSync|specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started local game client, authentication server, world server and database session" />
         </service>

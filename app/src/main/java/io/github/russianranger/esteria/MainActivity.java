@@ -60,7 +60,7 @@ public final class MainActivity extends Activity {
 
     private Button startGame,exportSupport,launcherForceStop;
     // Options page entries; each shows its current choice.
-    private Button frameLimit,prootAcceleration,controllerLayoutOption,lookSensitivity,sustainedPerformance;
+    private Button frameLimit,prootAcceleration,controllerLayoutOption,lookSensitivity,sustainedPerformance,bottomScreenOption;
     private TextView profileLabel;
     private final List<View> esteriaOnly=new ArrayList<>();
     private boolean resumed;
@@ -98,6 +98,9 @@ public final class MainActivity extends Activity {
                     useImportedUi.setVisibility(View.VISIBLE); keepCurrentUi.setVisibility(View.VISIBLE);
                 }
                 syncGameView();
+                // While a session runs, an Esteria panel keeps the second display (see BottomScreenActivity).
+                SessionService bound=service;
+                BottomScreenHold.sync(MainActivity.this,bound.game(),bound::note);
             }
             // In-game changes (the gear) show here once the launcher returns.
             if(launcher.getVisibility()==View.VISIBLE&&launcher.selectedPage()==RealmLauncher.OPTIONS)refreshOptionLabels();
@@ -204,7 +207,10 @@ public final class MainActivity extends Activity {
         controllerLayoutOption=button(layout,"Controller layout",this::showControllerLayouts);esteriaOnly.add(controllerLayoutOption);
         lookSensitivity=button(layout,"Right-stick sensitivity",this::showLookSettings);
         sustainedPerformance=button(layout,"Sustained performance",this::toggleSustainedPerformance);
-        layout.addView(text("The gear in the game opens the same choices while you play.",13,Color.rgb(145,163,177)));
+        bottomScreenOption=button(layout,"Bottom screen in game",this::toggleBottomScreen);
+        layout.addView(text("The gear in the game opens the same choices while you play. On a second screen (the Thor's bottom "
+            +"screen) Esteria shows its own panel while a session runs, so Android does not close the game when it relaunches "
+            +"the launcher there.",13,Color.rgb(145,163,177)));
         layout.addView(heading("Server"));
         button(layout,"Server settings · world and modules",()->startActivity(new Intent(this,ServerSettingsActivity.class)));
         layout.addView(text("Rates, gameplay and the options of every server module (worldserver.conf and each module's .conf). "
@@ -269,6 +275,18 @@ public final class MainActivity extends Activity {
         relabel(controllerLayoutOption,"Controller layout · "+(preferredControllerLayout()==GameInputRouter.Layout.CONSOLEPORT?"ConsolePort":"Classic"));
         relabel(lookSensitivity,"Right-stick sensitivity · "+lookPercent()+"%");
         relabel(sustainedPerformance,sustainedLabel());
+        relabel(bottomScreenOption,"Bottom screen in game · "+(BottomScreenHold.enabled(this)?"Esteria holds it":"Left to Android"));
+    }
+    private void toggleBottomScreen() {
+        BottomScreenHold.setEnabled(this,!BottomScreenHold.enabled(this));
+        refreshOptionLabels();
+    }
+    /** A session's focus changes go to the launcher log: v48 was killed 61 ms after losing it. */
+    @android.annotation.TargetApi(29)
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        SessionService bound=service;
+        if(bound!=null&&bound.game()!=null)bound.note(top?"Game activity is the top resumed activity again":"Game activity lost the top resumed activity");
     }
     private static void relabel(Button button,String label) {
         if(button!=null&&!android.text.TextUtils.equals(button.getText(),label))button.setText(label);
