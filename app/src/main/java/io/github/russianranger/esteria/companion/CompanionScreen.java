@@ -9,13 +9,18 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import io.github.russianranger.esteria.core.companion.CompanionState;
@@ -58,9 +63,10 @@ public final class CompanionScreen implements CompanionHub.Listener {
     private final FrameLayout content;
     private final LinearLayout mapPage, zoneQuests;
     private final MapCanvas map;
-    private final ScrollView bagsPage, questsPage;
+    private final ScrollView bagsPage;
+    private final ListView questsPage;
+    private final QuestAdapter questAdapter = new QuestAdapter();
     private final BagGrid bagGrid;
-    private final LinearLayout questList;
     private final FrameLayout detail;
     private final LinearLayout detailBody;
     /** Icons waiting for their textures: in the quest list, and in the open detail. */
@@ -129,11 +135,12 @@ public final class CompanionScreen implements CompanionHub.Listener {
         bagsPage.addView(bagGrid);
         content.addView(bagsPage);
 
-        questsPage = new ScrollView(activity);
-        questList = new LinearLayout(activity);
-        questList.setOrientation(LinearLayout.VERTICAL);
-        questList.setPadding(dp(10), dp(6), dp(10), dp(16));
-        questsPage.addView(questList);
+        // A recycling list: the Esteria quest log can hold a thousand quests.
+        questsPage = new ListView(activity);
+        questsPage.setDivider(null);
+        questsPage.setPadding(dp(10), dp(6), dp(10), dp(16));
+        questsPage.setClipToPadding(false);
+        questsPage.setAdapter(questAdapter);
         content.addView(questsPage);
 
         detail = new FrameLayout(activity);
@@ -265,65 +272,131 @@ public final class CompanionScreen implements CompanionHub.Listener {
     // Quests ---------------------------------------------------------------------------------------------
 
     private void refreshQuests() {
-        questList.removeAllViews();
-        questIcons.clear();
-        CompanionState.Quests quests = CompanionHub.quests();
-        if (quests == null) {
-            questList.addView(label(CompanionHub.connected() ? "Waiting for the quest log…" : "Waiting for the game…", 15, MUTED));
-            return;
+        questAdapter.show(CompanionHub.quests());
+    }
+
+    /**
+     * The quest log as rows: a count, zone headers (tap: expand or collapse in the game's log), quests (tap:
+     * details; star: track; icon: use the quest item) and, for a log too long for one message, what was
+     * left out. Rows are recycled, so only the ones on screen exist.
+     */
+    private final class QuestAdapter extends BaseAdapter {
+        private static final int INFO = 0, HEADER = 1, QUEST = 2;
+        private final List<Object> rows = new ArrayList<>();
+
+        void show(CompanionState.Quests quests) {
+            rows.clear();
+            if (quests == null) {
+                rows.add(CompanionHub.connected() ? "Waiting for the quest log…" : "Waiting for the game…");
+            } else {
+                int count = 0;
+                for (CompanionState.QuestLine line : quests.lines) if (!line.header) count++;
+                rows.add((count + quests.more) + " quests · " + quests.watches + " tracked");
+                rows.addAll(quests.lines);
+                if (quests.more > 0)
+                    rows.add(quests.more + " more quests did not fit; collapse the zones you are not working on to see the rest.");
+            }
+            notifyDataSetChanged();
         }
-        int count = 0;
-        for (CompanionState.QuestLine line : quests.lines) if (!line.header) count++;
-        questList.addView(label((count + quests.more) + " quests · " + quests.watches + " tracked", 13, MUTED));
-        for (CompanionState.QuestLine line : quests.lines) {
-            if (line.header) questList.addView(header(line));
-            else questList.addView(questRow(line));
+
+        @Override public int getCount() { return rows.size(); }
+        @Override public Object getItem(int position) { return rows.get(position); }
+        @Override public long getItemId(int position) { return position; }
+        @Override public int getViewTypeCount() { return 3; }
+        @Override public int getItemViewType(int position) {
+            Object row = rows.get(position);
+            if (!(row instanceof CompanionState.QuestLine)) return INFO;
+            return ((CompanionState.QuestLine) row).header ? HEADER : QUEST;
         }
-        if (quests.more > 0) {
-            TextView rest = label(quests.more + " more quests did not fit; collapse the zones you are not working on to see the rest.", 13, MUTED);
-            rest.setPadding(0, dp(12), 0, 0);
-            questList.addView(rest);
+
+        @Override public View getView(int position, View reuse, ViewGroup parent) {
+            Object row = rows.get(position);
+            switch (getItemViewType(position)) {
+                case INFO: {
+                    TextView view = reuse instanceof TextView ? (TextView) reuse : label("", 13, MUTED);
+                    view.setPadding(0, dp(6), 0, dp(6));
+                    view.setText((String) row);
+                    return view;
+                }
+                case HEADER: {
+                    CompanionState.QuestLine line = (CompanionState.QuestLine) row;
+                    TextView view = reuse instanceof TextView ? (TextView) reuse : label("", 15, GOLD);
+                    view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                    view.setPadding(0, dp(12), 0, dp(4));
+                    view.setText((line.collapsed ? "▸  " : "▾  ") + line.title);
+                    view.setOnClickListener(clicked -> CompanionHub.command((line.collapsed ? "expand " : "collapse ") + line.index));
+                    return view;
+                }
+                default: {
+                    QuestRow view = reuse instanceof QuestRow ? (QuestRow) reuse : new QuestRow();
+                    view.bind((CompanionState.QuestLine) row);
+                    return view;
+                }
+            }
         }
     }
 
-    private View header(CompanionState.QuestLine line) {
-        TextView view = label((line.collapsed ? "▸  " : "▾  ") + line.title, 15, GOLD);
-        view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        view.setPadding(0, dp(12), 0, dp(4));
-        view.setOnClickListener(clicked -> CompanionHub.command((line.collapsed ? "expand " : "collapse ") + line.index));
-        return view;
-    }
+    /** One quest of the log; recycled by the list. */
+    private final class QuestRow extends LinearLayout {
+        private final TextView title, state, objectives, track;
+        private final IconView item;
+        private CompanionState.QuestLine quest;
 
-    private View questRow(CompanionState.QuestLine quest) {
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(dp(8), dp(6), dp(4), dp(6));
-        LinearLayout top = new LinearLayout(activity);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label(questTitle(quest), 15, color(quest.color));
-        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if (!quest.item.isEmpty()) {
-            View item = icon(questIcons, quest.item, 64, 0);
+        QuestRow() {
+            super(activity);
+            setOrientation(LinearLayout.VERTICAL);
+            setPadding(dp(8), dp(6), dp(4), dp(6));
+            LinearLayout top = new LinearLayout(activity);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            title = label("", 15, TEXT);
+            top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            item = new IconView(activity, "", 64, 0);
             item.setContentDescription("Use the quest item");
-            item.setOnClickListener(clicked -> { CompanionHub.useQuest(quest.id); useMessage = "Using…"; });
+            // The quest opens so the use's answer has a place to show.
+            item.setOnClickListener(clicked -> {
+                if (quest == null) return;
+                openQuest(quest.id);
+                useQuestItem(quest.id);
+            });
+            questIcons.add(item);
             top.addView(item, new LinearLayout.LayoutParams(dp(34), dp(34)));
+            track = label("", 22, MUTED);
+            track.setPadding(dp(10), 0, dp(6), 0);
+            track.setOnClickListener(clicked -> {
+                if (quest != null) CompanionHub.command((quest.watched ? "untrack " : "track ") + quest.id);
+            });
+            top.addView(track);
+            addView(top);
+            state = label("", 13, GREEN);
+            addView(state);
+            objectives = label("", 13, TEXT);
+            addView(objectives);
+            setOnClickListener(clicked -> { if (quest != null) openQuest(quest.id); });
         }
-        TextView track = label(quest.watched ? "★" : "☆", 22, quest.watched ? GOLD : MUTED);
-        track.setPadding(dp(10), 0, dp(6), 0);
-        track.setContentDescription(quest.watched ? "Stop tracking" : "Track");
-        track.setOnClickListener(clicked -> CompanionHub.command((quest.watched ? "untrack " : "track ") + quest.id));
-        top.addView(track);
-        row.addView(top);
-        if (quest.complete != 0) {
-            row.addView(label(quest.complete > 0 ? "Ready to turn in" : "Failed", 13, quest.complete > 0 ? GREEN : RED));
+
+        void bind(CompanionState.QuestLine line) {
+            quest = line;
+            title.setText(questTitle(line));
+            title.setTextColor(color(line.color));
+            item.setPath(line.item);
+            item.setVisibility(line.item.isEmpty() ? View.GONE : View.VISIBLE);
+            track.setText(line.watched ? "★" : "☆");
+            track.setTextColor(line.watched ? GOLD : MUTED);
+            track.setContentDescription(line.watched ? "Stop tracking" : "Track");
+            state.setVisibility(line.complete == 0 ? View.GONE : View.VISIBLE);
+            state.setText(line.complete > 0 ? "Ready to turn in" : "Failed");
+            state.setTextColor(line.complete > 0 ? GREEN : RED);
+            SpannableStringBuilder text = new SpannableStringBuilder();
+            for (CompanionState.Objective objective : line.objectives) {
+                if (text.length() > 0) text.append('\n');
+                int start = text.length();
+                text.append("  ").append(objective.text);
+                text.setSpan(new ForegroundColorSpan(objective.done ? 0xff7f8a80 : TEXT), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            objectives.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
+            objectives.setText(text);
         }
-        for (CompanionState.Objective objective : quest.objectives) {
-            TextView line = label("  " + objective.text, 13, objective.done ? 0xff7f8a80 : TEXT);
-            row.addView(line);
-        }
-        row.setOnClickListener(clicked -> openQuest(quest.id));
-        return row;
     }
 
     private static String questTitle(CompanionState.QuestLine quest) {
@@ -402,12 +475,13 @@ public final class CompanionScreen implements CompanionHub.Listener {
         LinearLayout buttons = buttons();
         buttons.addView(button(quest.watched ? "Stop tracking" : "Track",
             () -> CompanionHub.command((quest.watched ? "untrack " : "track ") + quest.id)));
-        if (!quest.item.isEmpty()) buttons.addView(button("Use quest item", () -> {
-            useMessage = "Using…";
-            CompanionHub.useQuest(quest.id);
-            showQuest();
-        }));
+        if (!quest.item.isEmpty()) buttons.addView(button("Use quest item", () -> useQuestItem(quest.id)));
         endDetail(buttons);
+    }
+
+    private void useQuestItem(int quest) {
+        useMessage = CompanionHub.useQuest(quest) ? "Using…" : "The game is not connected.";
+        showQuest();
     }
 
     private void section(String name, String body) {
@@ -476,8 +550,7 @@ public final class CompanionScreen implements CompanionHub.Listener {
         int bag = openBag, slot = openSlot;
         LinearLayout buttons = buttons();
         buttons.addView(button("Use", () -> {
-            useMessage = "Using…";
-            CompanionHub.use(bag, slot);
+            useMessage = CompanionHub.use(bag, slot) ? "Using…" : "The game is not connected.";
             showItem();
         }));
         endDetail(buttons);
@@ -572,7 +645,7 @@ public final class CompanionScreen implements CompanionHub.Listener {
 
     /** A client texture, drawn when it arrives; a dark square until then or if the client has none. */
     static final class IconView extends View {
-        private final String path;
+        private String path;
         private final int max, border;
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         private final RectF bounds = new RectF();
@@ -582,6 +655,12 @@ public final class CompanionScreen implements CompanionHub.Listener {
             super(context);
             this.path = path; this.max = max; this.border = border;
             density = context.getResources().getDisplayMetrics().density;
+        }
+
+        void setPath(String next) {
+            if (next.equals(path)) return;
+            path = next;
+            invalidate();
         }
 
         @Override protected void onDraw(Canvas canvas) {
