@@ -14,7 +14,8 @@ import java.util.function.Consumer;
 /**
  * Starts {@link BottomScreenActivity} on the second display once per game session, while the player has
  * not turned it off in Options, and ends it when the session ends. A player who gives the screen back keeps
- * it for the rest of that session.
+ * it given back until the gear menu's "Show the bottom screen" ({@link #reopen}), which also shows it for a
+ * session that started with it left to Android.
  */
 final class BottomScreenHold {
     /** What the second display shows during a session (Options → Bottom screen in game). */
@@ -73,10 +74,29 @@ final class BottomScreenHold {
             return;
         }
         if (session == heldFor || session == releasedFor || !enabled(host)) return;
+        show(host, session, log);
+    }
+
+    /**
+     * From the game's gear menu: shows the screen again for this session (after the player closed it, after
+     * Android's home took it over, or when Options leaves it to Android). True when it was started.
+     */
+    static boolean reopen(Activity host, Object session, Consumer<String> log) {
+        if (session == null) return false;
+        releasedFor = null;
+        return show(host, session, log);
+    }
+
+    /** True while the screen is shown on the second display. */
+    static boolean showing() {
+        return BottomScreenActivity.visible();
+    }
+
+    private static boolean show(Activity host, Object session, Consumer<String> log) {
         heldFor = session;
         try {
             Display target = secondDisplay(host);
-            if (target == null) return;
+            if (target == null) return false;
             Intent intent = new Intent(host, BottomScreenActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
             heldAtMs = SystemClock.uptimeMillis();
@@ -88,8 +108,10 @@ final class BottomScreenHold {
             host.getWindow().getDecorView().postDelayed(() -> {
                 if (!host.isFinishing() && !host.isDestroyed() && !host.hasWindowFocus()) refocus(host, log);
             }, 700);
+            return true;
         } catch (RuntimeException refused) {
             log.accept("Bottom screen not held: " + refused.getClass().getSimpleName());
+            return false;
         }
     }
 

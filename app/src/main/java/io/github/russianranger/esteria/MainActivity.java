@@ -212,7 +212,8 @@ public final class MainActivity extends Activity {
             +"screen) Esteria keeps the screen while a session runs, so Android does not close the game when it relaunches "
             +"the launcher there. Companion shows the Esteria profile's map, bags and quest log there, from the game itself "
             +"and with its own icons; tap an item or a quest to open it, use it out of combat or track it. Esteria panel "
-            +"shows a plain panel instead. A change applies from the next game start.",13,Color.rgb(145,163,177)));
+            +"shows a plain panel instead. A change applies from the next game start. In the game, the gear menu shows the "
+            +"bottom screen again after it was closed, or closes it.",13,Color.rgb(145,163,177)));
         layout.addView(heading("Server"));
         button(layout,"Server settings · world and modules",()->startActivity(new Intent(this,ServerSettingsActivity.class)));
         layout.addView(text("Rates, gameplay and the options of every server module (worldserver.conf and each module's .conf). "
@@ -481,6 +482,20 @@ public final class MainActivity extends Activity {
         java.util.List<Runnable> choices=new ArrayList<>();
         items.add("Frame limit · "+boundGame.presentation().frameCap()+" FPS this session");choices.add(this::showDisplaySettings);
         items.add("Open keyboard");choices.add(()->gamePanel.requestKeyboard());
+        // The second screen (the Thor's bottom screen): show it again after it was closed, or close it.
+        if(BottomScreenHold.secondDisplay(this)!=null) {
+            if(BottomScreenHold.showing()) {
+                items.add("Close the bottom screen");
+                choices.add(()->{BottomScreenHold.released();BottomScreenActivity.finishCurrent();});
+            } else {
+                items.add("Show the bottom screen");
+                choices.add(()->{
+                    SessionService bound=service;
+                    if(bound==null||!BottomScreenHold.reopen(this,boundGame,bound::note))
+                        android.widget.Toast.makeText(this,"The bottom screen could not be shown.",android.widget.Toast.LENGTH_SHORT).show();
+                });
+            }
+        }
         if(boundGame.consolePort()) {
             // ConsolePort maps the buttons in game (/cp); the app sends it one fixed key per button.
             items.add("Controller layout · "+(controllerLayout()==GameInputRouter.Layout.CONSOLEPORT?"ConsolePort":"Classic"));

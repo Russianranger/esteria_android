@@ -1701,6 +1701,7 @@ public final class SessionService extends Service {
         facts.put("game.input.lookPercent",String.valueOf(display.getInt("lookPercent",100)));
         facts.put("game.bottomScreen.hold",Boolean.toString(display.getBoolean(BottomScreenHold.PREFERENCE,true)));
         facts.put("game.bottomScreen.mode",BottomScreenHold.mode(this).name().toLowerCase(java.util.Locale.ROOT));
+        facts.put("game.bottomScreen.showing",Boolean.toString(BottomScreenHold.showing()));
         // Counts only: the link's port and token never leave the session.
         for(java.util.Map.Entry<String,String> fact:CompanionHub.facts().entrySet())facts.put("game.companion."+fact.getKey(),fact.getValue());
         facts.put("runtime.prootSeccompAcceleration.nextStart",Boolean.toString(ProotProcess.seccompAcceleration(this)));

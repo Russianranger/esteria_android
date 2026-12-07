@@ -33,7 +33,8 @@ import java.util.Locale;
  * The companion on the bottom screen: Map, Bags and Quests pages fed by the game (CompanionHub), drawn
  * with the client's own icons and map textures. Item and quest details open over the page; an item or a
  * quest item can be used from there out of combat, and quests can be tracked. The screen never takes
- * input focus (BottomScreenActivity), so the controller stays with the game.
+ * input focus (BottomScreenActivity), so the controller stays with the game. "Close screen" closes the
+ * whole bottom screen after the activity asks; "Back" in a detail only leaves the detail.
  */
 public final class CompanionScreen implements CompanionHub.Listener {
     static final int GOLD = 0xffe1bc76, TEXT = 0xffd6dde4, MUTED = 0xff8f9aa5, BACKGROUND = 0xff080a0e, SURFACE = 0xff141920,
@@ -76,7 +77,8 @@ public final class CompanionScreen implements CompanionHub.Listener {
     private int openQuest, openBag = -1, openSlot = -1;
     private String useMessage = "";
 
-    public CompanionScreen(Activity activity, Runnable release) {
+    /** askToClose: the activity's question before the whole screen closes. */
+    public CompanionScreen(Activity activity, Runnable askToClose) {
         this.activity = activity;
         density = activity.getResources().getDisplayMetrics().density;
         page = new LinearLayout(activity);
@@ -95,12 +97,23 @@ public final class CompanionScreen implements CompanionHub.Listener {
             tabs[i] = tab;
             bar.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
-        TextView back = label("✕", 18, MUTED);
-        back.setGravity(Gravity.CENTER);
-        back.setPadding(dp(14), dp(8), dp(14), dp(8));
-        back.setContentDescription("Give this screen back to Android");
-        back.setOnClickListener(view -> release.run());
-        bar.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Closing gives the whole screen back to Android: a labelled red control apart from the tabs, and the
+        // activity asks first (owner report on v52: a bare ✕ beside the tabs closed it by accident).
+        TextView close = label("Close screen", 13, 0xffff786e);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(12), dp(6), dp(12), dp(6));
+        GradientDrawable outline = new GradientDrawable();
+        outline.setColor(0xff281010);
+        outline.setStroke(dp(1), 0xffc8463c);
+        outline.setCornerRadius(dp(14));
+        close.setBackground(outline);
+        close.setContentDescription("Close the whole bottom screen");
+        close.setOnClickListener(view -> askToClose.run());
+        LinearLayout.LayoutParams closeAt = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        closeAt.gravity = Gravity.CENTER_VERTICAL;
+        closeAt.setMarginStart(dp(14));
+        closeAt.setMarginEnd(dp(8));
+        bar.addView(close, closeAt);
         page.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout strip = new LinearLayout(activity);
@@ -592,7 +605,8 @@ public final class CompanionScreen implements CompanionHub.Listener {
             detailBody.addView(label(useMessage, 14, refused ? RED : GREEN));
         }
         if (buttons == null) buttons = buttons();
-        buttons.addView(button("Close", this::closeDetail));
+        // "Back" leaves the detail; only "Close screen" closes the bottom screen.
+        buttons.addView(button("Back", this::closeDetail));
         detailBody.addView(buttons);
     }
 
