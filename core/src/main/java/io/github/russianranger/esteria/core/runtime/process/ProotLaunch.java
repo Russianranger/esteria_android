@@ -69,9 +69,34 @@ public final class ProotLaunch {
         return linked == null ? Collections.emptyList() : linkedBinds(linked, guestData);
     }
     private static List<Mount> linkedBinds(LinkedClient linked, String guestData) throws IOException {
+        return mounts(linked, linked.binds(), guestData);
+    }
+    private static List<Mount> mounts(LinkedClient linked, List<LinkedClient.Bind> binds, String guestData) throws IOException {
         List<Mount> mounts = new ArrayList<>();
-        for (LinkedClient.Bind bind : linked.binds()) mounts.add(Mount.linked(linked.host(bind.path), guestData + "/" + bind.path));
+        for (LinkedClient.Bind bind : binds) mounts.add(Mount.linked(linked.host(bind.path), guestData + "/" + bind.path));
         return mounts;
+    }
+    /**
+     * The binds for a helper that reads only the client's archives (Data, Fonts and root Esteria
+     * catalogs; {@link LinkedClient#archiveBinds}), such as shader translation and map extraction,
+     * after the launch check of exactly those ({@link LinkedClient#verifyLaunchAvailable}). The rest
+     * of the folder is neither bound nor checked. Owner Thor report at v50 (8ea32ab): a file outside
+     * Data, removed from the linked folder since it was linked, stopped shader translation for a new
+     * client, because the translator bound every linked path and PRoot cannot bind a missing one.
+     */
+    public static List<Mount> linkedArchiveMounts(Path data, String guestData) throws IOException {
+        LinkedClient linked = LinkedClient.forData(data);
+        if (linked == null) return Collections.emptyList();
+        linked.verifyLaunchAvailable(null);
+        return mounts(linked, linked.archiveBinds(), guestData);
+    }
+    /**
+     * {@link #linkedArchiveMounts} without the check, for a plan that may only check a receipt; the
+     * caller checks the folder (verifyLaunchAvailable) before a process that reads it starts.
+     */
+    public static List<Mount> linkedArchiveMountsUnchecked(Path data, String guestData) throws IOException {
+        LinkedClient linked = LinkedClient.forData(data);
+        return linked == null ? Collections.emptyList() : mounts(linked, linked.archiveBinds(), guestData);
     }
     /**
      * Binds for the game process. The client reads its files only through its launch view, which
@@ -174,7 +199,7 @@ public final class ProotLaunch {
             boolean underProvider=false;
             for (Mount provider : providers) if (mount.destination.startsWith(provider.destination+"/")) underProvider=true;
             if (!underProvider) throw new IOException("Linked client mount requires its data mount");
-            linkedSource(mount.source);
+            linkedSource(mount.source, mount.destination);
             for (Path other : Arrays.asList(rootfs,work,temporary,logs))
                 if (overlap(mount.source,other)) throw new IOException("Linked client mount overlaps runtime or mutable process state");
             for (Path other : sources)
@@ -214,10 +239,26 @@ public final class ProotLaunch {
             work,logs.resolve("stdout.log"),logs.resolve("stderr.log"));
     }
     private static boolean overlap(Path first,Path second) { return first.startsWith(second) || second.startsWith(first); }
-    private static void linkedSource(Path path) throws IOException {
-        if (!path.isAbsolute() || !path.normalize().equals(path) || path.toString().indexOf(':')>=0 || Files.isSymbolicLink(path) ||
-                !(Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)) || !path.toRealPath().equals(path))
-            throw new IOException("Linked client paths must be existing canonical files or folders");
+    /**
+     * A linked bind's source must still be the file or folder that was linked. The message names the
+     * path inside the client folder (from the guest destination), never the folder's own location,
+     * which stays out of logs and support bundles.
+     */
+    private static void linkedSource(Path path, String destination) throws IOException {
+        boolean usable;
+        try {
+            usable = path.isAbsolute() && path.normalize().equals(path) && path.toString().indexOf(':') < 0 && !Files.isSymbolicLink(path)
+                && (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                && path.toRealPath().equals(path);
+        } catch (IOException missing) {
+            usable = false;
+        }
+        if (!usable) {
+            int data = destination.indexOf("/data/");
+            String inside = data >= 0 ? destination.substring(data + 6) : destination.substring(destination.lastIndexOf('/') + 1);
+            throw new IOException("The linked client folder changed since it was linked: " + inside
+                + " is missing or was replaced. Restore it, or link the folder again in Setup");
+        }
     }
     private static void directory(Path path) throws IOException {
         if (!path.isAbsolute() || !path.normalize().equals(path) || path.toString().indexOf(':')>=0 ||

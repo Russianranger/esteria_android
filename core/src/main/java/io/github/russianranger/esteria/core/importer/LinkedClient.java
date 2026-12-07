@@ -168,6 +168,23 @@ public final class LinkedClient {
      * client sees (see {@link #launchEntry}), so a launch can bind these whole whatever else they hold.
      */
     public Set<String> launchEntries() {
+        return launchTops();
+    }
+
+    /**
+     * The binds a helper that reads only the client's archives needs (shader translation, map
+     * extraction): those under {@link #launchEntries}, which {@link #verifyLaunchAvailable} checks.
+     * Binds elsewhere in the folder (the game's programs, other tools' files, files a user saved
+     * there) are left out, so a change there neither stops nor reaches such a helper.
+     */
+    public List<Bind> archiveBinds() {
+        Set<String> tops = launchTops();
+        List<Bind> selected = new ArrayList<>();
+        for (Bind bind : binds) if (tops.contains(top(bind.path))) selected.add(bind);
+        return Collections.unmodifiableList(selected);
+    }
+
+    private Set<String> launchTops() {
         Set<String> entries = new TreeSet<>();
         for (String name : files.keySet()) {
             int slash = name.indexOf('/');

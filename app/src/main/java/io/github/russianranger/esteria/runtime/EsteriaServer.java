@@ -174,7 +174,8 @@ public final class EsteriaServer {
             mounts.add(new ProotLaunch.Mount(parked, "/esteria-terrain"));
             command.addAll(Arrays.asList("--stock-world", "/esteria-terrain", "--stock-world-generation", parked.getFileName().toString()));
         }
-        mounts.addAll(ProotLaunch.linkedMounts(data, "/esteria-data/generations/" + generation + "/data"));
+        // Map extraction reads only the client's archives (esteria_maps.py walks Data): those are checked and bound.
+        mounts.addAll(ProotLaunch.linkedArchiveMounts(data, "/esteria-data/generations/" + generation + "/data"));
         Path session = session(root);
         OwnedProcess process = ProotProcess.start(context, runtime.installer(), runtime.packagePlan(), work, session,
                 command, Collections.emptyMap(), mounts, null);

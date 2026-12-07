@@ -56,8 +56,9 @@ public final class ShaderRunPlan {
         java.util.List<ProotLaunch.Mount> all=new java.util.ArrayList<>(Arrays.asList(new ProotLaunch.Mount(game,"/esteria-data"),
             new ProotLaunch.Mount(tools,TOOL_MOUNT),new ProotLaunch.Mount(helpers,HELPER_MOUNT)));
         // Receipt checks read no client file, so a linked folder is checked only before the helper runs
-        // (requireLinkedAvailable): a full check stats every linked file, minutes on an SD card.
-        all.addAll(ProotLaunch.linkedMountsUnchecked(imported,"/esteria-data/generations/"+importGeneration+"/data"));
+        // (requireLinkedAvailable): a full check stats every linked file, minutes on an SD card. The
+        // translator reads only the client's archives, so only those are bound (ProotLaunch.linkedArchiveMounts).
+        all.addAll(ProotLaunch.linkedArchiveMountsUnchecked(imported,"/esteria-data/generations/"+importGeneration+"/data"));
         mounts=Collections.unmodifiableList(all);
     }
     /** Same source, providers, locale and output recipe. Only explicit repair uses the independent driver. */

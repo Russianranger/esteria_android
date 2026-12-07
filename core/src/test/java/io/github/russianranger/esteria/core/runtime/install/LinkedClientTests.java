@@ -48,6 +48,7 @@ public final class LinkedClientTests {
         launchBindsStayFewForAnyLayout();
         launchViewListsOnlySelectedFiles();
         shaderPlanBindsLinkedFiles();
+        archiveHelpersIgnoreChangesOutsideData();
         importsAndOverlaysUnchanged();
         unusedCopiesAreReclaimable();
         overlayAncestorsAndSharedFilesAreKept();
@@ -61,7 +62,8 @@ public final class LinkedClientTests {
         System.out.println("Linked client host tests passed: in-place link without copy, shared-folder settings, re-link reuse, filtered stock view, "
             + "availability, PRoot binds, short game launch binds, launch view, helper mounts, unchanged imports, unused-copy removal, "
             + "large clients without size rules, whole-folder fallback, unusable server data left out, custom executables and archives, "
-            + "a launch view of a large loose Data tree with whole-folder links, loose AddOns for the Esteria view and its bundled AddOns; "
+            + "a launch view of a large loose Data tree with whole-folder links, loose AddOns for the Esteria view and its bundled AddOns, "
+            + "archive helpers that bind only Data, Fonts and catalogs; "
             + "synthetic headers only, no device storage or gameplay");
     }
 
@@ -683,6 +685,75 @@ public final class LinkedClientTests {
         unavailable(() -> receipt.requireLinkedAvailable(GameDataImporter.NEVER_CANCELLED), "was modified");
         Files.setLastModifiedTime(common, time);
         receipt.requireLinkedAvailable(GameDataImporter.NEVER_CANCELLED);
+    }
+
+    /**
+     * Owner Thor report at v50 (8ea32ab): shader translation for a new client stopped with "Linked client
+     * paths must be existing canonical files or folders". A file outside Data had been removed from the
+     * linked folder since the link (the launch check, which covers what the translator reads, passed),
+     * and the translator bound every linked path, including the missing one. Helpers that read only the
+     * client's archives now bind only Data, Fonts and root catalogs, and a bind that can no longer be
+     * made names the path inside the folder (never the folder's own location).
+     */
+    private static void archiveHelpersIgnoreChangesOutsideData() throws Exception {
+        Path temp = temp(), clientRoot = temp.resolve("card/WoW");
+        client(clientRoot);
+        write(clientRoot.resolve("Esteria-support-1795917159220.zip"), new byte[]{1, 2, 3});
+        write(clientRoot.resolve("VulkanShaders/cache-1.bin"), new byte[]{4});
+        write(clientRoot.resolve("Fonts/FRIZQT__.TTF"), new byte[]{5});
+        write(clientRoot.resolve("EsteriaCatalog.bin"), new byte[]{6});
+        GameDataImporter importer = new GameDataImporter(temp.resolve("store/game"));
+        Path data = importer.linkFolder(clientRoot, "SD card", GameDataImporter.NO_PROGRESS, GameDataImporter.NEVER_CANCELLED).gameDirectory;
+        LinkedClient linked = LinkedClient.forData(data);
+        Path game = data.getParent().getParent().getParent();
+        String base = "/esteria-data/generations/" + data.getParent().getFileName() + "/data/";
+        Set<String> archive = new TreeSet<>();
+        for (LinkedClient.Bind bind : linked.archiveBinds()) archive.add(bind.path);
+        check(!archive.isEmpty() && archive.stream().allMatch(path -> path.startsWith("Data") || path.startsWith("Fonts") || path.equals("EsteriaCatalog.bin")),
+            "archive binds stay in Data, Fonts and catalogs: " + archive);
+        check(archive.contains("EsteriaCatalog.bin") && archive.stream().anyMatch(path -> path.startsWith("Fonts")), "catalogs and fonts are kept");
+        check(linked.binds().stream().anyMatch(bind -> bind.path.equals("Wow.exe")) && !archive.contains("Wow.exe"), "the full binds hold Wow.exe; archive binds do not");
+
+        // The user removes files outside Data: the support bundle saved there, the game's program and a cache folder.
+        Files.delete(clientRoot.resolve("Esteria-support-1795917159220.zip"));
+        Files.delete(clientRoot.resolve("Wow.exe"));
+        Files.delete(clientRoot.resolve("VulkanShaders/cache-1.bin"));
+        Files.delete(clientRoot.resolve("VulkanShaders"));
+        ShaderRunPlan plan = new ShaderRunPlan(game, dir(temp.resolve("shader-tools")), dir(temp.resolve("shader-work")), dir(temp.resolve("shader-helpers")), "a".repeat(40), "enUS");
+        plan.requireLinkedAvailable(GameDataImporter.NEVER_CANCELLED);
+        check(plan.mounts.stream().noneMatch(mount -> mount.destination.endsWith("/Wow.exe") || mount.destination.contains(".zip")
+            || mount.destination.contains("VulkanShaders") || mount.destination.contains("Interface")), "the translator binds only the archives");
+        check(plan.mounts.stream().anyMatch(mount -> mount.linked && (mount.destination.equals(base + "Data") || mount.destination.equals(base + "Data/common.MPQ"))),
+            "the translator still sees Data: " + archive);
+        Path tracer = executable(temp.resolve("runtime/libproot.so")), loader = executable(temp.resolve("runtime/libproot-loader.so"));
+        Path rootfs = dir(temp.resolve("rootfs")), work = dir(temp.resolve("work")), tmp = dir(temp.resolve("tmp")), logs = dir(temp.resolve("logs"));
+        ProotLaunch.create(tracer, loader, rootfs, work, tmp, logs, List.of("/usr/bin/true"), Map.of(), plan.mounts, null, true);
+        List<ProotLaunch.Mount> maps = new ArrayList<>();
+        maps.add(new ProotLaunch.Mount(game, "/esteria-data"));
+        maps.addAll(ProotLaunch.linkedArchiveMounts(data, "/esteria-data/generations/" + data.getParent().getFileName() + "/data"));
+        ProotLaunch.create(tracer, loader, rootfs, work, tmp, logs, List.of("/usr/bin/true"), Map.of(), maps, null, true);
+
+        // The full binds still include the removed paths: PRoot cannot bind them, and the message says which one.
+        List<ProotLaunch.Mount> exact = new ArrayList<>();
+        exact.add(new ProotLaunch.Mount(game, "/esteria-data"));
+        exact.addAll(ProotLaunch.linkedMountsUnchecked(data, "/esteria-data/generations/" + data.getParent().getFileName() + "/data"));
+        try {
+            ProotLaunch.create(tracer, loader, rootfs, work, tmp, logs, List.of("/usr/bin/true"), Map.of(), exact, null, true);
+            throw new AssertionError("a bind of a removed path is refused");
+        } catch (IOException expected) {
+            String message = expected.getMessage();
+            check(message.contains("Esteria-support-1795917159220.zip is missing or was replaced") || message.contains("Wow.exe is missing or was replaced")
+                || message.contains("VulkanShaders"), "the message names the path inside the folder: " + message);
+            check(!message.contains(clientRoot.toString()) && !message.contains("card/WoW"), "the folder's own location stays out: " + message);
+        }
+
+        // A change in Data still stops the archive helpers, with the folder check's own message.
+        Path common = clientRoot.resolve("Data/common.MPQ");
+        FileTime time = Files.getLastModifiedTime(common);
+        Files.setLastModifiedTime(common, FileTime.fromMillis(time.toMillis() + 5000));
+        unavailable(() -> plan.requireLinkedAvailable(GameDataImporter.NEVER_CANCELLED), "Data/common.MPQ was modified");
+        unavailable(() -> ProotLaunch.linkedArchiveMounts(data, "/esteria-data"), "Data/common.MPQ was modified");
+        Files.setLastModifiedTime(common, time);
     }
 
     private static void importsAndOverlaysUnchanged() throws Exception {
