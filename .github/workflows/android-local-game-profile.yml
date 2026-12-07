@@ -184,7 +184,7 @@ jobs:
       actions: read
     env:
       # multi-profile test candidates advance over the published v29 so they can be signed as an in-place update.
-      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/multi-profile' && '51') || '29' }}
+      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/multi-profile' && '52') || '29' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

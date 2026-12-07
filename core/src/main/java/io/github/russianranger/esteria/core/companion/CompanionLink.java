@@ -36,6 +36,20 @@ public final class CompanionLink implements AutoCloseable {
     }
 
     private static final int HELLO_TIMEOUT_MS = 5000, MAX_PENDING_HELLOS = 4, QUEUE_FRAMES = 1024, QUEUE_BYTES = 1 << 20;
+    /**
+     * IPv4 127.0.0.1, where the client's extension connects (as the client reaches the local realm at
+     * 127.0.0.1:3724). Not InetAddress.getLoopbackAddress(): on Android that is IPv6 ::1, which an IPv4
+     * connection never reaches (owner Thor report on v51: the client waited for the app all session).
+     */
+    public static final InetAddress ADDRESS = ipv4Loopback();
+
+    private static InetAddress ipv4Loopback() {
+        try {
+            return InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1});
+        } catch (java.net.UnknownHostException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
     private final ServerSocket server;
     private final String token;
     private final Events events;
@@ -60,7 +74,7 @@ public final class CompanionLink implements AutoCloseable {
     public static CompanionLink open(Events events) throws IOException {
         ServerSocket server = new ServerSocket();
         try {
-            server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 4);
+            server.bind(new InetSocketAddress(ADDRESS, 0), 4);
             CompanionLink link = new CompanionLink(server, CompanionWire.newToken(new SecureRandom()), events);
             link.acceptor.start();
             link.writer.start();
@@ -73,6 +87,9 @@ public final class CompanionLink implements AutoCloseable {
 
     /** The client's two variables. */
     public Map<String, String> environment() { return CompanionWire.environment(server.getLocalPort(), token); }
+
+    /** Where the link listens: always {@link #ADDRESS}. */
+    public InetAddress address() { return server.getInetAddress(); }
 
     public synchronized boolean connected() { return current != null; }
 

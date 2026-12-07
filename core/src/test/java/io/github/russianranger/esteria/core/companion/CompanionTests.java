@@ -88,9 +88,12 @@ public final class CompanionTests {
         }
     }
 
-    /** A stand-in for the client's extension: connects, says hello, sends and reads frames. */
+    /**
+     * A stand-in for the client's extension: connects to IPv4 127.0.0.1 as EsteriaCompanion.cpp does
+     * (INADDR_LOOPBACK), says hello, sends and reads frames.
+     */
     private static Socket client(int port, String hello) throws IOException {
-        Socket socket = new Socket(InetAddress.getLoopbackAddress(), port);
+        Socket socket = new Socket(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), port);
         socket.setSoTimeout(10000);
         if (hello != null) send(socket, CompanionWire.HELLO, hello.getBytes(StandardCharsets.US_ASCII));
         return socket;
@@ -110,6 +113,10 @@ public final class CompanionTests {
             int port = Integer.parseInt(environment.get(CompanionWire.PORT_VARIABLE));
             String token = environment.get(CompanionWire.TOKEN_VARIABLE);
             check(CompanionWire.validToken(token) && port > 0, "endpoint");
+            // Owner Thor report on v51: bound to Android's getLoopbackAddress() (IPv6 ::1), the link was
+            // never reached by the client's IPv4 connection. It must listen on IPv4 127.0.0.1.
+            check(link.address() instanceof java.net.Inet4Address
+                && java.util.Arrays.equals(link.address().getAddress(), new byte[] {127, 0, 0, 1}), "listens on IPv4 127.0.0.1: " + link.address());
             check(!link.connected() && !link.command("hello"), "nothing is queued without a client");
 
             // A connection without this session's hello is closed and counted.
@@ -168,7 +175,7 @@ public final class CompanionTests {
         }
         boolean listening;
         try {
-            new Socket(InetAddress.getLoopbackAddress(), Integer.parseInt(link.environment().get(CompanionWire.PORT_VARIABLE))).close();
+            new Socket(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), Integer.parseInt(link.environment().get(CompanionWire.PORT_VARIABLE))).close();
             listening = true;
         } catch (IOException expected) {
             listening = false;
