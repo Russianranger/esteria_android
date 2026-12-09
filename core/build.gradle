@@ -293,7 +293,7 @@ check.dependsOn profileStoreTest
 tasks.register('buildTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'io.github.russianranger.esteria.core.build.BuildTests'
+    mainClass = 'io.github.russianranger.esteria.core.serverbuild.BuildTests'
     maxHeapSize = '64m'
 }
 check.dependsOn buildTest

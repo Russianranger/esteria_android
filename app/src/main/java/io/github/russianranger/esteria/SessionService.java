@@ -1233,11 +1233,11 @@ public final class SessionService extends Service {
     }
     /** Copies the chosen ZIP into app storage, then imports it file by file against the pinned kit. */
     private void importBuildKit(String kitId,android.net.Uri source)throws IOException {
-        io.github.russianranger.esteria.core.build.KitManifest kit=io.github.russianranger.esteria.build.BuildKits.pinned(this,kitId);
-        io.github.russianranger.esteria.core.build.KitStore store=io.github.russianranger.esteria.build.BuildKits.store(root);
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        io.github.russianranger.esteria.core.serverbuild.KitStore store=io.github.russianranger.esteria.serverbuild.BuildKits.store(root);
         if(store.installed(kit)==null) {
             if(source==null)throw new IOException("Choose the build kit ZIP");
-            Path incoming=io.github.russianranger.esteria.build.BuildKits.incoming(root).resolve("kit.zip");
+            Path incoming=io.github.russianranger.esteria.serverbuild.BuildKits.incoming(root).resolve("kit.zip");
             status="Copying the build kit into app storage…";
             long copied=0;
             try(java.io.InputStream input=getContentResolver().openInputStream(source);OutputStream output=Files.newOutputStream(incoming)) {
@@ -1255,34 +1255,34 @@ public final class SessionService extends Service {
             } finally { Files.deleteIfExists(incoming); }
         }
         status="Installing the build environment…";
-        io.github.russianranger.esteria.build.BuildKits.prepareEnvironment(root,kit,store.installed(kit),this::preparationProgress,cancelled::get);
+        io.github.russianranger.esteria.serverbuild.BuildKits.prepareEnvironment(root,kit,store.installed(kit),this::preparationProgress,cancelled::get);
         status="Build kit ready: "+kit.label+". Open Server builds to build it on this device.";
         log("Build kit imported kit="+kit.kitId+" label="+kit.label);
     }
     private void exportBuildKit(String kitId,android.net.Uri destination)throws IOException {
-        io.github.russianranger.esteria.core.build.KitManifest kit=io.github.russianranger.esteria.build.BuildKits.pinned(this,kitId);
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
         if(destination==null)throw new IOException("Choose where to save the build kit");
         try(OutputStream output=getContentResolver().openOutputStream(destination,"w")) {
             if(output==null)throw new IOException("The chosen file cannot be written");
-            io.github.russianranger.esteria.build.BuildKits.store(root).exportZip(kit,output,
+            io.github.russianranger.esteria.serverbuild.BuildKits.store(root).exportZip(kit,output,
                 (phase,name,done,total)->status="Saving the build kit… "+(done>>20)+" of "+(total>>20)+" MB",cancelled::get);
         }
         status="Build kit saved: "+kit.label+". Import that ZIP to restore it without a download.";
         log("Build kit exported kit="+kit.kitId);
     }
     private void buildServer(String kitId)throws IOException {
-        io.github.russianranger.esteria.core.build.KitManifest kit=io.github.russianranger.esteria.build.BuildKits.pinned(this,kitId);
-        log("Server build began kit="+kit.kitId+" label="+kit.label+" maxWorkers="+io.github.russianranger.esteria.build.ServerBuild.maxWorkers(this)
-            +" cores="+io.github.russianranger.esteria.build.ServerBuild.cores());
-        io.github.russianranger.esteria.build.ServerBuild.Result result=io.github.russianranger.esteria.build.ServerBuild.run(this,root,kit,
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        log("Server build began kit="+kit.kitId+" label="+kit.label+" maxWorkers="+io.github.russianranger.esteria.serverbuild.ServerBuild.maxWorkers(this)
+            +" cores="+io.github.russianranger.esteria.serverbuild.ServerBuild.cores());
+        io.github.russianranger.esteria.serverbuild.ServerBuild.Result result=io.github.russianranger.esteria.serverbuild.ServerBuild.run(this,root,kit,
             (phase,line,done,total)->status="Building "+kit.label+"…\n"+line,cancelled::get);
         status=result.summary;
         log("Server build finished kit="+kit.kitId+" receipt="+result.receipt.getFileName()+" summary="+result.summary);
     }
     private void resetBuild(String kitId)throws IOException {
-        io.github.russianranger.esteria.core.build.KitManifest kit=io.github.russianranger.esteria.build.BuildKits.pinned(this,kitId);
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
         status="Removing the build folder…";
-        io.github.russianranger.esteria.build.ServerBuild.startOver(root,kit);
+        io.github.russianranger.esteria.serverbuild.ServerBuild.startOver(root,kit);
         status="The next build of "+kit.label+" starts from the pristine source.";
         log("Server build folder removed kit="+kit.kitId);
     }
@@ -1772,7 +1772,7 @@ public final class SessionService extends Service {
         for(java.util.Map.Entry<String,String> fact:CompanionHub.facts().entrySet())facts.put("game.companion."+fact.getKey(),fact.getValue());
         facts.put("runtime.prootSeccompAcceleration.nextStart",Boolean.toString(ProotProcess.seccompAcceleration(this)));
         io.github.russianranger.esteria.runtime.ServerSettingsStore.supportFacts(this,facts);
-        io.github.russianranger.esteria.build.ServerBuild.supportFacts(this,root,facts);
+        io.github.russianranger.esteria.serverbuild.ServerBuild.supportFacts(this,root,facts);
         // Whether the active profile's configuration can be read for server settings (no path, no values).
         try{facts.put("server.settings.configurationReadable",Boolean.toString(
             io.github.russianranger.esteria.runtime.ServerSettingsStore.configurations(this,activeProfile)!=null));}

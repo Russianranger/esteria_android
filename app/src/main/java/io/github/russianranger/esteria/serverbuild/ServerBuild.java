@@ -1,0 +1,557 @@
+package io.github.russianranger.esteria.serverbuild;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
+import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
+import io.github.russianranger.esteria.core.serverbuild.BuildSlots;
+import io.github.russianranger.esteria.core.serverbuild.BuildText;
+import io.github.russianranger.esteria.core.serverbuild.KitManifest;
+import io.github.russianranger.esteria.core.serverbuild.ProcessTree;
+import io.github.russianranger.esteria.core.serverbuild.WorkerGovernor;
+import io.github.russianranger.esteria.core.runtime.install.RuntimeWork;
+import io.github.russianranger.esteria.core.runtime.process.OwnedProcess;
+import io.github.russianranger.esteria.core.runtime.process.ProotLaunch;
+import io.github.russianranger.esteria.runtime.ProotProcess;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * Builds a kit's server on the device: the kit's pinned build environment as a PRoot root, the
+ * kit mounted read-only in practice at /azm-kit, and the app's guest script running each step in
+ * /work. Every step is resumable; during the compile the "Max allowed workers" governor samples
+ * memory every second and moves the worker count (see {@link WorkerGovernor}). The build never
+ * uses the network: the kit carries the source and every download the recipe needs.
+ */
+public final class ServerBuild {
+    public static final String PREFERENCES = "server-builds", MAX_WORKERS = "maxWorkers";
+    private static final int TIMELINE_LIMIT = 2000;
+    private static final long JOB_WINDOW_MILLIS = 10 * 60_000;
+
+    /** What a finished build produced and measured. */
+    public static final class Result {
+        public final Path receipt;
+        public final String summary;
+        Result(Path receipt, String summary) { this.receipt = receipt; this.summary = summary; }
+    }
+
+    private ServerBuild() { }
+
+    public static int cores() { return Math.max(1, Runtime.getRuntime().availableProcessors()); }
+
+    public static int suggestedMax(Context context) {
+        ActivityManager.MemoryInfo memory = memory(context);
+        return WorkerGovernor.suggestedMax(cores(), memory.totalMem, memory.threshold);
+    }
+
+    /** The person's "Max allowed workers" (1 to the number of cores); the suggestion until they choose. */
+    public static int maxWorkers(Context context) {
+        int value = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getInt(MAX_WORKERS, 0);
+        if (value < 1) value = suggestedMax(context);
+        return Math.max(1, Math.min(cores(), value));
+    }
+
+    public static void setMaxWorkers(Context context, int value) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .putInt(MAX_WORKERS, Math.max(1, Math.min(cores(), value))).apply();
+    }
+
+    public static Path folder(Path root, KitManifest kit) { return root.resolve("builds").resolve(kit.kitId); }
+
+    /** The kit's build journal, with a build Android stopped marked as such. */
+    public static BuildJournal journal(Path root, KitManifest kit, boolean buildActiveHere) {
+        try {
+            Path file = folder(root, kit).resolve("journal.json");
+            BuildJournal journal = BuildJournal.read(file);
+            if (!buildActiveHere && journal.recoverAfterRestart()) journal.write(file);
+            return journal;
+        } catch (IOException unreadable) {
+            BuildJournal empty = new BuildJournal();
+            empty.result = "journal unreadable: " + unreadable.getMessage();
+            return empty;
+        }
+    }
+
+    /** Removes the kit's build folder (sources, objects, stage); receipts are kept. */
+    public static void startOver(Path root, KitManifest kit) throws IOException {
+        Path folder = folder(root, kit);
+        for (String name : new String[]{"work", "sessions", "journal.json", "timeline.tsv"}) delete(folder.resolve(name));
+    }
+
+    public static Result run(Context context, Path root, KitManifest kit, RuntimeWork.Progress progress,
+            RuntimeWork.Cancellation cancelled) throws IOException {
+        BuildStatus status = BuildStatus.CURRENT;
+        Path kitFolder = BuildKits.store(root).installed(kit);
+        if (kitFolder == null) throw new IOException("Import the build kit first (Server builds → Import build kit)");
+        status.begin(kit.label);
+        try {
+            status.step("Preparing the build environment");
+            BuildKits.prepareEnvironment(root, kit, kitFolder, progress, cancelled);
+            Path folder = Files.createDirectories(folder(root, kit));
+            Path work = Files.createDirectories(folder.resolve("work"));
+            Path journalFile = folder.resolve("journal.json");
+            BuildJournal journal = BuildJournal.read(journalFile);
+            journal.recoverAfterRestart();
+            // Android ended the last compile: resume it one worker lower than it had.
+            boolean resumedAfterKill = "stopped by Android".equals(journal.result) && journal.lastAllowed > 0;
+            if (!kit.kitId.equals(journal.kitId)) {
+                journal = new BuildJournal();
+                journal.kitId = kit.kitId;
+                journal.label = kit.label;
+                journal.createdAt = System.currentTimeMillis();
+            }
+            int max = maxWorkers(context);
+            journal.maxWorkers = max;
+            journal.result = "";
+            journal.write(journalFile);
+            BuildKits.installGuestScripts(context, work.resolve(".azm/bin"));
+            Measurements measured = new Measurements();
+            for (BuildJournal.Step step = journal.next(); step != null; step = journal.next()) {
+                runStep(context, root, kit, kitFolder, folder, work, journal, journalFile, step, max,
+                    resumedAfterKill && step == BuildJournal.Step.COMPILE, measured, progress, cancelled);
+                resumedAfterKill = false;
+            }
+            Path receipt = receipt(context, kit, folder, work, journal, measured);
+            journal.result = "built in " + BuildText.duration(journal.totalMillis());
+            journal.write(journalFile);
+            String summary = kit.label + " built on this device in " + BuildText.duration(journal.totalMillis())
+                + (measured.minAvailable < Long.MAX_VALUE ? " · lowest free memory " + BuildText.gib(measured.minAvailable) : "")
+                + (measured.requeues > 0 ? " · " + measured.requeues + " job(s) requeued" : "");
+            status.done(summary);
+            return new Result(receipt, summary);
+        } catch (IOException | RuntimeException failure) {
+            status.failed(failure.getMessage());
+            throw failure;
+        } finally {
+            status.end();
+        }
+    }
+
+    /** Peak and timeline measurements of the compile, for the receipt. */
+    static final class Measurements {
+        long minAvailable = Long.MAX_VALUE, peakBuildBytes, peakJobBytes, memTotal;
+        int requeues, peakAllowed;
+        final List<String> timeline = new ArrayList<>();
+    }
+
+    private static void runStep(Context context, Path root, KitManifest kit, Path kitFolder, Path folder, Path work,
+            BuildJournal journal, Path journalFile, BuildJournal.Step step, int max, boolean resumedAfterKill,
+            Measurements measured, RuntimeWork.Progress progress, RuntimeWork.Cancellation cancelled) throws IOException {
+        BuildStatus status = BuildStatus.CURRENT;
+        BuildJournal.StepRecord record = journal.steps.get(step);
+        record.status = "running";
+        record.attempts++;
+        record.detail = "";
+        journal.running = true;
+        journal.write(journalFile);
+        status.step(step.label);
+        Path session = newSession(folder, step);
+        Map<String, String> environment = new TreeMap<>();
+        environment.put("AZM_KIT", BuildKits.KIT_MOUNT);
+        environment.put("AZM_JOBS", Integer.toString(max));
+        environment.put("AZM_GOVERNED", "1");
+        List<ProotLaunch.Mount> mounts = Collections.singletonList(new ProotLaunch.Mount(kitFolder, BuildKits.KIT_MOUNT));
+        BuildSlots slots = new BuildSlots(work.resolve(".azm/slots"));
+        Governor governor = null;
+        if (step == BuildJournal.Step.COMPILE) {
+            WorkerGovernor policy = resumedAfterKill && journal.lastAllowed > 0
+                ? WorkerGovernor.resumed(max, journal.lastAllowed) : new WorkerGovernor(max);
+            slots.prepare(policy.allowed());
+            governor = new Governor(context, policy, slots, journal, journalFile, measured, folder.resolve("timeline.tsv"));
+        }
+        long began = SystemClock.elapsedRealtime();
+        OwnedProcess process = ProotProcess.start(context, BuildKits.environmentInstaller(root), BuildKits.environmentPlan(kit),
+            work, session, java.util.Arrays.asList("/bin/sh", "/work/.azm/bin/azm-build", step.id), environment, mounts, null);
+        LogTail stdout = new LogTail(session.resolve("logs/stdout.log"));
+        if (governor != null) governor.start();
+        boolean stopped = false;
+        try {
+            while (process.isAlive()) {
+                if (cancelled != null && cancelled.isCancelled()) {
+                    stopped = true;
+                    break;
+                }
+                for (String line : stdout.lines()) {
+                    long[] ninja = BuildText.ninjaProgress(line);
+                    if (ninja != null) status.progress(ninja[0], ninja[1], BuildText.ninjaWhat(line));
+                    else if (line.startsWith("azm: ")) status.detail(line.substring(5));
+                }
+                status.elapsed(SystemClock.elapsedRealtime() - began + record.millis);
+                if (progress != null) progress.update("server-build-" + step.id, status.progressLine(), status.finished, status.total);
+                sleep(500);
+            }
+            if (stopped) {
+                slots.stop();
+                if (governor != null) governor.stopAllJobs();
+                process.stop(Duration.ofSeconds(20));
+            }
+        } catch (IOException | RuntimeException error) {
+            if (process.isAlive()) try { slots.stop(); process.stop(Duration.ofSeconds(20)); } catch (IOException cleanup) { error.addSuppressed(cleanup); }
+            record.status = "failed";
+            record.detail = String.valueOf(error.getMessage());
+            journal.running = false;
+            journal.write(journalFile);
+            throw error;
+        } finally {
+            if (governor != null) governor.finish();
+            record.millis += SystemClock.elapsedRealtime() - began;
+        }
+        for (String line : stdout.lines()) {
+            long[] ninja = BuildText.ninjaProgress(line);
+            if (ninja != null) status.progress(ninja[0], ninja[1], BuildText.ninjaWhat(line));
+        }
+        journal.running = false;
+        if (stopped) {
+            record.status = "stopped";
+            journal.result = "stopped";
+            journal.write(journalFile);
+            throw new RuntimeWork.CancelledException();
+        }
+        int exit = process.exitCode();
+        if (exit != 0) {
+            record.status = "failed";
+            record.detail = failureText(session, exit);
+            journal.result = step.label + " failed";
+            journal.write(journalFile);
+            throw new IOException(step.label + " failed: " + record.detail);
+        }
+        record.status = "done";
+        journal.write(journalFile);
+        pruneSessions(folder.resolve("sessions"), 12);
+    }
+
+    /**
+     * The governor's sampling loop for one compile: memory from /proc/meminfo and Android, the jobs
+     * holding slots from the slot folder, their memory from /proc, then the decision applied to
+     * the slot folder (and a requeue, when memory drops sharply).
+     */
+    private static final class Governor implements Runnable {
+        private final Context context;
+        private final WorkerGovernor policy;
+        private final BuildSlots slots;
+        private final BuildJournal journal;
+        private final Path journalFile, timeline;
+        private final Measurements measured;
+        private final long pageBytes;
+        private final Deque<long[]> largestJobs = new ArrayDeque<>();
+        private final Map<Long, Long> launcherStarts = new HashMap<>();
+        private volatile boolean running = true;
+        private Thread thread;
+        private long threshold, thresholdAt = Long.MIN_VALUE, journalAt;
+        private final long began = SystemClock.elapsedRealtime();
+
+        Governor(Context context, WorkerGovernor policy, BuildSlots slots, BuildJournal journal, Path journalFile,
+                Measurements measured, Path timeline) {
+            this.context = context; this.policy = policy; this.slots = slots; this.journal = journal;
+            this.journalFile = journalFile; this.measured = measured; this.timeline = timeline;
+            long page = Os.sysconf(OsConstants._SC_PAGESIZE);
+            this.pageBytes = page > 0 ? page : 4096;
+        }
+
+        void start() {
+            thread = new Thread(this, "azm-worker-governor");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        void finish() {
+            running = false;
+            if (thread != null) {
+                thread.interrupt();
+                try { thread.join(3000); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            }
+        }
+
+        @Override public void run() {
+            BuildStatus status = BuildStatus.CURRENT;
+            status.workers(policy.allowed(), policy.max(), WorkerGovernor.display(policy.allowed(), policy.max(), policy.state()), 0);
+            while (running) {
+                try {
+                    tick(status);
+                } catch (IOException | RuntimeException error) {
+                    status.detail("Worker governor: " + error.getMessage());
+                }
+                try { Thread.sleep(1000); } catch (InterruptedException interrupted) { return; }
+            }
+        }
+
+        private void tick(BuildStatus status) throws IOException {
+            long now = SystemClock.elapsedRealtime();
+            int setting = maxWorkers(context);
+            if (setting != policy.max()) policy.setMax(setting);
+            long[] memory = BuildText.memInfo(new String(Files.readAllBytes(Paths.get("/proc/meminfo")), StandardCharsets.US_ASCII));
+            if (memory == null) return;
+            if (thresholdAt == Long.MIN_VALUE || now - thresholdAt > 10_000) { threshold = memory(context).threshold; thresholdAt = now; }
+            List<BuildSlots.Job> jobs = slots.jobs();
+            ProcessTree tree = ProcessTree.read(Paths.get("/proc"), pageBytes);
+            long[] jobBytes = new long[jobs.size()];
+            long total = 0, largest = 0;
+            for (int i = 0; i < jobs.size(); i++) {
+                jobBytes[i] = tree.treeBytes(jobs.get(i).launcherPid);
+                total += jobBytes[i];
+                largest = Math.max(largest, jobBytes[i]);
+            }
+            largestJobs.addLast(new long[]{now, largest});
+            while (!largestJobs.isEmpty() && now - largestJobs.peekFirst()[0] > JOB_WINDOW_MILLIS) largestJobs.removeFirst();
+            long recentLargest = 0;
+            for (long[] item : largestJobs) recentLargest = Math.max(recentLargest, item[1]);
+            WorkerGovernor.Decision decision = policy.update(new WorkerGovernor.Sample(now, memory[0], memory[1], threshold,
+                recentLargest, jobBytes));
+            if (decision.changed || slots.allowed() != decision.allowed) slots.setAllowed(decision.allowed);
+            if (decision.requeueNewest && !jobs.isEmpty()) requeue(jobs.get(jobs.size() - 1), tree);
+            measured.memTotal = memory[0];
+            measured.minAvailable = Math.min(measured.minAvailable, memory[1]);
+            measured.peakBuildBytes = Math.max(measured.peakBuildBytes, total);
+            measured.peakJobBytes = Math.max(measured.peakJobBytes, largest);
+            measured.peakAllowed = Math.max(measured.peakAllowed, decision.allowed);
+            if (decision.changed || decision.requeueNewest) {
+                String row = String.format(Locale.ROOT, "%d\t%d\t%d\t%s\t%d\t%d%s", (now - began) / 1000, decision.allowed,
+                    jobs.size(), decision.state.name(), memory[1] >> 20, total >> 20, decision.requeueNewest ? "\trequeue" : "");
+                if (measured.timeline.size() < TIMELINE_LIMIT) measured.timeline.add(row);
+                try { Files.write(timeline, (row + "\n").getBytes(StandardCharsets.UTF_8),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND); }
+                catch (IOException ignored) { /* the timeline is evidence only */ }
+            }
+            journal.lastAllowed = decision.allowed;
+            if (now - journalAt > 10_000) {
+                journalAt = now;
+                journal.write(journalFile);
+            }
+            status.workers(decision.allowed, decision.max, decision.display(), jobs.size());
+            status.memory(memory[1], total, slots.requeued());
+        }
+
+        /** Stops the newest job's compiler or linker; its launcher gives the slot back and runs it again. */
+        private void requeue(BuildSlots.Job job, ProcessTree tree) throws IOException {
+            ProcessTree.Process launcher = tree.get(job.launcherPid);
+            if (launcher == null) return;
+            Long known = launcherStarts.putIfAbsent(launcher.pid, launcher.startTicks);
+            if (known != null && known != launcher.startTicks) return; // the id now belongs to another process
+            slots.requeue(job.slot);
+            for (ProcessTree.Process child : tree.descendants(launcher.pid)) android.os.Process.sendSignal((int) child.pid, OsConstants.SIGKILL);
+            measured.requeues++;
+            BuildStatus.CURRENT.detail("Memory dropped sharply: the newest job was stopped and requeued");
+        }
+
+        /** On a stop: every running job's processes end now; waiting jobs see the stop marker. */
+        void stopAllJobs() {
+            try {
+                ProcessTree tree = ProcessTree.read(Paths.get("/proc"), pageBytes);
+                for (BuildSlots.Job job : slots.jobs())
+                    for (ProcessTree.Process child : tree.descendants(job.launcherPid))
+                        android.os.Process.sendSignal((int) child.pid, OsConstants.SIGKILL);
+            } catch (IOException | RuntimeException ignored) {
+                // The PRoot stop below ends what remains.
+            }
+        }
+    }
+
+    /** New complete lines of a growing log, read from where the last call stopped. */
+    private static final class LogTail {
+        private final Path file;
+        private long offset;
+        private final StringBuilder partial = new StringBuilder();
+        LogTail(Path file) { this.file = file; }
+        List<String> lines() {
+            List<String> lines = new ArrayList<>();
+            try (RandomAccessFile input = new RandomAccessFile(file.toFile(), "r")) {
+                long length = input.length();
+                if (length < offset) offset = 0;
+                long available = Math.min(length - offset, 4L << 20);
+                if (available <= 0) return lines;
+                byte[] bytes = new byte[(int) available];
+                input.seek(offset);
+                input.readFully(bytes);
+                offset += available;
+                partial.append(new String(bytes, StandardCharsets.UTF_8));
+                int start = 0;
+                for (int newline; (newline = partial.indexOf("\n", start)) >= 0; start = newline + 1)
+                    lines.add(partial.substring(start, newline).replace("\r", ""));
+                partial.delete(0, start);
+                if (partial.length() > 65536) partial.setLength(0);
+            } catch (IOException notYet) {
+                // The log appears once the process writes.
+            }
+            return lines;
+        }
+    }
+
+    /** The lines that explain a failed step: ninja's FAILED block or the script's error, and the tail of stderr. */
+    private static String failureText(Path session, int exit) {
+        List<String> out = tail(session.resolve("logs/stdout.log"), 400);
+        StringBuilder text = new StringBuilder();
+        int failed = -1;
+        for (int i = 0; i < out.size(); i++) if (out.get(i).startsWith("FAILED:") || out.get(i).startsWith("azm: error:")) failed = i;
+        if (failed >= 0) for (int i = failed; i < Math.min(out.size(), failed + 8); i++) text.append(out.get(i)).append('\n');
+        List<String> err = tail(session.resolve("logs/stderr.log"), 6);
+        for (String line : err) text.append(line).append('\n');
+        String result = text.toString().trim();
+        if (result.isEmpty()) result = "exit " + exit;
+        return result.length() > 900 ? result.substring(result.length() - 900) : result;
+    }
+
+    private static List<String> tail(Path file, int lines) {
+        try (RandomAccessFile input = new RandomAccessFile(file.toFile(), "r")) {
+            long length = input.length(), start = Math.max(0, length - 256 * 1024);
+            byte[] bytes = new byte[(int) (length - start)];
+            input.seek(start);
+            input.readFully(bytes);
+            String[] all = new String(bytes, StandardCharsets.UTF_8).split("\n");
+            List<String> result = new ArrayList<>();
+            for (int i = Math.max(0, all.length - lines); i < all.length; i++) result.add(all[i]);
+            return result;
+        } catch (IOException missing) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static Path receipt(Context context, KitManifest kit, Path folder, Path work, BuildJournal journal, Measurements measured)
+            throws IOException {
+        Path receipts = Files.createDirectories(folder.resolve("receipts"));
+        StringBuilder outputs = new StringBuilder();
+        Path sums = work.resolve(".azm/outputs.sha256");
+        if (Files.isRegularFile(sums, LinkOption.NOFOLLOW_LINKS)) {
+            for (String line : new String(Files.readAllBytes(sums), StandardCharsets.UTF_8).split("\n")) {
+                String[] parts = line.trim().split("\\s+", 2);
+                if (parts.length != 2 || !parts[0].matches("[0-9a-f]{64}")) continue;
+                outputs.append(outputs.length() == 0 ? "" : ",\n    ").append("{\"path\": ").append(BuildText.json(parts[1]))
+                    .append(", \"sha256\": \"").append(parts[0]).append("\"}");
+            }
+        }
+        StringBuilder steps = new StringBuilder();
+        for (Map.Entry<BuildJournal.Step, BuildJournal.StepRecord> item : journal.steps.entrySet())
+            steps.append(steps.length() == 0 ? "" : ", ").append(BuildText.json(item.getKey().id)).append(": ")
+                .append(item.getValue().millis);
+        StringBuilder timeline = new StringBuilder();
+        for (String row : measured.timeline) timeline.append(timeline.length() == 0 ? "" : ",\n    ").append(BuildText.json(row));
+        String text = "{\n  \"formatVersion\": 1,\n  \"scope\": \"azerrothmulti-on-device-server-build\",\n"
+            + "  \"kitId\": \"" + kit.kitId + "\",\n  \"label\": " + BuildText.json(kit.label) + ",\n"
+            + "  \"serverCommit\": \"" + kit.serverCommit + "\",\n"
+            + "  \"environmentArchiveSha256\": \"" + kit.environment.archiveSha256 + "\",\n"
+            + "  \"device\": {\"model\": " + BuildText.json(Build.MANUFACTURER + " " + Build.MODEL) + ", \"cores\": " + cores()
+            + ", \"memTotalBytes\": " + measured.memTotal + ", \"sdk\": " + Build.VERSION.SDK_INT + "},\n"
+            + "  \"maxWorkers\": " + journal.maxWorkers + ",\n  \"peakAllowedWorkers\": " + measured.peakAllowed + ",\n"
+            + "  \"stepMillis\": {" + steps + "},\n  \"totalMillis\": " + journal.totalMillis() + ",\n"
+            + "  \"interruptions\": " + journal.interruptions + ",\n  \"requeues\": " + measured.requeues + ",\n"
+            + "  \"lowestAvailableBytes\": " + (measured.minAvailable == Long.MAX_VALUE ? -1 : measured.minAvailable) + ",\n"
+            + "  \"peakBuildBytes\": " + measured.peakBuildBytes + ",\n  \"peakJobBytes\": " + measured.peakJobBytes + ",\n"
+            + "  \"workerTimeline\": [\n    " + timeline + "\n  ],\n"
+            + "  \"workerTimelineColumns\": \"seconds, allowed, running, state, availableMiB, jobsMiB[, requeue]\",\n"
+            + "  \"outputs\": [\n    " + outputs + "\n  ],\n"
+            + "  \"networkUsed\": false,\n  \"gameplayQualified\": false\n}\n";
+        Path receipt = receipts.resolve(System.currentTimeMillis() + ".json");
+        Files.write(receipt, text.getBytes(StandardCharsets.UTF_8));
+        return receipt;
+    }
+
+    private static Path newSession(Path folder, BuildJournal.Step step) throws IOException {
+        Path sessions = Files.createDirectories(folder.resolve("sessions"));
+        return Files.createDirectory(sessions.resolve(System.currentTimeMillis() + "-" + step.id),
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+    }
+
+    private static void pruneSessions(Path sessions, int keep) {
+        List<Path> all = new ArrayList<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(sessions)) { for (Path entry : entries) all.add(entry); }
+        catch (IOException ignored) { return; }
+        Collections.sort(all);
+        for (int i = 0; i < all.size() - keep; i++) try { delete(all.get(i)); } catch (IOException ignored) { /* best effort */ }
+    }
+
+    /** The newest receipt's text, or null. */
+    public static String latestReceipt(Path root, KitManifest kit) {
+        Path receipts = folder(root, kit).resolve("receipts");
+        List<Path> all = new ArrayList<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(receipts, "*.json")) { for (Path entry : entries) all.add(entry); }
+        catch (IOException none) { return null; }
+        if (all.isEmpty()) return null;
+        Collections.sort(all);
+        try { return new String(Files.readAllBytes(all.get(all.size() - 1)), StandardCharsets.UTF_8); }
+        catch (IOException unreadable) { return null; }
+    }
+
+    /**
+     * Build evidence for the support bundle, bounded: each pinned kit's state, journal, newest receipt,
+     * worker timeline and the tails of the newest step's logs. Paths inside the app only.
+     */
+    public static void supportFacts(Context context, Path root, Map<String, String> facts) {
+        try {
+            facts.put("build.cores", Integer.toString(cores()));
+            facts.put("build.maxWorkers", Integer.toString(maxWorkers(context)));
+            facts.put("build.suggestedMaxWorkers", Integer.toString(suggestedMax(context)));
+            for (KitManifest kit : BuildKits.pinned(context)) {
+                String prefix = "build." + kit.kit + ".";
+                facts.put(prefix + "kitId", kit.kitId);
+                facts.put(prefix + "label", kit.label);
+                facts.put(prefix + "imported", Boolean.toString(BuildKits.store(root).installed(kit) != null));
+                Path folder = folder(root, kit);
+                facts.put(prefix + "journal", bounded(folder.resolve("journal.json"), 8000));
+                String receipt = latestReceipt(root, kit);
+                // Support facts keep 8 KB each: the receipt's head, and the newest worker changes.
+                if (receipt != null) facts.put(prefix + "receipt", receipt.length() > 8000 ? receipt.substring(0, 8000) : receipt);
+                facts.put(prefix + "timeline", String.join("\n", tail(folder.resolve("timeline.tsv"), 60)));
+                List<Path> sessions = new ArrayList<>();
+                try (DirectoryStream<Path> entries = Files.newDirectoryStream(folder.resolve("sessions"))) { for (Path entry : entries) sessions.add(entry); }
+                catch (IOException none) { /* no build yet */ }
+                Collections.sort(sessions);
+                if (!sessions.isEmpty()) {
+                    Path newest = sessions.get(sessions.size() - 1);
+                    facts.put(prefix + "lastStep", newest.getFileName().toString());
+                    facts.put(prefix + "lastStep.stdoutTail", String.join("\n", tail(newest.resolve("logs/stdout.log"), 60)));
+                    facts.put(prefix + "lastStep.stderrTail", String.join("\n", tail(newest.resolve("logs/stderr.log"), 30)));
+                }
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            facts.put("build.inspection", "unavailable: " + unreadable.getMessage());
+        }
+    }
+
+    private static String bounded(Path file, int maximum) {
+        try {
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return "none";
+            byte[] bytes = Files.readAllBytes(file);
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            return text.length() > maximum ? text.substring(0, maximum) : text;
+        } catch (IOException unreadable) { return "unreadable"; }
+    }
+
+    static ActivityManager.MemoryInfo memory(Context context) {
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        if (manager != null) manager.getMemoryInfo(info);
+        return info;
+    }
+
+    static void delete(Path path) throws IOException {
+        if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(path)) { for (Path entry : entries) delete(entry); }
+        }
+        Files.deleteIfExists(path);
+    }
+
+    private static void sleep(long millis) throws IOException {
+        try { Thread.sleep(millis); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IOException("Build interrupted", interrupted); }
+    }
+}

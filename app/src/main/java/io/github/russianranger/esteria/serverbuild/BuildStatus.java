@@ -1,0 +1,58 @@
+package io.github.russianranger.esteria.serverbuild;
+
+import android.os.SystemClock;
+import io.github.russianranger.esteria.core.serverbuild.BuildText;
+
+/** The running build as the screens show it; written by the build, read by the UI. */
+public final class BuildStatus {
+    public static final BuildStatus CURRENT = new BuildStatus();
+
+    public volatile boolean active;
+    public volatile String label = "", step = "", what = "", detail = "", workers = "", outcome = "";
+    public volatile long finished, total, elapsedMillis, availableBytes, buildBytes, startedAt;
+    public volatile int allowed, max, running, requeues;
+
+    void begin(String label) {
+        this.label = label;
+        step = what = detail = workers = outcome = "";
+        finished = total = elapsedMillis = availableBytes = buildBytes = 0;
+        allowed = max = running = requeues = 0;
+        startedAt = SystemClock.elapsedRealtime();
+        active = true;
+    }
+    void step(String step) { this.step = step; what = ""; finished = total = 0; }
+    void progress(long finished, long total, String what) { this.finished = finished; this.total = total; this.what = what; }
+    void detail(String detail) { this.detail = detail; }
+    void elapsed(long millis) { elapsedMillis = millis; }
+    void workers(int allowed, int max, String display, int running) { this.allowed = allowed; this.max = max; workers = display; this.running = running; }
+    void memory(long available, long build, int requeues) { availableBytes = available; buildBytes = build; this.requeues = requeues; }
+    void done(String summary) { outcome = summary; }
+    void failed(String reason) { outcome = reason == null ? "The build stopped" : reason; }
+    void end() { active = false; workers = ""; }
+
+    /** "[1234/5678] Building CXX Player.cpp.o" while compiling, otherwise the step. */
+    public String progressLine() {
+        if (total > 0) return "[" + finished + "/" + total + "] " + what;
+        return detail;
+    }
+
+    /** Several lines for the build screen. */
+    public String describe() {
+        if (!active) return outcome;
+        StringBuilder text = new StringBuilder(label).append('\n').append(step);
+        if (elapsedMillis > 0) text.append(" · ").append(BuildText.duration(elapsedMillis));
+        if (total > 0) {
+            text.append(String.format(java.util.Locale.ROOT, "\n%d of %d (%d%%)", finished, total, finished * 100 / total));
+            if (!what.isEmpty()) text.append("\n").append(what);
+        }
+        if (!workers.isEmpty()) {
+            text.append('\n').append(workers);
+            if (running > 0) text.append(" · ").append(running).append(" running");
+        }
+        if (availableBytes > 0) text.append("\nFree memory ").append(BuildText.gib(availableBytes))
+            .append(" · build jobs ").append(BuildText.gib(buildBytes));
+        if (requeues > 0) text.append(" · requeued ").append(requeues);
+        if (!detail.isEmpty() && total == 0) text.append('\n').append(detail);
+        return text.toString();
+    }
+}
