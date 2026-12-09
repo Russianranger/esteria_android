@@ -98,3 +98,37 @@ unchanged.
 
 Host tests, CI, an emulator and the Thor are recorded as separate evidence. A compile that
 finishes is not gameplay evidence.
+
+## Phase 1: what is built
+
+- **Build kit** (`tools/build_kit.py`, `azerrothmulti-build-kit.yml`): the build environment
+  (`runtime/build-environment/`: the runtime's Ubuntu 24.04 base and snapshot, binary packages
+  only, plus gcc/g++ 13, CMake, Ninja, ccache, patch and the -dev packages of the runtime's
+  libraries, and the no-network library), the pristine compile subset of EsteriaWoW `ccb64f09`
+  and LuaEngine `58d76521` streamed out of git, the six pinned patches, Lua 5.2.4 (the one
+  download this configuration declares and uses, checked against the source's own SHA-256), and
+  the recipe as plain files. `kit.json` pins every file. CI uploads the kit and then builds the
+  server from the kit alone with the app's guest scripts in a container with no network (the
+  test bench), checks the patched tree equals CI's git-applied checkout, and checks the
+  no-network library catches a CMake download.
+- **Guest scripts** (`app/src/main/assets/build-kit/guest/`, shipped in the APK): `azm-build`
+  (prepare, configure, compile, install, check, measure; each resumable), `azm-slot` (the
+  compiler and linker launcher: worker slots, requeue), `azm-revision` (AzerothCore's git
+  revision answers from the pin).
+- **In the app**: Setup → Server · "Server builds" (`BuildActivity`): import or export the kit
+  (a ZIP; the app checks every file against the pinned kit.json and downloads nothing), where to
+  get the kit (the CI run's link), the downloads the source declares, Max allowed workers, Build /
+  Resume / Stop / Start over, Measure workers 1–4, Use this build for the Esteria profile / Use the
+  bundled server, and the banner to stop all background activity while building. Builds and
+  measurements are busy operations of the foreground service (special use), so nothing else runs
+  beside them. Receipts, measurements, the worker timeline and log tails go into support bundles.
+- **Max allowed workers** (`core/.../serverbuild/WorkerGovernor`): see revision 11 above;
+  memory is read from /proc/meminfo and Android's low-memory threshold every second, each job's
+  memory from /proc (its launcher's process tree).
+- **No network**: the kit provides every download the recipe uses, the environment has no
+  resolver, and `azm-nonet.so` (preloaded in every step) refuses lookups and connections off the
+  device and records them; a failed step names what it tried to reach.
+
+Still open in Phase 1: the device run itself (import, build, measure on the Thor) and the
+comparison with Trasc's build on the same device; a PRoot-level connect block (the preload does
+not cover statically linked programs).
