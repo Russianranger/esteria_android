@@ -136,13 +136,19 @@ public final class EsteriaProfileSetup {
         return file.sha256;
     }
 
-    /** Read-only guest views of the installed programs and content. */
+    /**
+     * Read-only guest views of the installed programs and content. When the person chose the server
+     * built on this device (Server builds), its programs folder stands in for the bundled programs;
+     * the bundled runtime stays installed underneath.
+     */
     public List<ProotLaunch.Mount> serverMounts() throws IOException {
         List<ProotLaunch.Mount> mounts = new ArrayList<>();
         for (Component component : new Component[]{Component.PROGRAMS, Component.CONTENT}) {
             Path installed = current(component);
             if (installed == null) throw new IOException("Prepare the Esteria profile runtimes first");
-            mounts.add(new ProotLaunch.Mount(installed, component.guestMount));
+            Path built = component == Component.PROGRAMS
+                ? io.github.russianranger.esteria.serverbuild.ServerBuild.programsOverride(root, serverRevision) : null;
+            mounts.add(new ProotLaunch.Mount(built != null ? built : installed, component.guestMount));
         }
         return Collections.unmodifiableList(mounts);
     }

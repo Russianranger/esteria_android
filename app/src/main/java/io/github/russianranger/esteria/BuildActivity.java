@@ -49,11 +49,13 @@ public final class BuildActivity extends Activity {
     private Path root;
     private Typeface display;
     private TextView banner, kitState, workers, live, serviceStatus;
-    private Button importKit, exportKit, build, stop, startOver, fewer, more;
+    private Button importKit, exportKit, build, stop, startOver, fewer, more, deploy, bundled;
+    private TextView programs;
     private ControllerNavigation navigation;
     /** Disk state, read off the UI thread every few seconds (checking the environment hashes its tools). */
     private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
-    private volatile boolean imported, environmentReady, receiptPresent, wasBusy;
+    private volatile boolean imported, environmentReady, receiptPresent, wasBusy, overridden;
+    private volatile String programsState = "";
     private volatile BuildJournal journal = new BuildJournal();
     private long stateReadAt;
 
@@ -142,6 +144,16 @@ public final class BuildActivity extends Activity {
             live.setTypeface(Typeface.MONOSPACE);
             live.setPadding(0, dp(8), 0, dp(8));
             page.addView(live);
+
+            page.addView(heading("Use the build"));
+            programs = text("", 14, RealmLauncher.PAPER);
+            page.addView(programs);
+            deploy = button(page, "Use this build for the Esteria profile", this::confirmDeploy, false);
+            bundled = button(page, "Use the bundled server", () -> operation(new Intent(this, SessionService.class)
+                .setAction(SessionService.BUILD_USE_BUNDLED)), false);
+            page.addView(text("Using the build swaps only the server programs (authserver, worldserver, dbimport and their "
+                + "configuration templates) of the Esteria profile. Its database, world, maps and settings stay as they are, and the "
+                + "bundled programs stay installed, so going back is instant.", 13, MUTED));
         }
         serviceStatus = text("", 13, MUTED);
         page.addView(serviceStatus);
@@ -199,6 +211,9 @@ public final class BuildActivity extends Activity {
         startOver.setEnabled(!busy && journal.started());
         stop.setVisibility(building ? View.VISIBLE : View.GONE);
         stop.setEnabled(building);
+        setText(programs, programsState);
+        deploy.setEnabled(!busy && complete);
+        bundled.setEnabled(!busy && overridden);
         if (BuildStatus.CURRENT.active) {
             setText(live, BuildStatus.CURRENT.describe());
         } else {
@@ -226,6 +241,9 @@ public final class BuildActivity extends Activity {
                 boolean ready = present && BuildKits.currentEnvironment(root, kit) != null;
                 BuildJournal read = ServerBuild.journal(root, kit, building);
                 boolean receipt = ServerBuild.latestReceipt(root, kit) != null;
+                String state = ServerBuild.programsState(root);
+                overridden = java.nio.file.Files.exists(root.resolve(ServerBuild.PROGRAMS_POINTER));
+                programsState = state;
                 imported = present;
                 environmentReady = ready;
                 journal = read;
@@ -249,6 +267,17 @@ public final class BuildActivity extends Activity {
                 + "it is allowed. You can stop it at any time; finished steps are kept and Resume continues from there.")
             .setPositiveButton("Start the build", (dialog, which) -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_SERVER).putExtra(SessionService.KIT_ID, kit.kitId)))
+            .setNegativeButton("Not now", null).show();
+    }
+
+    private void confirmDeploy() {
+        if (kit == null) return;
+        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Use this build?")
+            .setMessage("The Esteria profile will start the authserver, worldserver and dbimport built on this device, from the "
+                + "same server commit (" + kit.shortCommit() + ") as its bundled ones. The database, world and settings are not "
+                + "changed. You can go back to the bundled server at any time.")
+            .setPositiveButton("Use this build", (dialog, which) -> operation(new Intent(this, SessionService.class)
+                .setAction(SessionService.BUILD_DEPLOY).putExtra(SessionService.KIT_ID, kit.kitId)))
             .setNegativeButton("Not now", null).show();
     }
 

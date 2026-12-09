@@ -107,6 +107,8 @@ public final class SessionService extends Service {
     static final String BUILD_KIT_EXPORT = "io.github.russianranger.esteria.BUILD_KIT_EXPORT";
     static final String BUILD_SERVER = "io.github.russianranger.esteria.BUILD_SERVER";
     static final String BUILD_RESET = "io.github.russianranger.esteria.BUILD_RESET";
+    static final String BUILD_DEPLOY = "io.github.russianranger.esteria.BUILD_DEPLOY";
+    static final String BUILD_USE_BUNDLED = "io.github.russianranger.esteria.BUILD_USE_BUNDLED";
     static final String KIT_ID = "kitId";
     static final String PROFILE_ID = "profileId";
     static final String MAP_SOURCE = "mapSource";
@@ -440,6 +442,8 @@ public final class SessionService extends Service {
                 else if (BUILD_KIT_EXPORT.equals(intent.getAction())) exportBuildKit(intent.getStringExtra(KIT_ID),intent.getData());
                 else if (BUILD_SERVER.equals(intent.getAction())) buildServer(intent.getStringExtra(KIT_ID));
                 else if (BUILD_RESET.equals(intent.getAction())) resetBuild(intent.getStringExtra(KIT_ID));
+                else if (BUILD_DEPLOY.equals(intent.getAction())) deployBuild(intent.getStringExtra(KIT_ID));
+                else if (BUILD_USE_BUNDLED.equals(intent.getAction())) useBundledServer();
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -1285,6 +1289,20 @@ public final class SessionService extends Service {
         io.github.russianranger.esteria.serverbuild.ServerBuild.startOver(root,kit);
         status="The next build of "+kit.label+" starts from the pristine source.";
         log("Server build folder removed kit="+kit.kitId);
+    }
+    /** The Esteria profile's server programs from the build on this device; the bundled ones stay installed. */
+    private void deployBuild(String kitId)throws IOException {
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        EsteriaProfileSetup profile=esteriaProfile();
+        Path bundled=profile.current(EsteriaProfileSetup.Component.PROGRAMS);
+        if(bundled==null)throw new IOException("Prepare the Esteria server first (Esteria profile → Setup → Prepare)");
+        status=io.github.russianranger.esteria.serverbuild.ServerBuild.deploy(this,root,kit,bundled,profile.serverRevision);
+        log("Server build deployed kit="+kit.kitId+" commit="+kit.serverCommit);
+    }
+    private void useBundledServer()throws IOException {
+        io.github.russianranger.esteria.serverbuild.ServerBuild.useBundled(root);
+        status="The Esteria profile runs the bundled server again.";
+        log("Server build override removed");
     }
     boolean building(){return busy.get()&&BUILD_SERVER.equals(activeAction);}
     private void rememberEsteriaLogs(Path session) {

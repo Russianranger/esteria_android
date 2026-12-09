@@ -231,6 +231,9 @@ public final class KitStore {
         return out;
     }
 
+    /** SHA-256 of a whole file. */
+    public static String sha256(Path path) throws IOException { return hash(path, Files.size(path), null); }
+
     static String hash(Path path, long expected, Cancellation cancelled) throws IOException {
         MessageDigest digest = sha256();
         byte[] buffer = new byte[BUFFER];
