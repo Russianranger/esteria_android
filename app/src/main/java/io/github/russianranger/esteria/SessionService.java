@@ -102,6 +102,12 @@ public final class SessionService extends Service {
     static final String SWITCH_PROFILE = "io.github.russianranger.esteria.SWITCH_PROFILE";
     static final String ESTERIA_MAPS = "io.github.russianranger.esteria.ESTERIA_MAPS";
     static final String ESTERIA_SERVER_TEST = "io.github.russianranger.esteria.ESTERIA_SERVER_TEST";
+    /** On-device server builds (AzeRRothMulti): import or export a build kit, build, or start a build over. */
+    static final String BUILD_KIT_IMPORT = "io.github.russianranger.esteria.BUILD_KIT_IMPORT";
+    static final String BUILD_KIT_EXPORT = "io.github.russianranger.esteria.BUILD_KIT_EXPORT";
+    static final String BUILD_SERVER = "io.github.russianranger.esteria.BUILD_SERVER";
+    static final String BUILD_RESET = "io.github.russianranger.esteria.BUILD_RESET";
+    static final String KIT_ID = "kitId";
     static final String PROFILE_ID = "profileId";
     static final String MAP_SOURCE = "mapSource";
     static final String UI_REVIEW_DIGEST = "uiReviewDigest";
@@ -430,6 +436,10 @@ public final class SessionService extends Service {
                 else if (SWITCH_PROFILE.equals(intent.getAction())) switchProfile(intent.getStringExtra(PROFILE_ID));
                 else if (ESTERIA_MAPS.equals(intent.getAction())) installEsteriaMaps(intent.getStringExtra(MAP_SOURCE),intent.getData(),intent.getStringExtra(WORLD_LOCALE));
                 else if (ESTERIA_SERVER_TEST.equals(intent.getAction())) testEsteriaServers();
+                else if (BUILD_KIT_IMPORT.equals(intent.getAction())) importBuildKit(intent.getStringExtra(KIT_ID),intent.getData());
+                else if (BUILD_KIT_EXPORT.equals(intent.getAction())) exportBuildKit(intent.getStringExtra(KIT_ID),intent.getData());
+                else if (BUILD_SERVER.equals(intent.getAction())) buildServer(intent.getStringExtra(KIT_ID));
+                else if (BUILD_RESET.equals(intent.getAction())) resetBuild(intent.getStringExtra(KIT_ID));
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -1221,6 +1231,62 @@ public final class SessionService extends Service {
             database.stop(Duration.ofSeconds(30));
         }
     }
+    /** Copies the chosen ZIP into app storage, then imports it file by file against the pinned kit. */
+    private void importBuildKit(String kitId,android.net.Uri source)throws IOException {
+        io.github.russianranger.esteria.core.build.KitManifest kit=io.github.russianranger.esteria.build.BuildKits.pinned(this,kitId);
+        io.github.russianranger.esteria.core.build.KitStore store=io.github.russianranger.esteria.build.BuildKits.store(root);
+        if(store.installed(kit)==null) {
+            if(source==null)throw new IOException("Choose the build kit ZIP");
+            Path incoming=io.github.russianranger.esteria.build.BuildKits.incoming(root).resolve("kit.zip");
+            status="Copying the build kit into app storage…";
+            long copied=0;
+            try(java.io.InputStream input=getContentResolver().openInputStream(source);OutputStream output=Files.newOutputStream(incoming)) {
+                if(input==null)throw new IOException("The chosen file cannot be read");
+                byte[] buffer=new byte[256*1024];
+                for(int count;(count=input.read(buffer))!=-1;) {
+                    if(cancelled.get())throw new RuntimeWork.CancelledException();
+                    output.write(buffer,0,count);copied+=count;
+                    if((copied&((16<<20)-1))<count)status="Copying the build kit into app storage… "+(copied>>20)+" MB";
+                }
+            }
+            log("Build kit copy bytes="+copied+" kit="+kit.kitId);
+            try {
+                store.importZip(incoming,kit,(phase,name,done,total)->status="Checking the build kit… "+(done>>20)+" of "+(total>>20)+" MB\n"+name,cancelled::get);
+            } finally { Files.deleteIfExists(incoming); }
+        }
+        status="Installing the build environment…";
+        io.github.russianranger.esteria.build.BuildKits.prepareEnvironment(root,kit,store.installed(kit),this::preparationProgress,cancelled::get);
+        status="Build kit ready: "+kit.label+". Open Server builds to build it on this device.";
+        log("Build kit imported kit="+kit.kitId+" label="+kit.label);
+    }
+    private void exportBuildKit(String kitId,android.net.Uri destination)throws IOException {
+        io.github.russianranger.esteria.core.build.KitManifest kit=io.github.russianranger.esteria.build.BuildKits.pinned(this,kitId);
+        if(destination==null)throw new IOException("Choose where to save the build kit");
+        try(OutputStream output=getContentResolver().openOutputStream(destination,"w")) {
+            if(output==null)throw new IOException("The chosen file cannot be written");
+            io.github.russianranger.esteria.build.BuildKits.store(root).exportZip(kit,output,
+                (phase,name,done,total)->status="Saving the build kit… "+(done>>20)+" of "+(total>>20)+" MB",cancelled::get);
+        }
+        status="Build kit saved: "+kit.label+". Import that ZIP to restore it without a download.";
+        log("Build kit exported kit="+kit.kitId);
+    }
+    private void buildServer(String kitId)throws IOException {
+        io.github.russianranger.esteria.core.build.KitManifest kit=io.github.russianranger.esteria.build.BuildKits.pinned(this,kitId);
+        log("Server build began kit="+kit.kitId+" label="+kit.label+" maxWorkers="+io.github.russianranger.esteria.build.ServerBuild.maxWorkers(this)
+            +" cores="+io.github.russianranger.esteria.build.ServerBuild.cores());
+        io.github.russianranger.esteria.build.ServerBuild.Result result=io.github.russianranger.esteria.build.ServerBuild.run(this,root,kit,
+            (phase,line,done,total)->status="Building "+kit.label+"…\n"+line,cancelled::get);
+        status=result.summary;
+        log("Server build finished kit="+kit.kitId+" receipt="+result.receipt.getFileName()+" summary="+result.summary);
+    }
+    private void resetBuild(String kitId)throws IOException {
+        io.github.russianranger.esteria.core.build.KitManifest kit=io.github.russianranger.esteria.build.BuildKits.pinned(this,kitId);
+        status="Removing the build folder…";
+        io.github.russianranger.esteria.build.ServerBuild.startOver(root,kit);
+        status="The next build of "+kit.label+" starts from the pristine source.";
+        log("Server build folder removed kit="+kit.kitId);
+    }
+    boolean building(){return busy.get()&&BUILD_SERVER.equals(activeAction);}
     private void rememberEsteriaLogs(Path session) {
         try {
             Map<String,Path> logs=new LinkedHashMap<>();
@@ -1706,6 +1772,7 @@ public final class SessionService extends Service {
         for(java.util.Map.Entry<String,String> fact:CompanionHub.facts().entrySet())facts.put("game.companion."+fact.getKey(),fact.getValue());
         facts.put("runtime.prootSeccompAcceleration.nextStart",Boolean.toString(ProotProcess.seccompAcceleration(this)));
         io.github.russianranger.esteria.runtime.ServerSettingsStore.supportFacts(this,facts);
+        io.github.russianranger.esteria.build.ServerBuild.supportFacts(this,root,facts);
         // Whether the active profile's configuration can be read for server settings (no path, no values).
         try{facts.put("server.settings.configurationReadable",Boolean.toString(
             io.github.russianranger.esteria.runtime.ServerSettingsStore.configurations(this,activeProfile)!=null));}
@@ -2051,10 +2118,10 @@ public final class SessionService extends Service {
                 .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
                 .addAction(new Notification.Action.Builder(null, "Stop", PendingIntent.getService(this, 1, cancel, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build())
                 .setOngoing(true).build();
-        if(Build.VERSION.SDK_INT>=34&&(START.equals(action)||PREPARE_WORLD.equals(action)))
+        if(Build.VERSION.SDK_INT>=34&&(START.equals(action)||PREPARE_WORLD.equals(action)||BUILD_SERVER.equals(action)))
             startForeground(NOTIFICATION,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, notification,
-            START.equals(action)||PREPARE_WORLD.equals(action)?0:ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            START.equals(action)||PREPARE_WORLD.equals(action)||BUILD_SERVER.equals(action)?0:ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         else startForeground(NOTIFICATION, notification);
     }
     private String readAsset(String name) throws IOException {
@@ -2148,6 +2215,8 @@ public final class SessionService extends Service {
             || ESTERIA_MAPS.equals(action);
     }
     private static String setupPaused(String action, boolean interrupted) {
+        if(BUILD_SERVER.equals(action))return "Build stopped. Finished steps are kept; Resume build continues where it stopped.";
+        if(BUILD_KIT_IMPORT.equals(action))return "Build kit import stopped. Choose the same ZIP again; files already checked are not copied again.";
         if(isStorageAction(action))return "Storage maintenance stopped. Imported client, saves and resumable world work are retained.";
         if(START.equals(action))return "Local preparation "+(interrupted?"was interrupted":"paused")
             +". Choose Start local game to reuse completed work. Previous databases and saves are retained.";

@@ -97,7 +97,7 @@ final class RealmLauncher extends FrameLayout {
             pages[i].setVisibility(active ? View.VISIBLE : View.GONE);
             tabs[i].setSelected(active);
             tabs[i].setTextColor(active ? INK : PAPER);
-            tabs[i].setBackground(background(active));
+            tabs[i].setBackground(background(active,getResources().getDisplayMetrics().density));
         }
         scroll.scrollTo(0,0);
     }
@@ -106,30 +106,34 @@ final class RealmLauncher extends FrameLayout {
         scroll.getLayoutParams().width=Math.min(MeasureSpec.getSize(w),dp(360));
         super.onMeasure(w,h);
     }
-    void style(Button button,boolean primary) {
+    void style(Button button,boolean primary) { styleButton(button,primary,display); }
+    /** The launcher's button look, for other screens (Server builds) too. */
+    static void styleButton(Button button,boolean primary,Typeface display) {
+        float density=button.getResources().getDisplayMetrics().density;
         button.setAllCaps(false);
         button.setTextSize(primary?19:15);
-        if(primary)button.setTypeface(display,Typeface.BOLD);
+        if(primary&&display!=null)button.setTypeface(display,Typeface.BOLD);
         button.setGravity(Gravity.CENTER);
         button.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
                 new int[]{0xffaaa79c,primary?INK:PAPER}));
-        button.setBackground(background(primary));
-        button.setPadding(dp(10),dp(6),dp(10),dp(6));
+        button.setBackground(background(primary,density));
+        int pad=Math.round(10*density),vertical=Math.round(6*density);
+        button.setPadding(pad,vertical,pad,vertical);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
-        lp.setMargins(0,dp(3),0,dp(3));
-        button.setLayoutParams(lp); button.setMinHeight(dp(primary?54:48));
+        lp.setMargins(0,Math.round(3*density),0,Math.round(3*density));
+        button.setLayoutParams(lp); button.setMinHeight(Math.round((primary?54:48)*density));
     }
-    private StateListDrawable background(boolean primary) {
+    private static StateListDrawable background(boolean primary,float density) {
         StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{-android.R.attr.state_enabled},plate(0xff343935,0xff54584d));
-        states.addState(new int[]{android.R.attr.state_pressed},plate(0xff997947,0xffffde94));
-        states.addState(new int[]{android.R.attr.state_focused},plate(primary?0xffe6c995:0xff485449,0xffffe8a0));
-        states.addState(new int[]{},plate(primary?0xffd7b677:0xff293630,primary?0xfff4d996:0xff736649));
+        states.addState(new int[]{-android.R.attr.state_enabled},plate(0xff343935,0xff54584d,density));
+        states.addState(new int[]{android.R.attr.state_pressed},plate(0xff997947,0xffffde94,density));
+        states.addState(new int[]{android.R.attr.state_focused},plate(primary?0xffe6c995:0xff485449,0xffffe8a0,density));
+        states.addState(new int[]{},plate(primary?0xffd7b677:0xff293630,primary?0xfff4d996:0xff736649,density));
         return states;
     }
-    private GradientDrawable plate(int color,int rim) {
+    private static GradientDrawable plate(int color,int rim,float density) {
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color); shape.setStroke(dp(1),rim); shape.setCornerRadius(dp(4));
+        shape.setColor(color); shape.setStroke(Math.max(1,Math.round(density)),rim); shape.setCornerRadius(4*density);
         return shape;
     }
     private LinearLayout column(){LinearLayout c=new LinearLayout(activity);c.setOrientation(LinearLayout.VERTICAL);return c;}

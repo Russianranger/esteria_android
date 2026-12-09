@@ -219,6 +219,10 @@ public final class MainActivity extends Activity {
         layout.addView(text("Rates, gameplay and the options of every server module (worldserver.conf and each module's .conf). "
             +"Change them here at any time without starting the server; they apply the next time you start the local game. "
             +"Database, paths, network and logging stay managed by "+BuildConfig.APP_NAME+".",13,Color.rgb(145,163,177)));
+        // Stays enabled while a build runs: the build screen shows it and can stop it.
+        actions.remove(button(layout,"Server builds · compile on this device",()->startActivity(new Intent(this,BuildActivity.class))));
+        layout.addView(text("Build a server from a build kit (pinned source, patches, the files its build would download and a "
+            +"pinned Linux build environment) here on the device, with no network. Set Max allowed workers there.",13,Color.rgb(145,163,177)));
         refreshOptionLabels();
         layout=launcher.tools;
         exportSupport=button(layout,"Export support bundle",this::chooseExport);
