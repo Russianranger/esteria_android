@@ -12,7 +12,8 @@ FROM docker.io/library/ubuntu@sha256:19cad59657037cffa0ac9a48107019b768900ff1071
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 # The server runtime's snapshot and suites, binary packages only (no source indexes to fetch).
 COPY build-environment/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
-COPY server/inrelease.SHA256SUMS server/mysql-binaries.SHA256SUMS build-environment/packages.txt build-environment/azm-nonet.c /opt/azm-build-environment/
+COPY server/inrelease.SHA256SUMS server/mysql-binaries.SHA256SUMS build-environment/packages.txt build-environment/azm-nonet.c \
+     build-environment/prefetch.sh /opt/azm-build-environment/
 RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
     test "$(dpkg --print-architecture)" = arm64 \
     && printf '%s\n' '#!/bin/sh' 'exit 101' > /usr/sbin/policy-rc.d \
@@ -25,11 +26,8 @@ RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
          echo "Snapshot indexes incomplete (attempt $attempt); retrying"; sleep 30; \
        done \
     && test "$ok" = 1 \
-    && mkdir /tmp/azm-mysql-pin \
-    && (cd /tmp/azm-mysql-pin \
-        && apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/run/secrets/build_ca download \
-           libmysqlclient21=8.0.46-0ubuntu0.24.04.4 \
-        && grep ' libmysqlclient21_' /opt/azm-build-environment/mysql-binaries.SHA256SUMS | sha256sum --check) \
+    && sh /opt/azm-build-environment/prefetch.sh /run/secrets/build_ca $(grep -v '^#' /opt/azm-build-environment/packages.txt) \
+    && (cd /var/cache/apt/archives && grep ' libmysqlclient21_' /opt/azm-build-environment/mysql-binaries.SHA256SUMS | sha256sum --check) \
     && apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/run/secrets/build_ca dist-upgrade -y --no-install-recommends \
     && apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/run/secrets/build_ca install -y --no-install-recommends \
        $(grep -v '^#' /opt/azm-build-environment/packages.txt) \
@@ -44,5 +42,5 @@ RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
        ' "baseImage": "docker.io/library/ubuntu@sha256:19cad59657037cffa0ac9a48107019b768900ff1071140965827513ac866bd5e",' \
        ' "snapshot": "20261029T000000Z", "networkDuringBuilds": false}' > /etc/azerrothmulti/build-environment.json \
     && apt-get clean \
-    && rm -rf /tmp/azm-mysql-pin /var/lib/apt/lists/* /opt/azm-build-environment
+    && rm -rf /var/lib/apt/lists/* /opt/azm-build-environment
 CMD ["/usr/bin/cmake", "--version"]
