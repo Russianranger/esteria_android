@@ -13,7 +13,7 @@ ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 # The server runtime's snapshot and suites, binary packages only (no source indexes to fetch).
 COPY build-environment/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
 COPY server/inrelease.SHA256SUMS server/mysql-binaries.SHA256SUMS build-environment/packages.txt build-environment/azm-nonet.c \
-     build-environment/prefetch.sh /opt/azm-build-environment/
+     build-environment/prefetch.sh build-environment/fetch-one.sh /opt/azm-build-environment/
 RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
     test "$(dpkg --print-architecture)" = arm64 \
     && printf '%s\n' '#!/bin/sh' 'exit 101' > /usr/sbin/policy-rc.d \

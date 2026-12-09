@@ -47,7 +47,8 @@ jobs:
         id: environment-key
         run: |
           key=$(cat runtime/build-environment/Dockerfile runtime/build-environment/packages.txt runtime/build-environment/ubuntu.sources \
-            runtime/build-environment/prefetch.sh runtime/build-environment/azm-nonet.c runtime/server/inrelease.SHA256SUMS \
+            runtime/build-environment/prefetch.sh runtime/build-environment/fetch-one.sh runtime/build-environment/azm-nonet.c \
+            runtime/server/inrelease.SHA256SUMS \
             runtime/server/mysql-binaries.SHA256SUMS tools/build_kit.py tools/package_server_runtime.py tools/prepare_runtime.py \
             | sha256sum | cut -c1-32)
           echo "key=azm-build-environment-v1-$key" >> "$GITHUB_OUTPUT"
@@ -66,7 +67,7 @@ jobs:
           for attempt in 1 2 3; do
             if docker build --progress=plain --platform linux/arm64 --target build-environment -f runtime/build-environment/Dockerfile \
                 --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t azm-build-image runtime 2>&1 | tee "$RUNNER_TEMP/image-build.log" \
-                | grep -E '^#[0-9]+ [0-9.]+ (prefetch|Snapshot|E:|Err:|Fetched)' ; then :; fi
+                | grep -E '^#[0-9]+ [0-9.]+ (prefetch|Snapshot|E:|Err:|Fetched|live|launchpad|snapshot|failed)' ; then :; fi
             if docker image inspect azm-build-image > /dev/null 2>&1; then break; fi
             tail -n 40 "$RUNNER_TEMP/image-build.log"
             [ "$attempt" -lt 3 ] || exit 1
