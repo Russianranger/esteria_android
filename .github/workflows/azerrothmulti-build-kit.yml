@@ -47,8 +47,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out/bench
-          docker build --platform linux/arm64 --target build-environment -f runtime/build-environment/Dockerfile \
-            --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t azm-build-env runtime
+          # The snapshot service sometimes answers 503; completed layers are reused on a retry.
+          for attempt in 1 2 3; do
+            if docker build --platform linux/arm64 --target build-environment -f runtime/build-environment/Dockerfile \
+                --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t azm-build-env runtime; then break; fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 90
+          done
           docker run --rm --network none azm-build-env dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' \
             | LC_ALL=C sort > out/packages.tsv
           wc -l out/packages.tsv

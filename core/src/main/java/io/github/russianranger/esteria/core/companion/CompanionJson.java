@@ -14,14 +14,20 @@ import java.util.Map;
  */
 public final class CompanionJson {
     private static final int MAX_DEPTH = 24;
-    private final String text;
+    private final String text, label;
     private int at;
 
-    private CompanionJson(String text) { this.text = text; }
+    private CompanionJson(String text, String label) { this.text = text; this.label = label; }
 
     public static Object parse(String text) throws IOException {
         if (text == null || text.length() > CompanionWire.MAX_MESSAGE) throw new IOException("Companion message out of bounds");
-        CompanionJson reader = new CompanionJson(text);
+        return parse(text, CompanionWire.MAX_MESSAGE, "Companion JSON");
+    }
+
+    /** The same strict reader for another bounded document (a build kit manifest); errors name {@code label}. */
+    public static Object parse(String text, int maxChars, String label) throws IOException {
+        if (text == null || text.length() > maxChars) throw new IOException(label + ": document out of bounds");
+        CompanionJson reader = new CompanionJson(text, label);
         reader.space();
         Object value = reader.value(0);
         reader.space();
@@ -37,7 +43,7 @@ public final class CompanionJson {
         return (Map<String, Object>) value;
     }
 
-    private IOException error(String what) { return new IOException("Companion JSON: " + what + " at " + at); }
+    private IOException error(String what) { return new IOException(label + ": " + what + " at " + at); }
 
     private void space() {
         while (at < text.length()) {

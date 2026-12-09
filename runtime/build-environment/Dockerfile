@@ -16,15 +16,21 @@ RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
     test "$(dpkg --print-architecture)" = arm64 \
     && printf '%s\n' '#!/bin/sh' 'exit 101' > /usr/sbin/policy-rc.d \
     && chmod 755 /usr/sbin/policy-rc.d \
-    && apt-get -o Acquire::Retries=3 -o Acquire::https::CaInfo=/run/secrets/build_ca update \
-    && (cd /var/lib/apt/lists && sha256sum --check /opt/azm-build-environment/inrelease.SHA256SUMS) \
+    && ok=0 \
+    && for attempt in 1 2 3 4 5; do \
+         apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/run/secrets/build_ca update \
+         && (cd /var/lib/apt/lists && sha256sum --check /opt/azm-build-environment/inrelease.SHA256SUMS) \
+         && { ok=1; break; }; \
+         echo "Snapshot indexes incomplete (attempt $attempt); retrying"; sleep 30; \
+       done \
+    && test "$ok" = 1 \
     && mkdir /tmp/azm-mysql-pin \
     && (cd /tmp/azm-mysql-pin \
-        && apt-get -o Acquire::Retries=3 -o Acquire::https::CaInfo=/run/secrets/build_ca download \
+        && apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/run/secrets/build_ca download \
            libmysqlclient21=8.0.46-0ubuntu0.24.04.4 \
         && grep ' libmysqlclient21_' /opt/azm-build-environment/mysql-binaries.SHA256SUMS | sha256sum --check) \
-    && apt-get -o Acquire::Retries=3 -o Acquire::https::CaInfo=/run/secrets/build_ca dist-upgrade -y --no-install-recommends \
-    && apt-get -o Acquire::Retries=3 -o Acquire::https::CaInfo=/run/secrets/build_ca install -y --no-install-recommends \
+    && apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/run/secrets/build_ca dist-upgrade -y --no-install-recommends \
+    && apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/run/secrets/build_ca install -y --no-install-recommends \
        $(grep -v '^#' /opt/azm-build-environment/packages.txt) \
     && test "$(dpkg-query -W -f '${Version}' libmysqlclient21)" = 8.0.46-0ubuntu0.24.04.4 \
     && test "$(dpkg-query -W -f '${Version}' libmysqlclient-dev)" = 8.0.46-0ubuntu0.24.04.4 \

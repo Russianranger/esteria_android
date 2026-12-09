@@ -288,3 +288,12 @@ tasks.register('profileStoreTest', JavaExec) {
     maxHeapSize = '32m'
 }
 check.dependsOn profileStoreTest
+
+// On-device server builds: worker governor, build kits, slot folder, /proc and journal (host only).
+tasks.register('buildTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.build.BuildTests'
+    maxHeapSize = '64m'
+}
+check.dependsOn buildTest
