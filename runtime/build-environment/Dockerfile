@@ -10,7 +10,8 @@
 # container, only as a PRoot root.
 FROM docker.io/library/ubuntu@sha256:19cad59657037cffa0ac9a48107019b768900ff1071140965827513ac866bd5e AS build-environment
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
-COPY server/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
+# The server runtime's snapshot and suites, binary packages only (no source indexes to fetch).
+COPY build-environment/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
 COPY server/inrelease.SHA256SUMS server/mysql-binaries.SHA256SUMS build-environment/packages.txt build-environment/azm-nonet.c /opt/azm-build-environment/
 RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
     test "$(dpkg --print-architecture)" = arm64 \
