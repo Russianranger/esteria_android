@@ -11,7 +11,7 @@
 FROM docker.io/library/ubuntu@sha256:19cad59657037cffa0ac9a48107019b768900ff1071140965827513ac866bd5e AS build-environment
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 COPY server/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
-COPY server/inrelease.SHA256SUMS server/mysql-binaries.SHA256SUMS build-environment/packages.txt /opt/azm-build-environment/
+COPY server/inrelease.SHA256SUMS server/mysql-binaries.SHA256SUMS build-environment/packages.txt build-environment/azm-nonet.c /opt/azm-build-environment/
 RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
     test "$(dpkg --print-architecture)" = arm64 \
     && printf '%s\n' '#!/bin/sh' 'exit 101' > /usr/sbin/policy-rc.d \
@@ -35,6 +35,9 @@ RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
     && test "$(dpkg-query -W -f '${Version}' libmysqlclient21)" = 8.0.46-0ubuntu0.24.04.4 \
     && test "$(dpkg-query -W -f '${Version}' libmysqlclient-dev)" = 8.0.46-0ubuntu0.24.04.4 \
     && for tool in flock patch cmake ninja gcc g++ readelf sha256sum tar sed find; do command -v "$tool" || exit 1; done \
+    && mkdir -p /usr/lib/azm /usr/share/doc/azm-nonet \
+    && gcc -shared -fPIC -O2 -Wall -Wextra -Werror -o /usr/lib/azm/azm-nonet.so /opt/azm-build-environment/azm-nonet.c -ldl \
+    && cp /opt/azm-build-environment/azm-nonet.c /usr/share/doc/azm-nonet/ \
     && mkdir -p /etc/azerrothmulti \
     && printf '%s\n' '{"formatVersion": 1, "scope": "azerrothmulti-build-environment", "architecture": "arm64",' \
        ' "baseImage": "docker.io/library/ubuntu@sha256:19cad59657037cffa0ac9a48107019b768900ff1071140965827513ac866bd5e",' \

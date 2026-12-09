@@ -61,7 +61,9 @@ AARCH64 = 183
 # image's links to one regular ARM64 file whose size and hash the kit pins.
 REQUIRED_TOOLS = ('usr/bin/cmake', 'usr/bin/ninja', 'usr/bin/patch', 'usr/bin/flock', 'usr/bin/sh',
                   'usr/bin/tar', 'usr/bin/gzip', 'usr/bin/gcc', 'usr/bin/g++', 'usr/bin/ld', 'usr/bin/as',
-                  'usr/bin/readelf', 'usr/bin/sha256sum', 'usr/bin/sed', 'usr/bin/sleep')
+                  'usr/bin/readelf', 'usr/bin/sha256sum', 'usr/bin/sed', 'usr/bin/sleep',
+                  # The no-network backstop every build step preloads (runtime/build-environment/azm-nonet.c).
+                  'usr/lib/azm/azm-nonet.so')
 
 # The Esteria recipe: CI's configuration (esteria-profile-server.yml) with -O2 code and no debug
 # information, every compile and link behind the worker gate, and no network or git.

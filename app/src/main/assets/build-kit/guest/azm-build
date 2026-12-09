@@ -22,6 +22,13 @@ BUILD=$WORK/build
 STAGE=$WORK/stage
 RECIPE=$KIT/recipe
 mkdir -p "$STATE"
+# No network while building: name lookups and connections off the device fail, and each attempt
+# is written to network.log for the app to show (runtime/build-environment/azm-nonet.c).
+if [ -f /usr/lib/azm/azm-nonet.so ]; then
+    LD_PRELOAD=/usr/lib/azm/azm-nonet.so
+    AZM_NETWORK_LOG=$CTL/network.log
+    export LD_PRELOAD AZM_NETWORK_LOG
+fi
 
 say() { printf 'azm: %s\n' "$*"; }
 fail() { printf 'azm: error: %s\n' "$*" >&2; exit 2; }

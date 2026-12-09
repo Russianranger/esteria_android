@@ -1259,7 +1259,8 @@ public final class SessionService extends Service {
             } finally { Files.deleteIfExists(incoming); }
         }
         status="Installing the build environment…";
-        io.github.russianranger.esteria.serverbuild.BuildKits.prepareEnvironment(root,kit,store.installed(kit),this::preparationProgress,cancelled::get);
+        io.github.russianranger.esteria.serverbuild.BuildKits.prepareEnvironment(root,kit,store.installed(kit),
+            (phase,path,done,total)->status="Installing the build environment…"+(total>0?" "+(done>>20)+" of "+(total>>20)+" MB":""),cancelled::get);
         status="Build kit ready: "+kit.label+". Open Server builds to build it on this device.";
         log("Build kit imported kit="+kit.kitId+" label="+kit.label);
     }

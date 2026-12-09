@@ -107,7 +107,11 @@ public final class ServerBuild {
         status.begin(kit.label);
         try {
             status.step("Preparing the build environment");
-            BuildKits.prepareEnvironment(root, kit, kitFolder, progress, cancelled);
+            BuildKits.prepareEnvironment(root, kit, kitFolder, (phase, path, done, total) -> {
+                String line = "Installing the build environment…" + (total > 0 ? " " + (done >> 20) + " of " + (total >> 20) + " MB" : "");
+                status.detail(line);
+                if (progress != null) progress.update("server-build-environment", line, done, total);
+            }, cancelled);
             Path folder = Files.createDirectories(folder(root, kit));
             Path work = Files.createDirectories(folder.resolve("work"));
             Path journalFile = folder.resolve("journal.json");
@@ -406,6 +410,13 @@ public final class ServerBuild {
         if (failed >= 0) for (int i = failed; i < Math.min(out.size(), failed + 8); i++) text.append(out.get(i)).append('\n');
         List<String> err = tail(session.resolve("logs/stderr.log"), 6);
         for (String line : err) text.append(line).append('\n');
+        // Revision 9: say where the build tried to reach; nothing was downloaded.
+        List<String> network = tail(session.getParent().getParent().resolve("work/.azm/network.log"), 5);
+        for (String line : network) {
+            String[] parts = line.split("\t");
+            if (parts.length >= 2) text.append("Blocked network access (no downloads during builds): ").append(parts[0]).append(' ')
+                .append(parts[1]).append(parts.length > 2 ? " by " + parts[2] : "").append('\n');
+        }
         String result = text.toString().trim();
         if (result.isEmpty()) result = "exit " + exit;
         return result.length() > 900 ? result.substring(result.length() - 900) : result;
@@ -459,6 +470,7 @@ public final class ServerBuild {
             + "  \"workerTimeline\": [\n    " + timeline + "\n  ],\n"
             + "  \"workerTimelineColumns\": \"seconds, allowed, running, state, availableMiB, jobsMiB[, requeue]\",\n"
             + "  \"outputs\": [\n    " + outputs + "\n  ],\n"
+            + "  \"networkAttemptsBlocked\": " + tail(work.resolve(".azm/network.log"), 100000).size() + ",\n"
             + "  \"networkUsed\": false,\n  \"gameplayQualified\": false\n}\n";
         Path receipt = receipts.resolve(System.currentTimeMillis() + ".json");
         Files.write(receipt, text.getBytes(StandardCharsets.UTF_8));
