@@ -49,13 +49,13 @@ public final class BuildActivity extends Activity {
     private Path root;
     private Typeface display;
     private TextView banner, kitState, workers, live, serviceStatus;
-    private Button importKit, exportKit, build, stop, startOver, fewer, more, deploy, bundled;
+    private Button importKit, exportKit, build, stop, startOver, fewer, more, deploy, bundled, measure;
     private TextView programs;
     private ControllerNavigation navigation;
     /** Disk state, read off the UI thread every few seconds (checking the environment hashes its tools). */
     private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
     private volatile boolean imported, environmentReady, receiptPresent, wasBusy, overridden;
-    private volatile String programsState = "";
+    private volatile String programsState = "", measurement = "";
     private volatile BuildJournal journal = new BuildJournal();
     private long stateReadAt;
 
@@ -140,6 +140,7 @@ public final class BuildActivity extends Activity {
             build = button(page, "Build the server on this device", this::startBuild, true);
             stop = button(page, "Stop build", this::stopBuild, false);
             startOver = button(page, "Start over (remove the build folder)", this::confirmStartOver, false);
+            measure = button(page, "Measure workers 1–" + Math.min(4, ServerBuild.cores()) + " (about 20–40 minutes)", this::confirmMeasure, false);
             live = text("", 14, RealmLauncher.PAPER);
             live.setTypeface(Typeface.MONOSPACE);
             live.setPadding(0, dp(8), 0, dp(8));
@@ -213,6 +214,7 @@ public final class BuildActivity extends Activity {
         stop.setEnabled(building);
         setText(programs, programsState);
         deploy.setEnabled(!busy && complete);
+        measure.setEnabled(!busy && imported);
         bundled.setEnabled(!busy && overridden);
         if (BuildStatus.CURRENT.active) {
             setText(live, BuildStatus.CURRENT.describe());
@@ -228,6 +230,7 @@ public final class BuildActivity extends Activity {
                     + "on a phone that takes hours, so keep the device charging.");
             }
             if (receiptPresent) text.append("\nThe last receipt is in the support bundle and in the app's build folder.");
+            if (!measurement.isEmpty()) text.append("\n\nLast worker measurement:\n").append(measurement);
             setText(live, text.toString().trim());
         }
     }
@@ -242,6 +245,8 @@ public final class BuildActivity extends Activity {
                 BuildJournal read = ServerBuild.journal(root, kit, building);
                 boolean receipt = ServerBuild.latestReceipt(root, kit) != null;
                 String state = ServerBuild.programsState(root);
+                String measured = describeMeasurement(ServerBuild.latestMeasurement(root, kit));
+                measurement = measured;
                 overridden = java.nio.file.Files.exists(root.resolve(ServerBuild.PROGRAMS_POINTER));
                 programsState = state;
                 imported = present;
@@ -268,6 +273,40 @@ public final class BuildActivity extends Activity {
             .setPositiveButton("Start the build", (dialog, which) -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_SERVER).putExtra(SessionService.KIT_ID, kit.kitId)))
             .setNegativeButton("Not now", null).show();
+    }
+
+    private void confirmMeasure() {
+        if (kit == null) return;
+        int most = Math.min(4, ServerBuild.cores());
+        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Measure workers")
+            .setMessage("Compiles the same " + ServerBuild.MEASURE_OBJECTS + " objects of this server with 1" + (most > 1 ? " to " + most : "")
+                + " worker(s), one count after the other, and records the time and the device's memory for each. The source is "
+                + "unpacked and configured first if needed. Close every other app first; the compiled objects count toward a later build.")
+            .setPositiveButton("Measure", (dialog, which) -> operation(new Intent(this, SessionService.class)
+                .setAction(SessionService.BUILD_MEASURE).putExtra(SessionService.KIT_ID, kit.kitId)))
+            .setNegativeButton("Not now", null).show();
+    }
+
+    /** "1 worker: 12 objects in 9 min 12 s · lowest free 7.1 GB · jobs peak 1.3 GB" per run. */
+    private static String describeMeasurement(String json) {
+        if (json == null) return "";
+        try {
+            Object value = io.github.russianranger.esteria.core.companion.CompanionJson.parse(json, 64 * 1024, "Measurement");
+            if (!(value instanceof java.util.Map)) return "";
+            @SuppressWarnings("unchecked") java.util.Map<String, Object> root = (java.util.Map<String, Object>) value;
+            StringBuilder text = new StringBuilder();
+            for (java.util.Map<String, Object> run : io.github.russianranger.esteria.core.companion.CompanionJson.objects(root, "runs")) {
+                long workers = io.github.russianranger.esteria.core.companion.CompanionJson.whole(run, "workers");
+                long lowest = (long) io.github.russianranger.esteria.core.companion.CompanionJson.number(run, "lowestAvailableBytes");
+                text.append(text.length() == 0 ? "" : "\n").append(String.format(Locale.ROOT, "%d worker%s: %d objects in %s · lowest free %s · jobs peak %s",
+                    workers, workers == 1 ? "" : "s", io.github.russianranger.esteria.core.companion.CompanionJson.whole(run, "objects"),
+                    BuildText.duration(io.github.russianranger.esteria.core.companion.CompanionJson.whole(run, "millis")),
+                    lowest < 0 ? "?" : BuildText.gib(lowest), BuildText.gib(io.github.russianranger.esteria.core.companion.CompanionJson.whole(run, "peakBuildBytes"))));
+            }
+            return text.toString();
+        } catch (IOException | RuntimeException unreadable) {
+            return "";
+        }
     }
 
     private void confirmDeploy() {

@@ -109,6 +109,7 @@ public final class SessionService extends Service {
     static final String BUILD_RESET = "io.github.russianranger.esteria.BUILD_RESET";
     static final String BUILD_DEPLOY = "io.github.russianranger.esteria.BUILD_DEPLOY";
     static final String BUILD_USE_BUNDLED = "io.github.russianranger.esteria.BUILD_USE_BUNDLED";
+    static final String BUILD_MEASURE = "io.github.russianranger.esteria.BUILD_MEASURE";
     static final String KIT_ID = "kitId";
     static final String PROFILE_ID = "profileId";
     static final String MAP_SOURCE = "mapSource";
@@ -444,6 +445,7 @@ public final class SessionService extends Service {
                 else if (BUILD_RESET.equals(intent.getAction())) resetBuild(intent.getStringExtra(KIT_ID));
                 else if (BUILD_DEPLOY.equals(intent.getAction())) deployBuild(intent.getStringExtra(KIT_ID));
                 else if (BUILD_USE_BUNDLED.equals(intent.getAction())) useBundledServer();
+                else if (BUILD_MEASURE.equals(intent.getAction())) measureWorkers(intent.getStringExtra(KIT_ID));
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -1305,7 +1307,18 @@ public final class SessionService extends Service {
         status="The Esteria profile runs the bundled server again.";
         log("Server build override removed");
     }
-    boolean building(){return busy.get()&&BUILD_SERVER.equals(activeAction);}
+    /** The same sample of objects at 1, 2, 3 and 4 workers (or as many as there are cores): time and memory. */
+    private void measureWorkers(String kitId)throws IOException {
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        int most=Math.min(4,io.github.russianranger.esteria.serverbuild.ServerBuild.cores());
+        int[] counts=new int[most];for(int i=0;i<most;i++)counts[i]=i+1;
+        log("Worker measurement began kit="+kit.kitId+" counts="+most);
+        io.github.russianranger.esteria.serverbuild.ServerBuild.Result result=io.github.russianranger.esteria.serverbuild.ServerBuild.measure(
+            this,root,kit,counts,(phase,line,done,total)->status="Measuring workers…\n"+line,cancelled::get);
+        status=result.summary;
+        log("Worker measurement finished kit="+kit.kitId+" file="+result.receipt.getFileName()+" "+result.summary.replace('\n',' '));
+    }
+    boolean building(){return busy.get()&&(BUILD_SERVER.equals(activeAction)||BUILD_MEASURE.equals(activeAction));}
     private void rememberEsteriaLogs(Path session) {
         try {
             Map<String,Path> logs=new LinkedHashMap<>();
@@ -2137,10 +2150,10 @@ public final class SessionService extends Service {
                 .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
                 .addAction(new Notification.Action.Builder(null, "Stop", PendingIntent.getService(this, 1, cancel, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build())
                 .setOngoing(true).build();
-        if(Build.VERSION.SDK_INT>=34&&(START.equals(action)||PREPARE_WORLD.equals(action)||BUILD_SERVER.equals(action)))
+        if(Build.VERSION.SDK_INT>=34&&(START.equals(action)||PREPARE_WORLD.equals(action)||BUILD_SERVER.equals(action)||BUILD_MEASURE.equals(action)))
             startForeground(NOTIFICATION,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, notification,
-            START.equals(action)||PREPARE_WORLD.equals(action)||BUILD_SERVER.equals(action)?0:ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            START.equals(action)||PREPARE_WORLD.equals(action)||BUILD_SERVER.equals(action)||BUILD_MEASURE.equals(action)?0:ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         else startForeground(NOTIFICATION, notification);
     }
     private String readAsset(String name) throws IOException {
@@ -2235,6 +2248,7 @@ public final class SessionService extends Service {
     }
     private static String setupPaused(String action, boolean interrupted) {
         if(BUILD_SERVER.equals(action))return "Build stopped. Finished steps are kept; Resume build continues where it stopped.";
+        if(BUILD_MEASURE.equals(action))return "Measurement stopped. The runs that finished are kept in the build folder.";
         if(BUILD_KIT_IMPORT.equals(action))return "Build kit import stopped. Choose the same ZIP again; files already checked are not copied again.";
         if(isStorageAction(action))return "Storage maintenance stopped. Imported client, saves and resumable world work are retained.";
         if(START.equals(action))return "Local preparation "+(interrupted?"was interrupted":"paused")

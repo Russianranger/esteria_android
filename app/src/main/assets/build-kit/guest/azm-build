@@ -7,6 +7,7 @@
 #   azm-build compile    ninja -j $AZM_JOBS; every compile and link waits for a worker slot (azm-slot)
 #   azm-build install    cmake --install into /work/stage
 #   azm-build check      the recipe's programs exist, are ARM64 ELF and answer their version option
+#   azm-build measure    the same sample of objects at $AZM_JOBS workers (time and memory comparisons)
 #
 # Each step leaves /work/.azm/state/<step>.done and is skipped when already done, so a stopped
 # build resumes where it was. The kit (/kit) is read-only and never changed.
@@ -111,6 +112,34 @@ install)
     mark install
     say "installed"
     ;;
+measure)
+    # The same sample of objects compiled at a given worker count, for time and memory comparisons.
+    # They are real objects of this build: a later compile reuses them.
+    need configure
+    jobs=${AZM_JOBS:-}
+    case $jobs in ''|*[!0-9]*) fail "AZM_JOBS must be the number of workers to measure";; esac
+    count=${AZM_MEASURE_OBJECTS:-12}
+    list=$CTL/measure.targets
+    if [ ! -s "$list" ]; then
+        ninja -C "$BUILD" -t targets all | sed -n 's/^\(.*\.o\): CXX_COMPILER.*/\1/p' | LC_ALL=C sort > "$CTL/measure.all"
+        total=$(wc -l < "$CTL/measure.all")
+        [ "$total" -ge "$count" ] || fail "only $total objects to measure"
+        every=$((total / count))
+        awk -v every="$every" -v count="$count" 'NR % every == 0 && n < count { print; n++ }' "$CTL/measure.all" > "$list"
+    fi
+    # shellcheck disable=SC2046
+    ninja -C "$BUILD" -t clean $(cat "$list") > /dev/null
+    mkdir -p "$CTL/slots"
+    echo "$jobs" > "$CTL/slots/allowed"
+    rm -f "$CTL/slots/stop"
+    AZM_SLOTS=$CTL/slots
+    export AZM_SLOTS
+    started=$(date +%s%N)
+    # shellcheck disable=SC2046
+    NINJA_STATUS='[%f/%t] ' ninja -C "$BUILD" -j "$jobs" $(cat "$list")
+    ended=$(date +%s%N)
+    printf 'azm-measure jobs=%s objects=%s millis=%s\n' "$jobs" "$(wc -l < "$list" | tr -d ' ')" $(( (ended - started) / 1000000 ))
+    ;;
 check)
     need install
     rm -f "$STATE/check.done" "$CTL/outputs.sha256"
@@ -140,6 +169,6 @@ check)
     say "checked"
     ;;
 *)
-    fail "usage: azm-build prepare|configure|compile|install|check"
+    fail "usage: azm-build prepare|configure|compile|install|check|measure"
     ;;
 esac

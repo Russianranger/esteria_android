@@ -139,6 +139,25 @@ class GuestBuildScripts(unittest.TestCase):
         # The pristine kit is never changed.
         self.assertEqual(sorted(p.name for p in (self.kit / 'source').iterdir()), ['patches', 'tiny-source.tar.gz'])
 
+    def test_measure_compiles_the_same_sample_at_a_worker_count(self):
+        for name in ('prepare', 'configure'):
+            self.step(name)
+        environment = dict(os.environ, AZM_KIT=str(self.kit), AZM_WORK=str(self.work), AZM_JOBS='2',
+                           AZM_MEASURE_OBJECTS='2', AZM_ELF_MACHINE=self.machine)
+        runs = []
+        for _ in range(2):
+            result = subprocess.run(['dash', str(self.work / '.azm/bin/azm-build'), 'measure'], env=environment,
+                                    capture_output=True, text=True, check=True, timeout=300)
+            line = [l for l in result.stdout.splitlines() if l.startswith('azm-measure ')]
+            self.assertEqual(len(line), 1, result.stdout)
+            fields = dict(item.split('=') for item in line[0].split()[1:])
+            self.assertEqual((fields['jobs'], fields['objects']), ('2', '2'))
+            self.assertGreaterEqual(int(fields['millis']), 0)
+            runs.append(fields)
+        # The sample is fixed and each run compiles it again (removed first).
+        self.assertEqual((self.work / '.azm/measure.targets').read_text().count('.o'), 2)
+        self.assertIn('Building CXX', result.stdout)
+
     def test_rejected_patch_and_missing_step_fail(self):
         (self.kit / 'source/patches/0001-extra.patch').write_bytes(PATCH.replace(b'return 1;', b'return 7;'))
         failed = self.step('prepare', check=False)

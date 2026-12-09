@@ -159,6 +159,72 @@ public final class ServerBuild {
         final List<String> timeline = new ArrayList<>();
     }
 
+    /** One guest command under PRoot: how it ended, its session folder and the lines it marked for the caller. */
+    private static final class GuestRun {
+        int exit;
+        boolean stopped;
+        Path session;
+        long millis;
+        final List<String> marked = new ArrayList<>();
+    }
+
+    /**
+     * Runs {@code azm-build <command>} in the kit's environment, relaying ninja's progress and the script's
+     * lines to the status until it exits or the person stops it. Lines starting with "azm-measure " are
+     * kept for the caller. A running governor samples (and, for a compile, steers) the workers.
+     */
+    private static GuestRun runGuest(Context context, Path root, KitManifest kit, Path kitFolder, Path folder, Path work,
+            String command, Map<String, String> extra, Governor governor, long baseMillis, String progressPhase,
+            RuntimeWork.Progress progress, RuntimeWork.Cancellation cancelled) throws IOException {
+        BuildStatus status = BuildStatus.CURRENT;
+        GuestRun run = new GuestRun();
+        run.session = newSession(folder, command);
+        Map<String, String> environment = new TreeMap<>(extra);
+        environment.put("AZM_KIT", BuildKits.KIT_MOUNT);
+        List<ProotLaunch.Mount> mounts = Collections.singletonList(new ProotLaunch.Mount(kitFolder, BuildKits.KIT_MOUNT));
+        BuildSlots slots = new BuildSlots(work.resolve(".azm/slots"));
+        long began = SystemClock.elapsedRealtime();
+        OwnedProcess process = ProotProcess.start(context, BuildKits.environmentInstaller(root), BuildKits.environmentPlan(kit),
+            work, run.session, java.util.Arrays.asList("/bin/sh", "/work/.azm/bin/azm-build", command), environment, mounts, null);
+        LogTail stdout = new LogTail(run.session.resolve("logs/stdout.log"));
+        if (governor != null) governor.start();
+        try {
+            while (process.isAlive()) {
+                if (cancelled != null && cancelled.isCancelled()) {
+                    run.stopped = true;
+                    break;
+                }
+                relay(stdout, status, run);
+                status.elapsed(SystemClock.elapsedRealtime() - began + baseMillis);
+                if (progress != null) progress.update(progressPhase, status.progressLine(), status.finished, status.total);
+                sleep(500);
+            }
+            if (run.stopped) {
+                slots.stop();
+                if (governor != null) governor.stopAllJobs();
+                process.stop(Duration.ofSeconds(20));
+            }
+        } catch (IOException | RuntimeException error) {
+            if (process.isAlive()) try { slots.stop(); process.stop(Duration.ofSeconds(20)); } catch (IOException cleanup) { error.addSuppressed(cleanup); }
+            throw error;
+        } finally {
+            if (governor != null) governor.finish();
+            run.millis = SystemClock.elapsedRealtime() - began;
+        }
+        relay(stdout, status, run);
+        run.exit = run.stopped ? -1 : process.exitCode();
+        return run;
+    }
+
+    private static void relay(LogTail stdout, BuildStatus status, GuestRun run) {
+        for (String line : stdout.lines()) {
+            long[] ninja = BuildText.ninjaProgress(line);
+            if (ninja != null) status.progress(ninja[0], ninja[1], BuildText.ninjaWhat(line));
+            else if (line.startsWith("azm-measure ")) run.marked.add(line);
+            else if (line.startsWith("azm: ")) status.detail(line.substring(5));
+        }
+    }
+
     private static void runStep(Context context, Path root, KitManifest kit, Path kitFolder, Path folder, Path work,
             BuildJournal journal, Path journalFile, BuildJournal.Step step, int max, boolean resumedAfterKill,
             Measurements measured, RuntimeWork.Progress progress, RuntimeWork.Cancellation cancelled) throws IOException {
@@ -170,72 +236,39 @@ public final class ServerBuild {
         journal.running = true;
         journal.write(journalFile);
         status.step(step.label);
-        Path session = newSession(folder, step);
         Map<String, String> environment = new TreeMap<>();
-        environment.put("AZM_KIT", BuildKits.KIT_MOUNT);
         environment.put("AZM_JOBS", Integer.toString(max));
         environment.put("AZM_GOVERNED", "1");
-        List<ProotLaunch.Mount> mounts = Collections.singletonList(new ProotLaunch.Mount(kitFolder, BuildKits.KIT_MOUNT));
-        BuildSlots slots = new BuildSlots(work.resolve(".azm/slots"));
         Governor governor = null;
         if (step == BuildJournal.Step.COMPILE) {
             WorkerGovernor policy = resumedAfterKill && journal.lastAllowed > 0
                 ? WorkerGovernor.resumed(max, journal.lastAllowed) : new WorkerGovernor(max);
+            BuildSlots slots = new BuildSlots(work.resolve(".azm/slots"));
             slots.prepare(policy.allowed());
             governor = new Governor(context, policy, slots, journal, journalFile, measured, folder.resolve("timeline.tsv"));
         }
-        long began = SystemClock.elapsedRealtime();
-        OwnedProcess process = ProotProcess.start(context, BuildKits.environmentInstaller(root), BuildKits.environmentPlan(kit),
-            work, session, java.util.Arrays.asList("/bin/sh", "/work/.azm/bin/azm-build", step.id), environment, mounts, null);
-        LogTail stdout = new LogTail(session.resolve("logs/stdout.log"));
-        if (governor != null) governor.start();
-        boolean stopped = false;
+        GuestRun run;
         try {
-            while (process.isAlive()) {
-                if (cancelled != null && cancelled.isCancelled()) {
-                    stopped = true;
-                    break;
-                }
-                for (String line : stdout.lines()) {
-                    long[] ninja = BuildText.ninjaProgress(line);
-                    if (ninja != null) status.progress(ninja[0], ninja[1], BuildText.ninjaWhat(line));
-                    else if (line.startsWith("azm: ")) status.detail(line.substring(5));
-                }
-                status.elapsed(SystemClock.elapsedRealtime() - began + record.millis);
-                if (progress != null) progress.update("server-build-" + step.id, status.progressLine(), status.finished, status.total);
-                sleep(500);
-            }
-            if (stopped) {
-                slots.stop();
-                if (governor != null) governor.stopAllJobs();
-                process.stop(Duration.ofSeconds(20));
-            }
+            run = runGuest(context, root, kit, kitFolder, folder, work, step.id, environment, governor, record.millis,
+                "server-build-" + step.id, progress, cancelled);
         } catch (IOException | RuntimeException error) {
-            if (process.isAlive()) try { slots.stop(); process.stop(Duration.ofSeconds(20)); } catch (IOException cleanup) { error.addSuppressed(cleanup); }
             record.status = "failed";
             record.detail = String.valueOf(error.getMessage());
             journal.running = false;
             journal.write(journalFile);
             throw error;
-        } finally {
-            if (governor != null) governor.finish();
-            record.millis += SystemClock.elapsedRealtime() - began;
         }
-        for (String line : stdout.lines()) {
-            long[] ninja = BuildText.ninjaProgress(line);
-            if (ninja != null) status.progress(ninja[0], ninja[1], BuildText.ninjaWhat(line));
-        }
+        record.millis += run.millis;
         journal.running = false;
-        if (stopped) {
+        if (run.stopped) {
             record.status = "stopped";
             journal.result = "stopped";
             journal.write(journalFile);
             throw new RuntimeWork.CancelledException();
         }
-        int exit = process.exitCode();
-        if (exit != 0) {
+        if (run.exit != 0) {
             record.status = "failed";
-            record.detail = failureText(session, exit);
+            record.detail = failureText(run.session, run.exit);
             journal.result = step.label + " failed";
             journal.write(journalFile);
             throw new IOException(step.label + " failed: " + record.detail);
@@ -243,6 +276,112 @@ public final class ServerBuild {
         record.status = "done";
         journal.write(journalFile);
         pruneSessions(folder.resolve("sessions"), 12);
+    }
+
+    /** Objects compiled at each worker count by {@link #measure}. */
+    public static final int MEASURE_OBJECTS = 12;
+
+    /**
+     * Phase 1's comparison: the same sample of objects compiled at each worker count, with the time and
+     * the device's memory recorded for each. The source is prepared and configured first if needed; the
+     * worker count is fixed for each run (no governor decisions), only sampled.
+     */
+    public static Result measure(Context context, Path root, KitManifest kit, int[] counts, RuntimeWork.Progress progress,
+            RuntimeWork.Cancellation cancelled) throws IOException {
+        BuildStatus status = BuildStatus.CURRENT;
+        Path kitFolder = BuildKits.store(root).installed(kit);
+        if (kitFolder == null) throw new IOException("Import the build kit first (Server builds → Import build kit)");
+        status.begin(kit.label + " · measuring workers");
+        try {
+            status.step("Preparing the build environment");
+            BuildKits.prepareEnvironment(root, kit, kitFolder, (phase, path, done, total) -> status.detail(
+                "Installing the build environment…" + (total > 0 ? " " + (done >> 20) + " of " + (total >> 20) + " MB" : "")), cancelled);
+            Path folder = Files.createDirectories(folder(root, kit));
+            Path work = Files.createDirectories(folder.resolve("work"));
+            Path journalFile = folder.resolve("journal.json");
+            BuildJournal journal = BuildJournal.read(journalFile);
+            journal.recoverAfterRestart();
+            if (!kit.kitId.equals(journal.kitId)) {
+                journal = new BuildJournal();
+                journal.kitId = kit.kitId;
+                journal.label = kit.label;
+                journal.createdAt = System.currentTimeMillis();
+            }
+            journal.write(journalFile);
+            BuildKits.installGuestScripts(context, work.resolve(".azm/bin"));
+            Measurements unused = new Measurements();
+            for (BuildJournal.Step step : new BuildJournal.Step[]{BuildJournal.Step.PREPARE, BuildJournal.Step.CONFIGURE})
+                if (!"done".equals(journal.steps.get(step).status))
+                    runStep(context, root, kit, kitFolder, folder, work, journal, journalFile, step, 1, false, unused, progress, cancelled);
+            List<String> rows = new ArrayList<>();
+            StringBuilder summary = new StringBuilder();
+            for (int index = 0; index < counts.length; index++) {
+                int jobs = counts[index];
+                status.step(String.format(Locale.ROOT, "Measuring %d worker%s (%d of %d)", jobs, jobs == 1 ? "" : "s", index + 1, counts.length));
+                Measurements measured = new Measurements();
+                Governor sampler = new Governor(context, null, new BuildSlots(work.resolve(".azm/slots")), journal, journalFile,
+                    measured, folder.resolve("timeline.tsv"));
+                Map<String, String> environment = new TreeMap<>();
+                environment.put("AZM_JOBS", Integer.toString(jobs));
+                environment.put("AZM_MEASURE_OBJECTS", Integer.toString(MEASURE_OBJECTS));
+                GuestRun run = runGuest(context, root, kit, kitFolder, folder, work, "measure", environment, sampler, 0,
+                    "server-build-measure", progress, cancelled);
+                if (run.stopped) throw new RuntimeWork.CancelledException();
+                if (run.exit != 0 || run.marked.isEmpty())
+                    throw new IOException("Measuring " + jobs + " workers failed: " + failureText(run.session, run.exit));
+                Map<String, String> fields = new TreeMap<>();
+                for (String item : run.marked.get(run.marked.size() - 1).substring(12).trim().split("\\s+")) {
+                    int equals = item.indexOf('=');
+                    if (equals > 0) fields.put(item.substring(0, equals), item.substring(equals + 1));
+                }
+                long millis = Long.parseLong(fields.getOrDefault("millis", "0"));
+                int objects = Integer.parseInt(fields.getOrDefault("objects", "0"));
+                rows.add(String.format(Locale.ROOT, "{\"workers\": %d, \"objects\": %d, \"millis\": %d, \"lowestAvailableBytes\": %d, "
+                    + "\"peakBuildBytes\": %d, \"peakJobBytes\": %d, \"memTotalBytes\": %d}", jobs, objects, millis,
+                    measured.minAvailable == Long.MAX_VALUE ? -1 : measured.minAvailable, measured.peakBuildBytes, measured.peakJobBytes,
+                    measured.memTotal));
+                String line = String.format(Locale.ROOT, "%d worker%s: %d objects in %s · lowest free %s · jobs peak %s", jobs,
+                    jobs == 1 ? "" : "s", objects, BuildText.duration(millis),
+                    measured.minAvailable == Long.MAX_VALUE ? "?" : BuildText.gib(measured.minAvailable), BuildText.gib(measured.peakBuildBytes));
+                summary.append(summary.length() == 0 ? "" : "\n").append(line);
+                status.detail(summary.toString());
+                writeMeasurements(context, kit, folder, rows);
+            }
+            String text = "Worker measurement (" + MEASURE_OBJECTS + " objects of " + kit.label + "):\n" + summary;
+            status.done(text);
+            return new Result(writeMeasurements(context, kit, folder, rows), text);
+        } catch (IOException | RuntimeException failure) {
+            status.failed(failure.getMessage());
+            throw failure;
+        } finally {
+            status.end();
+        }
+    }
+
+    private static Path measurementFile;
+
+    private static synchronized Path writeMeasurements(Context context, KitManifest kit, Path folder, List<String> rows) throws IOException {
+        Path directory = Files.createDirectories(folder.resolve("measurements"));
+        if (measurementFile == null || !measurementFile.startsWith(directory) || rows.size() == 1)
+            measurementFile = directory.resolve(System.currentTimeMillis() + ".json");
+        String text = "{\n  \"formatVersion\": 1,\n  \"scope\": \"azerrothmulti-worker-measurement\",\n  \"kitId\": \"" + kit.kitId
+            + "\",\n  \"label\": " + BuildText.json(kit.label) + ",\n  \"device\": {\"model\": "
+            + BuildText.json(Build.MANUFACTURER + " " + Build.MODEL) + ", \"cores\": " + cores() + ", \"sdk\": " + Build.VERSION.SDK_INT
+            + "},\n  \"objectsPerRun\": " + MEASURE_OBJECTS + ",\n  \"runs\": [\n    " + String.join(",\n    ", rows) + "\n  ]\n}\n";
+        Files.write(measurementFile, text.getBytes(StandardCharsets.UTF_8));
+        return measurementFile;
+    }
+
+    /** The newest worker measurement's text, or null. */
+    public static String latestMeasurement(Path root, KitManifest kit) {
+        Path directory = folder(root, kit).resolve("measurements");
+        List<Path> all = new ArrayList<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory, "*.json")) { for (Path entry : entries) all.add(entry); }
+        catch (IOException none) { return null; }
+        if (all.isEmpty()) return null;
+        Collections.sort(all);
+        try { return new String(Files.readAllBytes(all.get(all.size() - 1)), StandardCharsets.UTF_8); }
+        catch (IOException unreadable) { return null; }
     }
 
     /**
@@ -289,7 +428,8 @@ public final class ServerBuild {
 
         @Override public void run() {
             BuildStatus status = BuildStatus.CURRENT;
-            status.workers(policy.allowed(), policy.max(), WorkerGovernor.display(policy.allowed(), policy.max(), policy.state()), 0);
+            if (policy != null)
+                status.workers(policy.allowed(), policy.max(), WorkerGovernor.display(policy.allowed(), policy.max(), policy.state()), 0);
             while (running) {
                 try {
                     tick(status);
@@ -302,8 +442,10 @@ public final class ServerBuild {
 
         private void tick(BuildStatus status) throws IOException {
             long now = SystemClock.elapsedRealtime();
-            int setting = maxWorkers(context);
-            if (setting != policy.max()) policy.setMax(setting);
+            if (policy != null) {
+                int setting = maxWorkers(context);
+                if (setting != policy.max()) policy.setMax(setting);
+            }
             long[] memory = BuildText.memInfo(new String(Files.readAllBytes(Paths.get("/proc/meminfo")), StandardCharsets.US_ASCII));
             if (memory == null) return;
             if (thresholdAt == Long.MIN_VALUE || now - thresholdAt > 10_000) { threshold = memory(context).threshold; thresholdAt = now; }
@@ -320,14 +462,21 @@ public final class ServerBuild {
             while (!largestJobs.isEmpty() && now - largestJobs.peekFirst()[0] > JOB_WINDOW_MILLIS) largestJobs.removeFirst();
             long recentLargest = 0;
             for (long[] item : largestJobs) recentLargest = Math.max(recentLargest, item[1]);
-            WorkerGovernor.Decision decision = policy.update(new WorkerGovernor.Sample(now, memory[0], memory[1], threshold,
-                recentLargest, jobBytes));
-            if (decision.changed || slots.allowed() != decision.allowed) slots.setAllowed(decision.allowed);
-            if (decision.requeueNewest && !jobs.isEmpty()) requeue(jobs.get(jobs.size() - 1), tree);
             measured.memTotal = memory[0];
             measured.minAvailable = Math.min(measured.minAvailable, memory[1]);
             measured.peakBuildBytes = Math.max(measured.peakBuildBytes, total);
             measured.peakJobBytes = Math.max(measured.peakJobBytes, largest);
+            if (policy == null) {
+                // Measuring: the worker count is fixed; only memory is recorded.
+                int allowed = slots.allowed();
+                status.workers(allowed, allowed, String.format(Locale.ROOT, "Workers: %d (fixed for this measurement)", allowed), jobs.size());
+                status.memory(memory[1], total, slots.requeued());
+                return;
+            }
+            WorkerGovernor.Decision decision = policy.update(new WorkerGovernor.Sample(now, memory[0], memory[1], threshold,
+                recentLargest, jobBytes));
+            if (decision.changed || slots.allowed() != decision.allowed) slots.setAllowed(decision.allowed);
+            if (decision.requeueNewest && !jobs.isEmpty()) requeue(jobs.get(jobs.size() - 1), tree);
             measured.peakAllowed = Math.max(measured.peakAllowed, decision.allowed);
             if (decision.changed || decision.requeueNewest) {
                 String row = String.format(Locale.ROOT, "%d\t%d\t%d\t%s\t%d\t%d%s", (now - began) / 1000, decision.allowed,
@@ -477,9 +626,9 @@ public final class ServerBuild {
         return receipt;
     }
 
-    private static Path newSession(Path folder, BuildJournal.Step step) throws IOException {
+    private static Path newSession(Path folder, String name) throws IOException {
         Path sessions = Files.createDirectories(folder.resolve("sessions"));
-        return Files.createDirectory(sessions.resolve(System.currentTimeMillis() + "-" + step.id),
+        return Files.createDirectory(sessions.resolve(System.currentTimeMillis() + "-" + name),
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
     }
 
@@ -647,6 +796,8 @@ public final class ServerBuild {
                 String receipt = latestReceipt(root, kit);
                 // Support facts keep 8 KB each: the receipt's head, and the newest worker changes.
                 if (receipt != null) facts.put(prefix + "receipt", receipt.length() > 8000 ? receipt.substring(0, 8000) : receipt);
+                String measurement = latestMeasurement(root, kit);
+                if (measurement != null) facts.put(prefix + "measurement", measurement.length() > 8000 ? measurement.substring(0, 8000) : measurement);
                 facts.put(prefix + "timeline", String.join("\n", tail(folder.resolve("timeline.tsv"), 60)));
                 List<Path> sessions = new ArrayList<>();
                 try (DirectoryStream<Path> entries = Files.newDirectoryStream(folder.resolve("sessions"))) { for (Path entry : entries) sessions.add(entry); }
