@@ -13,6 +13,10 @@ Read STATUS.md, HANDOFF.md, ANDROID-PORT-PLAN.md, BUILDING.md and ASSET-REQUIREM
 - Do not ask user to install preliminary startup probes. Main stock candidate targets local login, a Human Warrior in a stock starting area, movement/camera, persistence and offline relaunch. Bot AI and custom content are deferred. Continue independent work when assets are missing.
 - Update records and push meaningful checkpoints before ending. State truthfully whether any real execution mechanism remains running.
 
+## AzeRRothMulti branch
+
+Branch `azerrothmulti` builds the separate AzeRRothMulti app (package `io.github.russianranger.azerrothmulti`, label `AzeRRothMulti`, both from `app/identity.json`). Read AZERROTHMULTI.md first. AzeRRothMulti work goes on `azerrothmulti`; `multi-profile` stays the working Esteria app, so carry shared fixes across by cherry-pick, never by merging either branch into the other. Sign only with `azerrothmulti-signing.yml` (the persistent key, checked against the certificate pinned in `app/azerrothmulti-signing.lock.json`); advance the azerrothmulti versionCode in `android-local-game-profile.yml` for each delivered build. Do not publish releases. Server builds happen on the device from pinned, hashed sources; CI builds are comparisons only.
+
 ## Non-custom branch
 
 Default content profile is `stock-3.3.5a`; package `io.github.russianranger.esteria.stock`. Preserve `main`, `android/client-server`, custom branches and existing releases. Custom MPQs/catalogues/races/HD/Retail/Forever content are not stock acceptance gates. Keep Blizzard patch archives and signed stock UI checks. Work from the selected exact client/server pins; do not substitute x86 Wow.exe. Never promote component fixtures to world-entry evidence.

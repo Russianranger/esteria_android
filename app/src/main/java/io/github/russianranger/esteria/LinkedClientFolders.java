@@ -54,7 +54,7 @@ final class LinkedClientFolders {
 
     static Location resolve(Context context, Uri tree) throws IOException {
         if (!supported()) throw new IOException("Linking a client folder needs Android 11 or newer. Import the client instead.");
-        if (!hasAccess()) throw new IOException("Allow All files access for Esteria, then link the folder again. Nothing was changed.");
+        if (!hasAccess()) throw new IOException("Allow All files access for " + BuildConfig.APP_NAME + ", then link the folder again. Nothing was changed.");
         if (tree == null || !EXTERNAL_STORAGE.equals(tree.getAuthority()) || !DocumentsContract.isTreeUri(tree))
             throw new IOException("Choose the folder from this device's storage or SD card in the picker. Folders from other apps or cloud storage can only be imported.");
         String id = DocumentsContract.getTreeDocumentId(tree);
@@ -82,7 +82,7 @@ final class LinkedClientFolders {
                 Path base = home ? volumeRoot.resolve(Environment.DIRECTORY_DOCUMENTS) : volumeRoot;
                 Path folder = (relative.isEmpty() ? base : base.resolve(relative)).toRealPath();
                 if (!folder.startsWith(volumeRoot) || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) || !Files.isReadable(folder))
-                    throw new IOException("Esteria cannot read that folder on " + label + ". Check All files access, then try again.");
+                    throw new IOException(BuildConfig.APP_NAME + " cannot read that folder on " + label + ". Check All files access, then try again.");
                 return new Location(folder, volumeRoot, label);
             } catch (InvalidPathException invalid) {
                 throw new IOException("That folder's name cannot be read as a path. Import the client instead.", invalid);

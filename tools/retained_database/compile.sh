@@ -5,7 +5,7 @@ mkdir -p "$work/classes" "$work/generated/io/github/russianranger/esteria"
 python3 - "$work" <<'PY'
 from pathlib import Path
 import re, sys
-fields = {'DEBUG': 'boolean'}
+fields = {'DEBUG': 'boolean', 'APPLICATION_ID': 'String'}
 for script in Path('app').glob('*.gradle'):
     for kind, name in re.findall(r"buildConfigField\s+'(String|boolean|int|long)',\s*'([A-Z0-9_]+)'", script.read_text()):
         fields[name] = kind

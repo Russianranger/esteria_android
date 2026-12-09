@@ -27,7 +27,8 @@ public final class SignedDatabaseUpdate {
         Class<?> thread=Class.forName("android.app.ActivityThread");
         Object instance=thread.getMethod("systemMain").invoke(null);
         Context system=(Context)thread.getMethod("getSystemContext").invoke(instance);
-        Context pkg=system.createPackageContext("io.github.russianranger.esteria.stock",0);
+        // The installed app supplies BuildConfig (the observer DEX carries no product classes).
+        Context pkg=system.createPackageContext(io.github.russianranger.esteria.BuildConfig.APPLICATION_ID,0);
         require(pkg.getApplicationInfo().uid==android.os.Process.myUid(),"installed UID required");
         Context context=new ContextWrapper(pkg){@Override public Context getApplicationContext(){return this;}};
         System.load(pkg.getApplicationInfo().nativeLibraryDir+"/libesteria_process.so");

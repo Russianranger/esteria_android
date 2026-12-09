@@ -281,7 +281,7 @@ public final class SessionService extends Service {
             return START_NOT_STICKY;
         }
         // A repeated startForegroundService call still requires a foreground response.
-        foreground("Preparing Esteria",busy.get()?activeAction:intent.getAction());
+        foreground("Preparing "+BuildConfig.APP_NAME,busy.get()?activeAction:intent.getAction());
         if(EXPORT.equals(intent.getAction())&&busy.get()) {
             if(isStorageAction(activeAction)){supportStatus="Storage maintenance is active; export support after it finishes.";return START_NOT_STICKY;}
             if(!EXPORT.equals(activeAction)&&exporting.compareAndSet(false,true))supportWorker.execute(()->{
@@ -2047,7 +2047,7 @@ public final class SessionService extends Service {
         Intent open = new Intent(this, MainActivity.class);
         Intent cancel = new Intent(this, SessionService.class).setAction(CANCEL);
         Notification notification = new Notification.Builder(this, CHANNEL)
-                .setContentTitle("Esteria").setContentText(text).setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle(BuildConfig.APP_NAME).setContentText(text).setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
                 .addAction(new Notification.Action.Builder(null, "Stop", PendingIntent.getService(this, 1, cancel, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build())
                 .setOngoing(true).build();

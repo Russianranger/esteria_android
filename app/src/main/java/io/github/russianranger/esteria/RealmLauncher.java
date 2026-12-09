@@ -45,7 +45,7 @@ final class RealmLauncher extends FrameLayout {
         LinearLayout column = column();
         column.setPadding(dp(22), dp(18), dp(22), dp(12));
         scroll.addView(column);
-        TextView title = label("Esteria", 40, GOLD);
+        TextView title = label(BuildConfig.APP_NAME, 40, GOLD);
         title.setIncludeFontPadding(false);
         title.setTypeface(display, Typeface.BOLD);
         column.addView(title);

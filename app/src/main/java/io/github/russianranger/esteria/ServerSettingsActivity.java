@@ -240,7 +240,7 @@ public final class ServerSettingsActivity extends Activity {
         summary.setText((changed == 0 ? "No changes" : changed + (changed == 1 ? " setting changed" : " settings changed")) +
             " · changes apply the next time you start the local game; the server does not need to run to change them. " +
             files.size() + (files.size() == 1 ? " file" : " files") + ": worldserver.conf and the server modules' own. " +
-            "Settings marked Esteria are managed by the app.");
+            "Settings marked " + BuildConfig.APP_NAME + " are managed by the app.");
         resetAll.setEnabled(changed > 0);
     }
 
@@ -257,13 +257,13 @@ public final class ServerSettingsActivity extends Activity {
     }
 
     private String detail(ServerConfigFile.Setting setting) {
-        if (rules.managed(setting.key)) return "Managed by Esteria";
+        if (rules.managed(setting.key)) return "Managed by " + BuildConfig.APP_NAME;
         String mine = overrides.get(setting.file, setting.key), launch = rules.launchDefault(setting.key);
         String base = launch != null ? launch : setting.value;
         StringBuilder out = new StringBuilder();
         if (mine != null) out.append("Your value: ").append(shown(setting, mine)).append("   ·   default ").append(shown(setting, base));
         else out.append(shown(setting, base));
-        if (launch != null && mine == null) out.append("   ·   Esteria's lighter tick (file ").append(setting.value).append(')');
+        if (launch != null && mine == null) out.append("   ·   the app's lighter tick (file ").append(setting.value).append(')');
         if (rules.heavy(setting.key)) out.append("   ·   can raise heat");
         return out.toString();
     }
@@ -271,7 +271,7 @@ public final class ServerSettingsActivity extends Activity {
     private void edit(ServerConfigFile.Setting setting) {
         if (rules.managed(setting.key)) {
             new AlertDialog.Builder(this, R.style.RealmDialog).setTitle(setting.key)
-                .setMessage("Esteria manages this setting, so it cannot be changed here. It covers the database, paths, network " +
+                .setMessage(BuildConfig.APP_NAME + " manages this setting, so it cannot be changed here. It covers the database, paths, network " +
                     (profile.isStock() ? "and logging, and the modules the stock 3.3.5a profile keeps off." :
                         "and logging; every module listener stays on this device.") + "\n\n" + setting.help)
                 .setPositiveButton("OK", null).show();
@@ -284,7 +284,7 @@ public final class ServerSettingsActivity extends Activity {
         body.setPadding(dp(20), dp(8), dp(20), dp(4));
         StringBuilder about = new StringBuilder(fileLabel(setting.file)).append(" · ").append(setting.section);
         about.append("\nDefault: ").append(shown(setting, base));
-        if (launch != null) about.append(" (Esteria's lighter tick; the file says ").append(setting.value).append(')');
+        if (launch != null) about.append(" (the app's lighter tick; the file says ").append(setting.value).append(')');
         if (rules.heavy(setting.key)) about.append("\nRaising this can increase CPU load, heat and start-up time.");
         if (setting.key.startsWith("AiPlayerbot.") && (setting.key.contains("RandomBot") || setting.key.contains("AddClassAccount")))
             about.append("\nRandom bots have not been tested on the Thor. The first start creates their accounts and characters, " +
@@ -424,7 +424,7 @@ public final class ServerSettingsActivity extends Activity {
 
     private void confirmResetAll() {
         new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Reset all changes?")
-            .setMessage("Every server setting returns to Esteria's default at the next start.")
+            .setMessage("Every server setting returns to the app's default at the next start.")
             .setPositiveButton("Reset", (dialog, which) -> { overrides.clear(); save(); })
             .setNegativeButton("Cancel", null).show();
     }

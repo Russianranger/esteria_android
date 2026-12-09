@@ -80,10 +80,10 @@ public final class BottomScreenActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setGravity(Gravity.CENTER);
         page.setPadding(pad, pad, pad, pad);
-        TextView title = text("Esteria", 26, RealmLauncher.GOLD);
+        TextView title = text(BuildConfig.APP_NAME, 26, RealmLauncher.GOLD);
         title.setGravity(Gravity.CENTER);
         page.addView(title);
-        TextView body = text("The game runs on the top screen. Esteria keeps this screen while it runs, so Android does not hand "
+        TextView body = text("The game runs on the top screen. " + BuildConfig.APP_NAME + " keeps this screen while it runs, so Android does not hand "
             + "it to the launcher and close the game to make room.\n\nOptions → Bottom screen in game chooses what shows here "
             + "(Companion shows the map, bags and quests for the Esteria profile).", 15, Color.rgb(196, 204, 212));
         body.setGravity(Gravity.CENTER);
@@ -120,9 +120,9 @@ public final class BottomScreenActivity extends Activity {
         box.addView(title);
         String what = companion != null
             ? "This closes the whole bottom screen: the map, bags and quests stop showing here and Android gets the screen back."
-            : "This closes Esteria's panel and gives the bottom screen back to Android.";
+            : "This closes the " + BuildConfig.APP_NAME + " panel and gives the bottom screen back to Android.";
         TextView body = text(what + " The game keeps running on the top screen.\n\nTo bring it back, open the gear menu in the "
-            + "game (⚙) and choose “Show the bottom screen”.\n\nWhile Esteria holds this screen, Android cannot restart its home "
+            + "game (⚙) and choose “Show the bottom screen”.\n\nWhile " + BuildConfig.APP_NAME + " holds this screen, Android cannot restart its home "
             + "screen here and close the game for memory.", 15, Color.rgb(200, 208, 216));
         body.setGravity(Gravity.CENTER);
         body.setPadding(0, dp(14), 0, dp(22));

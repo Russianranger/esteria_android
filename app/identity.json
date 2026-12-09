@@ -1,0 +1,9 @@
+{
+  "formatVersion": 1,
+  "appName": "AzeRRothMulti",
+  "applicationId": "io.github.russianranger.azerrothmulti",
+  "versionNamePrefix": "0.1.",
+  "defaultVersionCode": 1,
+  "signingLock": "app/azerrothmulti-signing.lock.json",
+  "apkBaseName": "AzeRRothMulti"
+}

@@ -1,0 +1,166 @@
+name: AzeRRothMulti signed APK
+# Signs the verified unsigned AzeRRothMulti package with the owner's persistent key (the same
+# key as the Esteria apps, from repository secrets) and publishes nothing. The public lock
+# app/azerrothmulti-signing.lock.json pins that key's certificate, so every build signed here
+# installs over the previous one. AzeRRothMulti is its own package and installs beside Esteria.
+on:
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - '.github/workflows/azerrothmulti-signing.yml'
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Successful azerrothmulti package run id (blank selects the latest)
+        required: false
+        default: ''
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azerrothmulti-signing
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Select the verified unsigned AzeRRothMulti package
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.package_run }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PACKAGE_RUN:-}" ]; then
+            run="$PACKAGE_RUN"
+          else
+            run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow android-local-game-profile.yml --branch azerrothmulti \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          fi
+          if [ -z "$run" ]; then
+            # The first push of this workflow registers it before any package run exists.
+            echo "No successful azerrothmulti package run yet; nothing to sign."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$run" =~ ^[0-9]+$ ]]
+          read -r branch sha conclusion < <(gh run view "$run" -R "$GITHUB_REPOSITORY" \
+            --json headBranch,headSha,conclusion --jq '[.headBranch,.headSha,.conclusion]|@tsv')
+          test "$branch" = azerrothmulti
+          test "$conclusion" = success
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/locked-java-gradle
+        if: steps.source.outputs.found == 'true'
+        with:
+          read_token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.source.outputs.found == 'true'
+        with:
+          name: unsigned-local-game-profile-release-arm64-${{ steps.source.outputs.sha }}
+          path: ${{ runner.temp }}/unsigned
+          run-id: ${{ steps.source.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Install Android command-line tools explicitly
+        if: steps.source.outputs.found == 'true'
+        run: |
+          export ANDROID_HOME="$RUNNER_TEMP/esteria-android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl --fail --location --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-commandline.zip"
+          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  '"$RUNNER_TEMP/android-commandline.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/android-commandline.zip" -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/12.0"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/12.0/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Android build tools
+        if: steps.source.outputs.found == 'true'
+        run: |
+          (set +o pipefail; yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null)
+          sdkmanager --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+      - name: Verify the unsigned input is the package run's own verified bytes
+        id: input
+        if: steps.source.outputs.found == 'true'
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          unsigned="$RUNNER_TEMP/unsigned/app/build/outputs/apk/release/app-release-unsigned.apk"
+          proof="$RUNNER_TEMP/unsigned/out/coherent-release-evidence/unsigned-release-package.json"
+          version=$(python3 - "$unsigned" "$proof" <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          from tools import sign_android_apk as signing
+          apk=Path(sys.argv[1]); proof=json.loads(Path(sys.argv[2]).read_bytes())
+          assert proof['integrationRevision']==os.environ['SOURCE_SHA'], 'package-revision-differs'
+          assert proof['apk']=={'bytes':apk.stat().st_size,'sha256':signing.digest(apk)}, 'unsigned-apk-differs-from-proof'
+          tools=signing.sdk_tools(Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0')
+          manifest=signing.manifest(apk,tools,signing.version(proof['manifest']['versionCode']),signing.APP_PACKAGE)
+          assert manifest['debuggable'] is False, 'release-apk-must-not-be-debuggable'
+          assert manifest['versionName']==signing.APP_IDENTITY['versionNamePrefix']+str(manifest['versionCode'])
+          print(manifest['versionCode'])
+          PY
+          )
+          echo "apk=$unsigned" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Sign with the owner's persistent key, checked against the pinned certificate
+        id: persistent
+        if: steps.source.outputs.found == 'true'
+        env:
+          ESTERIA_KEYSTORE_BASE64: ${{ secrets.ESTERIA_KEYSTORE_BASE64 }}
+          ESTERIA_KEYSTORE_PASSWORD: ${{ secrets.ESTERIA_KEYSTORE_PASSWORD }}
+          ESTERIA_KEY_PASSWORD: ${{ secrets.ESTERIA_KEY_PASSWORD }}
+          ESTERIA_KEY_ALIAS: ${{ secrets.ESTERIA_KEY_ALIAS }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_RUN: ${{ steps.source.outputs.run }}
+          UNSIGNED: ${{ steps.input.outputs.apk }}
+          VERSION: ${{ steps.input.outputs.version }}
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/app-signing"
+          mkdir -p "$out"
+          lock=$(python3 -c 'from tools import sign_android_apk as s;print(s.APP_SIGNING_LOCK)')
+          base=$(python3 -c 'from tools import sign_android_apk as s;print(s.APP_IDENTITY["apkBaseName"])')
+          python3 tools/sign_non_custom_ci.py --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk "$UNSIGNED" --version-code "$VERSION" --lock "$lock" \
+            --private-directory "$RUNNER_TEMP/azerrothmulti-signing-private" --output "$out/signed"
+          name="$base-v$VERSION-arm64.apk"
+          mv "$out/signed/esteria-development.apk" "$out/signed/$name"
+          apk_sha=$(sha256sum "$out/signed/$name" | cut -d' ' -f1)
+          certificate=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["certificateSha256"])' "$lock")
+          cat > "$out/signed/README.txt" <<EOF
+          AzeRRothMulti test APK
+          Built from azerrothmulti $SOURCE_SHA (package run $SOURCE_RUN), versionCode $VERSION.
+          Signed with the owner's persistent key (the same key as the Esteria apps), checked
+          against the pinned certificate. It is a test build, not a release: nothing was published.
+
+          Install: AzeRRothMulti is its own app (io.github.russianranger.azerrothmulti) and installs
+          beside Esteria without touching it. Later AzeRRothMulti builds signed this way install
+          over this one and keep its data.
+
+          APK SHA-256:         $apk_sha
+          Certificate SHA-256: $certificate
+          EOF
+          {
+            echo "### Signed AzeRRothMulti APK"
+            echo "- Source: azerrothmulti \`$SOURCE_SHA\`, package run $SOURCE_RUN, versionCode $VERSION"
+            echo "- APK SHA-256: \`$apk_sha\`"
+            echo "- Persistent certificate SHA-256: \`$certificate\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "name=signed-azerrothmulti-arm64-$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.source.outputs.found == 'true'
+        with:
+          name: ${{ steps.persistent.outputs.name }}
+          path: ${{ runner.temp }}/app-signing/signed/
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error

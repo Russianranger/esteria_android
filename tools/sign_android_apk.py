@@ -28,7 +28,34 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = 'io.github.russianranger.esteria'
 STOCK_PACKAGE = PACKAGE + '.stock'
-PACKAGES = frozenset((PACKAGE, STOCK_PACKAGE))
+IDENTITY = ROOT / 'app/identity.json'
+IDENTITY_FIELDS = {'formatVersion', 'appName', 'applicationId', 'versionNamePrefix', 'defaultVersionCode',
+                   'signingLock', 'apkBaseName'}
+
+
+def app_identity(path=IDENTITY):
+    """The app this branch builds: one public record shared with Gradle and CI."""
+    raw = Path(path).read_bytes()
+    if len(raw) > 4096:
+        raise ValueError('app-identity-too-large')
+    value = json.loads(raw)
+    ok = (type(value) is dict and set(value) == IDENTITY_FIELDS and value['formatVersion'] == 1
+          and isinstance(value['applicationId'], str)
+          and re.fullmatch(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+', value['applicationId'])
+          and isinstance(value['appName'], str) and re.fullmatch(r'[A-Za-z0-9 ._-]{1,40}', value['appName'])
+          and isinstance(value['apkBaseName'], str) and re.fullmatch(r'[A-Za-z0-9._-]{1,40}', value['apkBaseName'])
+          and isinstance(value['versionNamePrefix'], str) and re.fullmatch(r'[0-9]+\.[0-9]+\.', value['versionNamePrefix'])
+          and type(value['defaultVersionCode']) is int and 0 < value['defaultVersionCode'] <= 2_100_000_000
+          and isinstance(value['signingLock'], str) and re.fullmatch(r'app/[a-z0-9-]+-signing\.lock\.json', value['signingLock']))
+    if not ok:
+        raise ValueError('app-identity-invalid')
+    return value
+
+
+APP_IDENTITY = app_identity()
+APP_PACKAGE = APP_IDENTITY['applicationId']
+APP_SIGNING_LOCK = ROOT / APP_IDENTITY['signingLock']
+PACKAGES = frozenset((PACKAGE, STOCK_PACKAGE, APP_PACKAGE))
 LOCK = ROOT / 'app/development-signing.lock.json'
 MAX_VERSION = 2_100_000_000
 HEX = re.compile(r'[0-9a-f]{64}')

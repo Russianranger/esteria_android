@@ -1,7 +1,12 @@
 plugins { id 'com.android.application' }
 def sourceLock = new groovy.json.JsonSlurper().parse(rootProject.file('sources.lock.json'))
 def clientRevision = sourceLock.sources.client.commit
-def selectedVersionCode = providers.gradleProperty('buildVersionCode').getOrElse('29').toInteger()
+// One identity record for Gradle, the signing tools and CI: app/identity.json.
+def appIdentity = new groovy.json.JsonSlurper().parse(file('identity.json'))
+if (appIdentity.formatVersion != 1 || !(appIdentity.applicationId ==~ /[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+/)
+        || !(appIdentity.appName ==~ /[A-Za-z0-9 ._-]{1,40}/) || !(appIdentity.versionNamePrefix ==~ /[0-9]+\.[0-9]+\./))
+    throw new GradleException('app/identity.json is invalid')
+def selectedVersionCode = providers.gradleProperty('buildVersionCode').getOrElse(appIdentity.defaultVersionCode.toString()).toInteger()
 def serverRevision = sourceLock.sources.server.commit
 def prootProvider = providers.gradleProperty('prootProviderDir').orNull
 def serverProvider = providers.gradleProperty('serverRuntimeProviderDir').orNull
@@ -32,13 +37,15 @@ android {
     compileSdk 35
     buildToolsVersion '35.0.0'
     defaultConfig {
-        // A distinct package keeps the custom app, databases and saves intact.
-        applicationId 'io.github.russianranger.esteria.stock'
+        // A distinct package keeps the Esteria apps, their databases and saves intact.
+        applicationId appIdentity.applicationId
         minSdk 26
         targetSdk 35
         versionCode selectedVersionCode
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionName '0.1.0-non-custom.' + selectedVersionCode
+        versionName appIdentity.versionNamePrefix + selectedVersionCode
+        manifestPlaceholders = [appName: appIdentity.appName]
+        buildConfigField 'String', 'APP_NAME', '"' + appIdentity.appName + '"'
         buildConfigField 'String', 'CONTENT_PROFILE', '"stock-3.3.5a"'
         buildConfigField 'String', 'CONTENT_PROFILE_LABEL', '"Stock 3.3.5a / non-custom"'
         buildConfigField 'String', 'SOURCE_REVISION', '"' + providers.gradleProperty('sourceRevision').getOrElse('local-uncommitted').replaceAll('[^a-zA-Z0-9._-]', '_') + '"'

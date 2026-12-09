@@ -5,7 +5,13 @@ import subprocess
 import sys
 import time
 
-PACKAGE = 'io.github.russianranger.esteria.stock'
+import json
+
+# The package this branch builds (app/identity.json); the QA device installs that app.
+_IDENTITY = json.loads((Path(__file__).resolve().parents[2] / 'app/identity.json').read_bytes())
+PACKAGE = _IDENTITY['applicationId']
+if not re.fullmatch(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+', PACKAGE):
+    raise SystemExit('invalid app identity')
 CONTAINER = 'esteria-android-qa'
 BOOT = {'BOOTCLASSPATH', 'DEX2OATBOOTCLASSPATH', 'SYSTEMSERVERCLASSPATH', 'ANDROID_DATA',
         'ANDROID_ROOT', 'ANDROID_ART_ROOT', 'ANDROID_I18N_ROOT', 'ANDROID_TZDATA_ROOT',

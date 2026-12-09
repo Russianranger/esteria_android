@@ -12,9 +12,9 @@
     <!-- Optional, user-granted on Android 11+: read a linked client folder in place on an SD card.
          Esteria only reads that folder; imports keep using the system picker without it. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage,ProtectedPermissions" />
-    <application android:label="Esteria Stock 3.3.5a" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="false"
+    <application android:label="${appName}" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="false"
         android:largeHeap="true"
-        android:dataExtractionRules="@xml/data_extraction_rules" android:icon="@drawable/ic_esteria"
+        android:dataExtractionRules="@xml/data_extraction_rules" android:icon="@drawable/ic_azerrothmulti"
         android:supportsRtl="true" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="keyboard|keyboardHidden|orientation|screenSize">
             <intent-filter>
@@ -26,7 +26,7 @@
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" android:windowSoftInputMode="adjustResize" />
         <!-- While a game session runs: the second display (bottom screen), its own task, never focusable. -->
         <activity android:name=".BottomScreenActivity" android:exported="false" android:excludeFromRecents="true"
-            android:taskAffinity="io.github.russianranger.esteria.bottomscreen" android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.bottomscreen" android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode" />
         <service android:name=".SessionService" android:exported="false" android:foregroundServiceType="dataSync|specialUse">

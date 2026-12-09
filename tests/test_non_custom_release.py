@@ -50,6 +50,42 @@ class StockSigningBoundary(unittest.TestCase):
                 ci.execute(self.args)
         self.assertEqual(marker.read_text(), 'keep')
 
+    def test_app_identity_lock_signs_initial_builds_on_the_persistent_certificate(self):
+        """The branch's own app (app/identity.json) uses the same key, pinned, with no published baseline."""
+        lock = signing.load_lock(signing.APP_SIGNING_LOCK)
+        self.assertEqual(lock['packageId'], signing.APP_PACKAGE)
+        self.assertIn(signing.APP_PACKAGE, signing.PACKAGES)
+        self.assertIsNone(lock['lastPublished'])
+        stock = signing.load_lock(signing.ROOT / 'app/stock-signing.lock.json')
+        self.assertEqual(lock['certificateSha256'], stock['certificateSha256'])
+        secrets = dict(ESTERIA_KEYSTORE_BASE64=base64.b64encode(b'synthetic-key').decode(),
+                       ESTERIA_KEYSTORE_PASSWORD='synthetic-store', ESTERIA_KEY_PASSWORD='synthetic-key-pass')
+        def check(args):
+            self.assertEqual(args.lock, signing.APP_SIGNING_LOCK)
+            self.assertIsNone(args.previous_apk)
+            self.assertTrue(args.initial_baseline)
+            self.assertFalse(args.qualification_only)
+            return dict(synthetic=True)
+        self.args.lock = signing.APP_SIGNING_LOCK
+        with patch.dict(os.environ, secrets, clear=True), patch.object(signing, 'sign', side_effect=check), \
+                patch.object(ci, 'urlopen', side_effect=AssertionError('no download for the app lock')):
+            self.assertEqual(ci.execute(self.args), dict(synthetic=True))
+        self.assertFalse(self.args.private_directory.exists())
+
+    def test_app_identity_is_strict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'identity.json'
+            good = json.loads(signing.IDENTITY.read_text())
+            path.write_text(json.dumps(good)); self.assertEqual(signing.app_identity(path), good)
+            for key, value in (('applicationId', 'Bad.Package'), ('appName', 'x' * 41), ('signingLock', '../key.json'),
+                               ('defaultVersionCode', 0), ('versionNamePrefix', '1.')):
+                path.write_text(json.dumps(dict(good, **{key: value})))
+                with self.assertRaisesRegex(ValueError, 'app-identity-invalid'):
+                    signing.app_identity(path)
+            path.write_text(json.dumps(dict(good, extra=1)))
+            with self.assertRaisesRegex(ValueError, 'app-identity-invalid'):
+                signing.app_identity(path)
+
     def test_previous_official_apk_fetch_is_hash_and_length_bound_and_never_overwrites(self):
         data = b'synthetic previous APK, not installation evidence'
         lock = dict(packageId=signing.STOCK_PACKAGE,

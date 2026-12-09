@@ -89,8 +89,15 @@ def execute(args):
     except (ValueError, binascii.Error):
         raise ValueError('invalid-keystore-encoding') from None
     signing.require(0 < len(key) <= 16 * 1024 * 1024, 'private-input-size')
-    lock = signing.load_lock(signing.ROOT / 'app/stock-signing.lock.json')
-    signing.require(lock['packageId'] == signing.STOCK_PACKAGE, 'stock-package-required')
+    selected = getattr(args, 'lock', None)
+    lock_path = Path(selected) if selected is not None else signing.ROOT / 'app/stock-signing.lock.json'
+    lock = signing.load_lock(lock_path)
+    # The stock lock checks continuity with its published release. Another app's lock
+    # (app/identity.json) has no published baseline: the certificate pin alone keeps
+    # every build on the same persistent key, so later builds install over earlier ones.
+    signing.require(lock['packageId'] == signing.STOCK_PACKAGE
+                    or (lock['packageId'] == signing.APP_PACKAGE and lock['lastPublished'] is None),
+                    'persistent-package-required')
     private.mkdir(mode=0o700)
     try:
         previous_apk = args.previous_apk
@@ -103,7 +110,7 @@ def execute(args):
                 os.fchmod(stream.fileno(), 0o600)
                 stream.write(value)
         return signing.sign(SimpleNamespace(apk=args.apk, output=args.output,
-            build_tools=args.build_tools, lock=signing.ROOT / 'app/stock-signing.lock.json',
+            build_tools=args.build_tools, lock=lock_path,
             version_code=args.version_code, qualification_only=False,
             previous_apk=previous_apk, initial_baseline=lock['lastPublished'] is None,
             keystore=paths['key.jks'], store_password_file=paths['store-password'],
@@ -118,6 +125,7 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--version-code', type=int, required=True)
     parser.add_argument('--previous-apk', type=Path)
+    parser.add_argument('--lock', type=Path, help='public signing lock; default app/stock-signing.lock.json')
     args = parser.parse_args()
     try:
         print(json.dumps(execute(args), sort_keys=True))

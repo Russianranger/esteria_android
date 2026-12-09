@@ -13,8 +13,9 @@ on:
         default: false
         type: boolean
   push:
-    # multi-profile builds the same unsigned, unpublished candidate for linked-folder testing.
-    branches: [non-custom, multi-profile]
+    # multi-profile builds the same unsigned, unpublished candidate for linked-folder testing;
+    # azerrothmulti builds the separate AzeRRothMulti app (app/identity.json) the same way.
+    branches: [non-custom, multi-profile, azerrothmulti]
     paths:
       - 'STATUS.md'
       - 'HANDOFF.md'
@@ -137,7 +138,7 @@ jobs:
           PY
   native-shader-translation:
     needs: selection
-    if: needs.selection.outputs.selected == 'true' && github.repository == 'Russianranger/esteria_android' && (github.ref == 'refs/heads/non-custom' || github.ref == 'refs/heads/multi-profile')
+    if: needs.selection.outputs.selected == 'true' && github.repository == 'Russianranger/esteria_android' && (github.ref == 'refs/heads/non-custom' || github.ref == 'refs/heads/multi-profile' || github.ref == 'refs/heads/azerrothmulti')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -176,7 +177,7 @@ jobs:
           python3 -m unittest -v tests.test_shader_memory_adapter.ShaderMemoryAdapter.test_patch_delete_resolves_each_profile_and_translates_only_live_winners
   package:
     needs: selection
-    if: needs.selection.outputs.selected == 'true' && github.repository == 'Russianranger/esteria_android' && (github.ref == 'refs/heads/non-custom' || github.ref == 'refs/heads/multi-profile') && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[publish detached non-custom]'))
+    if: needs.selection.outputs.selected == 'true' && github.repository == 'Russianranger/esteria_android' && (github.ref == 'refs/heads/non-custom' || github.ref == 'refs/heads/multi-profile' || github.ref == 'refs/heads/azerrothmulti') && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[publish detached non-custom]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -184,7 +185,8 @@ jobs:
       actions: read
     env:
       # multi-profile test candidates advance over the published v29 so they can be signed as an in-place update.
-      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/multi-profile' && '53') || '29' }}
+      # AzeRRothMulti is its own package with its own sequence, starting at 1.
+      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/azerrothmulti' && '1') || (github.ref == 'refs/heads/multi-profile' && '53') || '29' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -405,7 +407,7 @@ jobs:
           (set +o pipefail; yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null)
           sdkmanager --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' 'cmake;3.22.1'
       - name: Acquire the pinned Esteria profile bundle
-        if: github.ref == 'refs/heads/multi-profile' && hashFiles('profiles/esteria/bundle.lock.json') != ''
+        if: (github.ref == 'refs/heads/multi-profile' || github.ref == 'refs/heads/azerrothmulti') && hashFiles('profiles/esteria/bundle.lock.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -413,7 +415,7 @@ jobs:
           python3 tools/acquire_esteria_bundle.py --output "$RUNNER_TEMP/esteria-bundle" | tee out/coherent-evidence/esteria-bundle.json
           echo "ESTERIA_BUNDLE_DIR=$RUNNER_TEMP/esteria-bundle" >> "$GITHUB_ENV"
       - name: Acquire the pinned Esteria client bundle
-        if: github.ref == 'refs/heads/multi-profile' && hashFiles('profiles/esteria/client-bundle.lock.json') != ''
+        if: (github.ref == 'refs/heads/multi-profile' || github.ref == 'refs/heads/azerrothmulti') && hashFiles('profiles/esteria/client-bundle.lock.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -421,7 +423,7 @@ jobs:
           python3 tools/esteria_client_bundle.py acquire --output "$RUNNER_TEMP/esteria-client-bundle" | tee out/coherent-evidence/esteria-client-bundle.json
           echo "ESTERIA_CLIENT_BUNDLE_DIR=$RUNNER_TEMP/esteria-client-bundle" >> "$GITHUB_ENV"
       - name: Build the pinned Esteria controller AddOns (ConsolePortLK and its setup)
-        if: github.ref == 'refs/heads/multi-profile' && hashFiles('profiles/esteria/controller-addons.lock.json') != ''
+        if: (github.ref == 'refs/heads/multi-profile' || github.ref == 'refs/heads/azerrothmulti') && hashFiles('profiles/esteria/controller-addons.lock.json') != ''
         run: |
           set -euo pipefail
           # The release asset is downloaded and checked against its pinned size and SHA-256.
@@ -694,7 +696,7 @@ jobs:
           from tools import sign_android_apk as signing
           apk=Path('app/build/outputs/apk/release/app-release-unsigned.apk')
           tools=signing.sdk_tools(Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0')
-          manifest=signing.manifest(apk,tools,signing.version(int(os.environ['RELEASE_VERSION_CODE'])),signing.STOCK_PACKAGE)
+          manifest=signing.manifest(apk,tools,signing.version(int(os.environ['RELEASE_VERSION_CODE'])),signing.APP_PACKAGE)
           assert manifest['debuggable'] is False, 'release-apk-must-not-be-debuggable'
           with zipfile.ZipFile(apk) as archive:
               assert not any(re.fullmatch(r'META-INF/[^/]+\.(SF|RSA|DSA|EC)',name,re.I)

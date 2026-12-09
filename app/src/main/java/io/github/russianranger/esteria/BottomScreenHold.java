@@ -22,8 +22,8 @@ final class BottomScreenHold {
     enum Mode {
         /** The Esteria profile's companion (map, bags, quests from the game); the panel for the stock profile. */
         COMPANION("Companion"),
-        /** Esteria's plain panel. */
-        PANEL("Esteria panel"),
+        /** The launcher's plain panel. */
+        PANEL(BuildConfig.APP_NAME + " panel"),
         /** Nothing: Android keeps the screen. */
         ANDROID("Left to Android");
         final String label;

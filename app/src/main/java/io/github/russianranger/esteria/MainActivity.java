@@ -209,16 +209,16 @@ public final class MainActivity extends Activity {
         sustainedPerformance=button(layout,"Sustained performance",this::toggleSustainedPerformance);
         bottomScreenOption=button(layout,"Bottom screen in game",this::toggleBottomScreen);
         layout.addView(text("The gear in the game opens the same choices while you play. On a second screen (the Thor's bottom "
-            +"screen) Esteria keeps the screen while a session runs, so Android does not close the game when it relaunches "
+            +"screen) "+BuildConfig.APP_NAME+" keeps the screen while a session runs, so Android does not close the game when it relaunches "
             +"the launcher there. Companion shows the Esteria profile's map, bags and quest log there, from the game itself "
-            +"and with its own icons; tap an item or a quest to open it, use it out of combat or track it. Esteria panel "
+            +"and with its own icons; tap an item or a quest to open it, use it out of combat or track it. "+BuildConfig.APP_NAME+" panel "
             +"shows a plain panel instead. A change applies from the next game start. In the game, the gear menu shows the "
             +"bottom screen again after it was closed, or closes it.",13,Color.rgb(145,163,177)));
         layout.addView(heading("Server"));
         button(layout,"Server settings · world and modules",()->startActivity(new Intent(this,ServerSettingsActivity.class)));
         layout.addView(text("Rates, gameplay and the options of every server module (worldserver.conf and each module's .conf). "
             +"Change them here at any time without starting the server; they apply the next time you start the local game. "
-            +"Database, paths, network and logging stay managed by Esteria.",13,Color.rgb(145,163,177)));
+            +"Database, paths, network and logging stay managed by "+BuildConfig.APP_NAME+".",13,Color.rgb(145,163,177)));
         refreshOptionLabels();
         layout=launcher.tools;
         exportSupport=button(layout,"Export support bundle",this::chooseExport);
@@ -546,9 +546,9 @@ public final class MainActivity extends Activity {
             return;
         }
         new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Link client folder")
-            .setMessage("Esteria will use your 3.3.5a client where it is, for example on an SD card, instead of copying it into app storage. "
+            .setMessage(BuildConfig.APP_NAME+" will use your 3.3.5a client where it is, for example on an SD card, instead of copying it into app storage. "
                 +"Choose the folder that contains Data; a custom client's own executable and archives are kept as they are.\n\n"
-                +"Android asks you to allow All files access so Esteria can read the folder directly. Esteria only reads it and never changes it.\n\n"
+                +"Android asks you to allow All files access so "+BuildConfig.APP_NAME+" can read the folder directly. It only reads it and never changes it.\n\n"
                 +"Every file is read once to check it: a few minutes for a stock client, about half an hour for a 100 GB custom client. Keep the card inserted while you prepare and play. "
                 +"Your current client stays in use until the check finishes, and your saves are not affected.")
             .setPositiveButton("Choose folder",(dialog,which)->linkFolderWithAccess())
@@ -568,7 +568,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseExport() {
         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
-                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "Esteria-support-" + System.currentTimeMillis() + ".zip"), EXPORT);
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, BuildConfig.APP_NAME + "-support-" + System.currentTimeMillis() + ".zip"), EXPORT);
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
