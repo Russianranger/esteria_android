@@ -20,7 +20,8 @@ RUN --mount=type=secret,id=build_ca,required=true,mode=0444 \
     && chmod 755 /usr/sbin/policy-rc.d \
     && ok=0 \
     && for attempt in 1 2 3 4 5; do \
-         apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/run/secrets/build_ca update \
+         apt-get -o Acquire::Retries=5 -o Acquire::Languages=none -o Acquire::PDiffs=false \
+           -o Acquire::https::CaInfo=/run/secrets/build_ca update \
          && (cd /var/lib/apt/lists && sha256sum --check /opt/azm-build-environment/inrelease.SHA256SUMS) \
          && { ok=1; break; }; \
          echo "Snapshot indexes incomplete (attempt $attempt); retrying"; sleep 30; \

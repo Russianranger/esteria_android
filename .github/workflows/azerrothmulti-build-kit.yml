@@ -43,30 +43,62 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q ninja-build
           python3 -m unittest tests.test_build_kit -v
+      - name: Identify the build environment inputs
+        id: environment-key
+        run: |
+          key=$(cat runtime/build-environment/Dockerfile runtime/build-environment/packages.txt runtime/build-environment/ubuntu.sources \
+            runtime/build-environment/prefetch.sh runtime/build-environment/azm-nonet.c runtime/server/inrelease.SHA256SUMS \
+            runtime/server/mysql-binaries.SHA256SUMS tools/build_kit.py tools/package_server_runtime.py tools/prepare_runtime.py \
+            | sha256sum | cut -c1-32)
+          echo "key=azm-build-environment-v1-$key" >> "$GITHUB_OUTPUT"
+      - name: Reuse the normalized environment built from the same inputs
+        id: environment-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/kit-environment
+          key: ${{ steps.environment-key.outputs.key }}
       - name: Build the pinned build environment image
+        if: steps.environment-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p out/bench
           # The snapshot service sometimes answers 503; completed layers are reused on a retry.
           for attempt in 1 2 3; do
-            if docker build --platform linux/arm64 --target build-environment -f runtime/build-environment/Dockerfile \
-                --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t azm-build-env runtime; then break; fi
+            if docker build --progress=plain --platform linux/arm64 --target build-environment -f runtime/build-environment/Dockerfile \
+                --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t azm-build-image runtime 2>&1 | tee "$RUNNER_TEMP/image-build.log" \
+                | grep -E '^#[0-9]+ [0-9.]+ (prefetch|Snapshot|E:|Err:|Fetched)' ; then :; fi
+            if docker image inspect azm-build-image > /dev/null 2>&1; then break; fi
+            tail -n 40 "$RUNNER_TEMP/image-build.log"
             [ "$attempt" -lt 3 ] || exit 1
             sleep 90
           done
-          docker run --rm --network none azm-build-env dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' \
-            | LC_ALL=C sort > out/packages.tsv
-          wc -l out/packages.tsv
-          grep -E '^(gcc-13|g\+\+-13|cmake|ninja-build|libboost1.83-dev|libssl-dev|libmysqlclient-dev)\b' out/packages.tsv
-          container=$(docker create azm-build-env)
+          docker run --rm --network none azm-build-image dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' \
+            | LC_ALL=C sort > "$RUNNER_TEMP/packages.tsv"
+          wc -l "$RUNNER_TEMP/packages.tsv"
+          grep -E '^(gcc-13|g\+\+-13|cmake|ninja-build|libboost1.83-dev|libssl-dev|libmysqlclient-dev)\b' "$RUNNER_TEMP/packages.tsv"
+          container=$(docker create azm-build-image)
           docker export "$container" > "$RUNNER_TEMP/build-environment.tar"
           docker rm "$container"
           ls -l "$RUNNER_TEMP/build-environment.tar"
       - name: Normalize the environment into the kit's archive
+        if: steps.environment-cache.outputs.cache-hit != 'true'
         run: |
           python3 tools/build_kit.py environment --docker-export "$RUNNER_TEMP/build-environment.tar" \
-            --packages out/packages.tsv --output "$RUNNER_TEMP/kit-environment"
+            --packages "$RUNNER_TEMP/packages.tsv" --output "$RUNNER_TEMP/kit-environment"
           rm "$RUNNER_TEMP/build-environment.tar"
+      - name: Keep the normalized environment for later runs from the same inputs
+        if: steps.environment-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/kit-environment
+          key: ${{ steps.environment-key.outputs.key }}
+      - name: The test bench runs in the kit's own environment archive
+        run: |
+          set -euo pipefail
+          mkdir -p out/bench
+          # The exact archive the device installs, not the image it came from.
+          docker import --platform linux/arm64 "$RUNNER_TEMP/kit-environment/build-environment-arm64.tar.gz" azm-build-env
+          docker run --rm --network none azm-build-env sh -c 'cmake --version | head -1; gcc --version | head -1; ninja --version'
       - name: Prepare the pinned server source (exact commits, pinned patches)
         run: python3 tools/fetch_sources.py server --lock profiles/esteria/sources.lock.json --output "$RUNNER_TEMP/sources"
       - name: Pristine compile subset of the pinned commits
