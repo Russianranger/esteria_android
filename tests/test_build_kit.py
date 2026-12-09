@@ -50,6 +50,10 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(lua52)
 find_package(Git)
+execute_process(COMMAND "${GIT_EXECUTABLE}" --version OUTPUT_VARIABLE gitversion)
+if(NOT gitversion MATCHES "^git version [0-9]+\\.[0-9]+\\.[0-9]+")
+  message(FATAL_ERROR "azm-revision must answer --version like git (AzerothCore checks it): ${gitversion}")
+endif()
 execute_process(COMMAND "${GIT_EXECUTABLE}" describe --long --match 0.1 --dirty=+ --abbrev=12 --always
   OUTPUT_VARIABLE rev OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND "${GIT_EXECUTABLE}" show -s --format=%ci OUTPUT_VARIABLE when OUTPUT_STRIP_TRAILING_WHITESPACE)

@@ -5,6 +5,8 @@
 set -eu
 . "${AZM_KIT:-/kit}/recipe/revision.env"
 case "$*" in
+    # AzerothCore's FindGit requires a version of at least 1.7 before it asks for the revision.
+    "--version") printf '%s\n' "git version 2.43.0 (azm-revision stand-in: it answers only the revision queries below)" ;;
     "describe --long --match 0.1 --dirty=+ --abbrev=12 --always") printf '%s\n' "$REV_DESCRIBE" ;;
     "show -s --format=%ci") printf '%s\n' "$REV_DATE" ;;
     "rev-parse --abbrev-ref HEAD") printf '%s\n' "$REV_BRANCH" ;;
