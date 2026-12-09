@@ -1,0 +1,52 @@
+#!/bin/sh
+# azm-slot COMMAND...: CMake's compiler and linker launcher for AzeRRothMulti builds.
+#
+# Ninja may start up to the maximum number of workers; each job waits here until one of the
+# first $allowed worker slots is free, and holds that slot (a flock) while its command runs.
+# The app changes $AZM_SLOTS/allowed while the build runs, so the number of jobs that actually
+# compile follows memory: lowering it lets running jobs finish and starts no new ones.
+#
+# In a sharp memory spike the app writes $AZM_SLOTS/requeue.N and stops the newest job's
+# processes; the job then gives its slot back, waits for a slot again and runs once more, so a
+# cancelled compile is requeued instead of failing the build. Its partial output is discarded.
+dir=${AZM_SLOTS:-/work/.azm/slots}
+[ "$#" -gt 0 ] || { echo "azm-slot: no command" >&2; exit 2; }
+[ -d "$dir" ] || mkdir -p "$dir"
+while :; do
+    if [ -e "$dir/stop" ]; then
+        echo "azm-slot: the build was stopped" >&2
+        exit 75
+    fi
+    allowed=$(cat "$dir/allowed" 2>/dev/null) || allowed=1
+    case $allowed in ''|*[!0-9]*) allowed=1 ;; esac
+    [ "$allowed" -ge 1 ] || allowed=1
+    slot=
+    i=0
+    while [ "$i" -lt "$allowed" ]; do
+        exec 9>>"$dir/slot.$i"
+        if flock -n 9; then
+            slot=$i
+            break
+        fi
+        exec 9>&-
+        i=$((i + 1))
+    done
+    if [ -z "$slot" ]; then
+        sleep 0.2
+        continue
+    fi
+    rm -f "$dir/requeue.$slot"
+    echo "$$" > "$dir/job.$slot"
+    "$@" 9>&- 2> "$dir/err.$slot"
+    status=$?
+    if [ -e "$dir/requeue.$slot" ]; then
+        rm -f "$dir/requeue.$slot" "$dir/err.$slot" "$dir/job.$slot"
+        exec 9>&-
+        echo "requeued" >> "$dir/requeued.log"
+        continue
+    fi
+    cat "$dir/err.$slot" >&2
+    rm -f "$dir/err.$slot" "$dir/job.$slot"
+    exec 9>&-
+    exit "$status"
+done

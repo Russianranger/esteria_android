@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands in for git when a server's CMake asks for its revision (AzerothCore's genrev.cmake).
+# The builds have no git checkout: the answers are the source pin recorded in the kit
+# (/kit/recipe/revision.env), the same values CI's checkout printed. Any other git command fails.
+set -eu
+. "${AZM_KIT:-/kit}/recipe/revision.env"
+case "$*" in
+    "describe --long --match 0.1 --dirty=+ --abbrev=12 --always") printf '%s\n' "$REV_DESCRIBE" ;;
+    "show -s --format=%ci") printf '%s\n' "$REV_DATE" ;;
+    "rev-parse --abbrev-ref HEAD") printf '%s\n' "$REV_BRANCH" ;;
+    *) echo "azm-revision: unsupported: git $*" >&2; exit 1 ;;
+esac

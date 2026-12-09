@@ -74,15 +74,16 @@ def validate_metadata(raw, document, lock_raw, lock):
 
 
 @contextmanager
-def docker_tar(stream):
+def docker_tar(stream, limits=None):
     """Accept bounded Docker PAX metadata, emit no PAX in the output archive."""
+    limits = LIMITS if limits is None else limits
     headers = 0
     class Info(tarfile.TarInfo):
         def _proc_member(self, archive):
             nonlocal headers
             headers += 1
             require(sum(len(k) + len(v) for k, v in archive.pax_headers.items()) <= MAX_PAX, 'input-global-pax-limit')
-            require(headers <= LIMITS['entries'] * 3, 'input-header-limit')
+            require(headers <= limits['entries'] * 3, 'input-header-limit')
             require(self.type in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE,
                                  tarfile.LNKTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE, tarfile.FIFOTYPE,
                                  tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME,
@@ -90,7 +91,7 @@ def docker_tar(stream):
             if self.type in (tarfile.XHDTYPE, tarfile.XGLTYPE):
                 require(0 < self.size <= MAX_PAX, 'input-pax-size-limit')
             elif self.type in (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
-                require(0 < self.size <= LIMITS['pathBytes'] + 1, 'input-extended-header-limit')
+                require(0 < self.size <= limits['pathBytes'] + 1, 'input-extended-header-limit')
             return super()._proc_member(archive)
 
         def _proc_gnusparse_00(self, *args):
@@ -103,16 +104,20 @@ def docker_tar(stream):
         yield archive
 
 
-def repack(source, destination):
-    """Copy with bounded buffers; output graph receives a full independent audit."""
+def repack(source, destination, limits=None):
+    """Copy with bounded buffers; output graph receives a full independent audit.
+
+    ``limits`` defaults to the server runtime's; another guest image (the build environment)
+    passes its own."""
+    limits = LIMITS if limits is None else limits
     seen, parents = {}, set()
     counts = dict(inputEntries=0, omittedEntries=0, entries=0, fileBytes=0)
     input_bytes = 0
-    with docker_tar(source) as incoming, gzip.GzipFile(filename='', fileobj=destination, mode='wb', mtime=0) as compressed:
+    with docker_tar(source, limits) as incoming, gzip.GzipFile(filename='', fileobj=destination, mode='wb', mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode='w|', format=tarfile.GNU_FORMAT) as outgoing:
             for item in incoming:
                 counts['inputEntries'] += 1
-                require(counts['inputEntries'] <= LIMITS['entries'], 'input-entry-limit')
+                require(counts['inputEntries'] <= limits['entries'], 'input-entry-limit')
                 if item.name in ('.', './'):
                     require(item.isdir() and '' not in seen, 'invalid-input-root')
                     seen[''] = 'directory'
@@ -121,9 +126,9 @@ def repack(source, destination):
                 name = runtime.member_path(item.name)
                 require(name not in seen and not item.issparse() and
                         not any(key.startswith('GNU.sparse') for key in item.pax_headers), 'duplicate-or-sparse-input')
-                require(0 <= item.size <= LIMITS['memberBytes'] and (item.isfile() or item.size == 0), 'input-member-size-limit')
+                require(0 <= item.size <= limits['memberBytes'] and (item.isfile() or item.size == 0), 'input-member-size-limit')
                 input_bytes += item.size
-                require(input_bytes <= LIMITS['fileBytes'], 'input-file-byte-limit')
+                require(input_bytes <= limits['fileBytes'], 'input-file-byte-limit')
                 kind = 'directory' if item.isdir() else 'file' if item.isfile() else 'link' if item.issym() or item.islnk() else 'special'
                 ancestors = tuple(str(p) for p in PurePosixPath(name).parents)
                 require(all(seen.get(parent) in (None, 'directory') for parent in ancestors), 'input-beneath-nondirectory')
@@ -154,7 +159,7 @@ def repack(source, destination):
                     clean.size = len(PORTABLE[name])
                     payload = io.BytesIO(PORTABLE[name])
                 elif item.issym() or item.islnk():
-                    runtime.link_target(name, item.linkname, item.islnk(), LIMITS['pathBytes'])
+                    runtime.link_target(name, item.linkname, item.islnk(), limits['pathBytes'])
                     clean.linkname = item.linkname
                 elif item.isfile():
                     clean.size = item.size

@@ -1,0 +1,161 @@
+name: AzeRRothMulti build kit
+# Builds the Phase 1 build kit (Esteria's pinned server) and then tests it the way the device
+# uses it: the app's own guest scripts build the server from the kit alone, in a container with
+# no network. The kit is uploaded for import into the app; kit.json is printed to the log so it
+# can be pinned in the app. CI is a test bench: the device never uses CI's compiled programs.
+on:
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - '.github/workflows/azerrothmulti-build-kit.yml'
+      - 'runtime/build/**'
+      - 'tools/build_kit.py'
+      - 'app/src/main/assets/build-kit/guest/**'
+      - 'profiles/esteria/sources.lock.json'
+      - 'profiles/esteria/patches/**'
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: Workers for the CI test build
+        required: false
+        default: '4'
+permissions:
+  contents: read
+concurrency:
+  group: azerrothmulti-build-kit
+  cancel-in-progress: false
+jobs:
+  kit:
+    if: github.repository == 'Russianranger/esteria_android'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    env:
+      JOBS: ${{ inputs.jobs || '4' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run the kit tool and guest script host tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build
+          python3 -m unittest tests.test_build_kit -v
+      - name: Build the pinned build environment image
+        run: |
+          set -euo pipefail
+          mkdir -p out/bench
+          docker build --platform linux/arm64 --target build-environment -f runtime/build/Dockerfile \
+            --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t azm-build-env runtime
+          docker run --rm --network none azm-build-env dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' \
+            | LC_ALL=C sort > out/packages.tsv
+          wc -l out/packages.tsv
+          grep -E '^(gcc-13|g\+\+-13|cmake|ninja-build|libboost1.83-dev|libssl-dev|libmysqlclient-dev)\b' out/packages.tsv
+          container=$(docker create azm-build-env)
+          docker export "$container" > "$RUNNER_TEMP/build-environment.tar"
+          docker rm "$container"
+          ls -l "$RUNNER_TEMP/build-environment.tar"
+      - name: Normalize the environment into the kit's archive
+        run: |
+          python3 tools/build_kit.py environment --docker-export "$RUNNER_TEMP/build-environment.tar" \
+            --packages out/packages.tsv --output "$RUNNER_TEMP/kit-environment"
+          rm "$RUNNER_TEMP/build-environment.tar"
+      - name: Prepare the pinned server source (exact commits, pinned patches)
+        run: python3 tools/fetch_sources.py server --lock profiles/esteria/sources.lock.json --output "$RUNNER_TEMP/sources"
+      - name: Pristine compile subset of the pinned commits
+        run: python3 tools/build_kit.py source --checkout "$RUNNER_TEMP/sources/server" --output "$RUNNER_TEMP/kit-source"
+      - name: Fetch the downloads the source declares, checked against its own hashes
+        run: python3 tools/build_kit.py downloads --source-json "$RUNNER_TEMP/kit-source/source.json" --output "$RUNNER_TEMP/kit-downloads"
+      - name: Assemble and verify the kit
+        run: |
+          set -euo pipefail
+          printf '{"workflowRun": %s, "runAttempt": %s, "integrationRevision": "%s"}\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" > "$RUNNER_TEMP/provenance.json"
+          python3 tools/build_kit.py assemble --environment "$RUNNER_TEMP/kit-environment" --source "$RUNNER_TEMP/kit-source" \
+            --downloads "$RUNNER_TEMP/kit-downloads" --output out/kit --provenance "$RUNNER_TEMP/provenance.json" > /dev/null
+          python3 tools/build_kit.py verify --kit out/kit | tee out/bench/kit-verify.json
+          du -ab out/kit | sort -n | tail -12
+          sha256sum out/kit/kit.json | tee out/bench/kit-json.sha256
+          echo "AZM-KIT-JSON-BEGIN"
+          base64 -w 76 out/kit/kit.json
+          echo "AZM-KIT-JSON-END"
+      - name: Retain the kit for import into the app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: azerrothmulti-build-kit-esteria-${{ github.sha }}
+          path: out/kit/
+          compression-level: 0
+          retention-days: 90
+          if-no-files-found: error
+      - name: Test build with the device's steps, offline, from the kit alone
+        id: bench
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bench-work"
+          mkdir -p "$work/.azm/bin"
+          cp app/src/main/assets/build-kit/guest/* "$work/.azm/bin/"
+          chmod 755 "$work/.azm/bin/"*
+          nproc > out/bench/cpus.txt
+          free -b > out/bench/memory.txt
+          for step in prepare configure compile install check; do
+            started=$(date +%s)
+            cid=$(docker run -d --network none -v "$GITHUB_WORKSPACE/out/kit:/kit:ro" -v "$work:/work" \
+              -e AZM_JOBS="$JOBS" azm-build-env sh /work/.azm/bin/azm-build "$step")
+            peak=0
+            while [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ]; do
+              for file in "/sys/fs/cgroup/system.slice/docker-$cid.scope/memory.peak" \
+                          "/sys/fs/cgroup/docker/$cid/memory.peak" \
+                          "/sys/fs/cgroup/system.slice/docker-$cid.scope/memory.current" \
+                          "/sys/fs/cgroup/docker/$cid/memory.current"; do
+                if [ -r "$file" ]; then value=$(cat "$file"); [ "$value" -gt "$peak" ] && peak=$value; break; fi
+              done
+              sleep 5
+            done
+            status=$(docker wait "$cid")
+            docker logs "$cid" > "out/bench/$step.log" 2>&1
+            docker rm "$cid" > /dev/null
+            ended=$(date +%s)
+            echo "$step status=$status seconds=$((ended - started)) peakMemoryBytes=$peak" | tee -a out/bench/steps.txt
+            tail -n 5 "out/bench/$step.log"
+            if [ "$status" != 0 ]; then
+              grep -n -A16 '^FAILED' "out/bench/$step.log" | head -200 || true
+              tail -n 60 "out/bench/$step.log"
+              exit 1
+            fi
+          done
+          cp "$work/.azm/outputs.sha256" out/bench/
+          cp "$work/build/.ninja_log" out/bench/ninja_log.txt
+          [ ! -e "$work/.azm/slots/requeued.log" ] || cp "$work/.azm/slots/requeued.log" out/bench/
+          echo "work=$work" >> "$GITHUB_OUTPUT"
+      - name: The patched source equals CI's git-applied checkout (same subset)
+        env:
+          WORK: ${{ steps.bench.outputs.work }}
+        run: |
+          python3 - "$WORK/src" "$RUNNER_TEMP/sources/server" <<'PY' | tee out/bench/patched-source-comparison.json
+          import hashlib,json,sys
+          from pathlib import Path
+          from tools import build_kit
+          device,checkout=Path(sys.argv[1]),Path(sys.argv[2])
+          include=build_kit.ESTERIA['include']
+          def tree(root,filter_paths):
+              files={}
+              for path in root.rglob('*'):
+                  if path.is_symlink() or not path.is_file(): continue
+                  name=path.relative_to(root).as_posix()
+                  if filter_paths and not build_kit.keep_member(name,path.stat().st_size,include): continue
+                  files[name]=hashlib.sha256(path.read_bytes()).hexdigest()
+              return files
+          a=tree(device,False); b=tree(checkout,True)
+          missing=sorted(set(b)-set(a)); extra=sorted(set(a)-set(b))
+          differ=sorted(n for n in set(a)&set(b) if a[n]!=b[n])
+          result=dict(deviceFiles=len(a),checkoutSubsetFiles=len(b),missing=missing[:50],extra=extra[:50],differ=differ[:50])
+          print(json.dumps(result,indent=2))
+          assert not missing and not extra and not differ, 'patched-source-differs-from-git-apply'
+          PY
+      - name: Keep the test build's evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: azerrothmulti-build-bench-${{ github.sha }}
+          path: out/bench/
+          retention-days: 30
+          if-no-files-found: warn

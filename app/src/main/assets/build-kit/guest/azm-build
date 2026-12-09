@@ -1,0 +1,138 @@
+#!/bin/sh
+# AzeRRothMulti server build steps. Runs inside the pinned build environment: under PRoot on
+# the device, and in a container with no network in CI (the same script and the same kit).
+#
+#   azm-build prepare    pristine source -> patched copy in /work/src; declared downloads -> /work/deps
+#   azm-build configure  CMake (Ninja) with the kit's recipe; no network, no git
+#   azm-build compile    ninja -j $AZM_JOBS; every compile and link waits for a worker slot (azm-slot)
+#   azm-build install    cmake --install into /work/stage
+#   azm-build check      the recipe's programs exist, are ARM64 ELF and answer their version option
+#
+# Each step leaves /work/.azm/state/<step>.done and is skipped when already done, so a stopped
+# build resumes where it was. The kit (/kit) is read-only and never changed.
+set -eu
+step=${1:-}
+KIT=${AZM_KIT:-/kit}
+WORK=${AZM_WORK:-/work}
+CTL=$WORK/.azm
+STATE=$CTL/state
+SRC=$WORK/src
+DEPS=$WORK/deps
+BUILD=$WORK/build
+STAGE=$WORK/stage
+RECIPE=$KIT/recipe
+mkdir -p "$STATE"
+
+say() { printf 'azm: %s\n' "$*"; }
+fail() { printf 'azm: error: %s\n' "$*" >&2; exit 2; }
+finished() { [ -e "$STATE/$1.done" ]; }
+mark() { : > "$STATE/$1.done"; }
+need() { finished "$1" || fail "run '$1' first"; }
+
+case $step in
+prepare)
+    if finished prepare; then say "source already prepared"; exit 0; fi
+    rm -rf "$SRC" "$SRC.partial" "$DEPS" "$DEPS.partial" "$BUILD" "$STAGE"
+    rm -f "$STATE"/*.done
+    mkdir -p "$SRC.partial" "$DEPS.partial"
+    name=$(cat "$RECIPE/source.name")
+    say "unpacking the pristine source $name"
+    tar -xzf "$KIT/source/$name" -C "$SRC.partial" --no-same-owner --no-same-permissions
+    # patches.list: <directory inside the source, or .> TAB <patch file in source/patches>
+    while IFS='	' read -r dir file; do
+        [ -n "${file:-}" ] || continue
+        say "applying $file in $dir"
+        patch -p1 --forward --batch --no-backup-if-mismatch -d "$SRC.partial/$dir" -i "$KIT/source/patches/$file"
+    done < "$RECIPE/patches.list"
+    if find "$SRC.partial" -name '*.rej' | grep -q .; then fail "a patch left rejected hunks"; fi
+    # fetch.list: <CMake content name> TAB <archive in downloads> TAB <directory it unpacks to>
+    while IFS='	' read -r content archive top; do
+        [ -n "${archive:-}" ] || continue
+        say "unpacking $archive for $content (declared download, provided by the kit)"
+        tar -xzf "$KIT/downloads/$archive" -C "$DEPS.partial" --no-same-owner --no-same-permissions
+        [ -d "$DEPS.partial/$top" ] || fail "$archive did not unpack to $top"
+    done < "$RECIPE/fetch.list"
+    mv "$DEPS.partial" "$DEPS"
+    mv "$SRC.partial" "$SRC"
+    mark prepare
+    say "source prepared"
+    ;;
+configure)
+    need prepare
+    if finished configure && [ -f "$BUILD/build.ninja" ]; then say "already configured"; exit 0; fi
+    rm -f "$STATE/configure.done"
+    mkdir -p "$BUILD" "$CTL/slots"
+    # CMake may run the launcher for its own checks: one worker until the compile starts.
+    [ -f "$CTL/slots/allowed" ] || echo 1 > "$CTL/slots/allowed"
+    # configure.args: one CMake argument per line, guest paths only.
+    set --
+    while IFS= read -r arg; do
+        [ -n "$arg" ] && set -- "$@" "$arg"
+    done < "$RECIPE/configure.args"
+    # Proxies to a closed port: a tool that ignores the recipe still cannot download.
+    http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ftp_proxy=http://127.0.0.1:9 \
+    HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
+        cmake -S "$SRC" -B "$BUILD" -G Ninja "$@"
+    mark configure
+    say "configured"
+    ;;
+compile)
+    need configure
+    jobs=${AZM_JOBS:-}
+    case $jobs in ''|*[!0-9]*) fail "AZM_JOBS must be the maximum number of workers";; esac
+    [ "$jobs" -ge 1 ] || fail "AZM_JOBS must be at least 1"
+    mkdir -p "$CTL/slots"
+    # With AZM_GOVERNED=1 the app owns 'allowed' and changes it while the build runs;
+    # otherwise (CI) every worker is allowed from the start.
+    if [ "${AZM_GOVERNED:-0}" != 1 ] || [ ! -f "$CTL/slots/allowed" ]; then echo "$jobs" > "$CTL/slots/allowed"; fi
+    rm -f "$CTL/slots/stop"
+    AZM_SLOTS=$CTL/slots
+    export AZM_SLOTS
+    http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 \
+    HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
+    NINJA_STATUS='[%f/%t] ' \
+        ninja -C "$BUILD" -j "$jobs"
+    mark compile
+    say "compiled"
+    ;;
+install)
+    need compile
+    if finished install; then say "already installed"; exit 0; fi
+    rm -rf "$STAGE" "$STAGE.partial"
+    cmake --install "$BUILD" --prefix "$STAGE.partial"
+    mv "$STAGE.partial" "$STAGE"
+    mark install
+    say "installed"
+    ;;
+check)
+    need install
+    rm -f "$STATE/check.done" "$CTL/outputs.sha256"
+    # outputs.list: <path in the stage> TAB program|file TAB <version option, may be empty>
+    while IFS='	' read -r path kind option; do
+        [ -n "${path:-}" ] || continue
+        program=$STAGE/$path
+        if [ "$kind" = file ]; then
+            [ -f "$program" ] || fail "$path is missing"
+            (cd "$STAGE" && sha256sum "$path") >> "$CTL/outputs.sha256"
+            continue
+        fi
+        [ -f "$program" ] && [ -x "$program" ] || fail "$path is missing"
+        machine=$(readelf -h "$program" | sed -n 's/^ *Machine: *//p')
+        # AZM_ELF_MACHINE exists only for host tests of this script; builds expect ARM64.
+        [ "$machine" = "${AZM_ELF_MACHINE:-AArch64}" ] || fail "$path is not an ARM64 program ($machine)"
+        if [ -n "${option:-}" ]; then
+            ( cd "$(dirname "$program")" && "$program" "$option" ) > "$CTL/check.out" 2>&1 \
+                || { cat "$CTL/check.out"; fail "$path $option failed"; }
+            [ -s "$CTL/check.out" ] || fail "$path $option printed nothing"
+            say "$path $option: $(head -c 160 "$CTL/check.out" | tr '\n' ' ')"
+        fi
+        (cd "$STAGE" && sha256sum "$path") >> "$CTL/outputs.sha256"
+    done < "$RECIPE/outputs.list"
+    rm -f "$CTL/check.out"
+    mark check
+    say "checked"
+    ;;
+*)
+    fail "usage: azm-build prepare|configure|compile|install|check"
+    ;;
+esac
