@@ -5,7 +5,7 @@ A build kit is everything an on-device server build reads, and nothing it may fe
 
 - environment/  the build environment root: the server runtime's pinned Ubuntu 24.04 base
                 image and snapshot plus the compiler and development packages
-                (runtime/build/Dockerfile), exported and normalized like the server runtime;
+                (runtime/build-environment/Dockerfile), exported and normalized like the server runtime;
 - source/       the pristine source of the exact pinned commits (the subset the build
                 compiles) and the pinned patches, applied on the device;
 - downloads/    files the source's CMake declares as downloads (FetchContent), fetched once

@@ -152,6 +152,11 @@ def complete(args):
         expected.update(addon_members)
         proof['esteriaControllerAddOns']=dict(label=described['label'],consolePort=described['consolePort'],
             folders=described['folders'],descriptor=addon_members['assets/profiles/esteria-custom/controller-addons.json'])
+    # AzeRRothMulti build kits: the guest build scripts and pinned kit manifests, byte for byte from the repository.
+    build_kit=release.ROOT/'app/src/main/assets/build-kit'
+    build_kit_members={'assets/build-kit/'+path.relative_to(build_kit).as_posix():path
+        for path in sorted(build_kit.rglob('*')) if path.is_file()} if build_kit.is_dir() else {}
+    expected.update(build_kit_members)
     expected.update({'assets/'+name for name in ('sources.lock.json','runtime-sources.lock.json','x11-runtime.lock.json',
         'runtime.properties','notices/ESTERIA-GPL-3.0.txt','notices/FTA-MIT-LICENSE.txt',
         'notices/LLVM-RUNTIME-NOTICE.txt','notices/NDK-28.2.13676358-NOTICE.txt','notices/NDK-SYSROOT-NOTICE.txt')})
@@ -170,6 +175,8 @@ def complete(args):
             require(archive.read('assets/'+name)==release.client.small(source),'coherent-apk-current-source-profile')
         require(archive.read('assets/runtime.properties')==release.client.small(release.ROOT/'app/src/main/assets/runtime.properties'),
             'coherent-apk-current-runtime-properties')
+        for name,path in build_kit_members.items():
+            require(archive.read(name)==path.read_bytes(),'coherent-apk-build-kit-asset:'+name)
     proof.update(scope='source-and-paired-debug-verified-stock-and-selected-wine-coherent-apk-bytes' if profile=='stock' else
             'source-and-paired-debug-verified-local-game-profile-apk-bytes',
         completeAssetInventoryVerified=True,exactCurrentHelperClosureVerified=True,ndkNotices=notices,

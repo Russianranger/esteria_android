@@ -1,0 +1,25 @@
+# Packages installed into the AzeRRothMulti build environment (exact versions come from the
+# pinned snapshot; the kit records every installed package and version).
+# Compiler and build tools
+gcc
+g++
+binutils
+cmake
+ninja-build
+ccache
+patch
+pkgconf
+# Development packages of the libraries the server runtime ships (Boost 1.83, OpenSSL 3,
+# MySQL client 8.0.46, readline, bzip2, zlib)
+libboost-filesystem-dev
+libboost-program-options-dev
+libboost-iostreams-dev
+libboost-regex-dev
+libboost-thread-dev
+libboost-system-dev
+libssl-dev
+libmysqlclient-dev=8.0.46-0ubuntu0.24.04.4
+libmysqlclient21=8.0.46-0ubuntu0.24.04.4
+libreadline-dev
+libbz2-dev
+zlib1g-dev

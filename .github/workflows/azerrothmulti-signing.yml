@@ -49,10 +49,11 @@ jobs:
             exit 0
           fi
           [[ "$run" =~ ^[0-9]+$ ]]
-          read -r branch sha conclusion < <(gh run view "$run" -R "$GITHUB_REPOSITORY" \
-            --json headBranch,headSha,conclusion --jq '[.headBranch,.headSha,.conclusion]|@tsv')
+          read -r branch sha package < <(gh run view "$run" -R "$GITHUB_REPOSITORY" --json headBranch,headSha,jobs \
+            --jq '[.headBranch,.headSha,([.jobs[]|select(.name=="package")|.conclusion]|first // "missing")]|@tsv')
           test "$branch" = azerrothmulti
-          test "$conclusion" = success
+          # The package job verifies and retains the unsigned APK; a later QA job may still be running.
+          test "$package" = success
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "found=true" >> "$GITHUB_OUTPUT"
           echo "run=$run" >> "$GITHUB_OUTPUT"

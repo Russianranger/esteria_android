@@ -88,7 +88,8 @@ permissions:
   actions: read
 concurrency:
   group: coherent-local-game-provider-profile-${{ github.ref }}
-  cancel-in-progress: true
+  # AzeRRothMulti pushes often: a running package finishes and the newest push waits behind it.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/azerrothmulti' }}
 jobs:
   selection:
     if: github.event_name != 'push' || !(contains(github.event.head_commit.message, '[publish detached non-custom]') || contains(github.event.head_commit.message, '[stage detached non-custom]'))

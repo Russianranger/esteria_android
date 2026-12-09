@@ -8,7 +8,10 @@ on:
     branches: [azerrothmulti]
     paths:
       - '.github/workflows/azerrothmulti-build-kit.yml'
-      - 'runtime/build/**'
+      - 'runtime/build-environment/**'
+      - 'runtime/server/ubuntu.sources'
+      - 'runtime/server/inrelease.SHA256SUMS'
+      - 'runtime/server/mysql-binaries.SHA256SUMS'
       - 'tools/build_kit.py'
       - 'app/src/main/assets/build-kit/guest/**'
       - 'profiles/esteria/sources.lock.json'
@@ -44,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out/bench
-          docker build --platform linux/arm64 --target build-environment -f runtime/build/Dockerfile \
+          docker build --platform linux/arm64 --target build-environment -f runtime/build-environment/Dockerfile \
             --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t azm-build-env runtime
           docker run --rm --network none azm-build-env dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' \
             | LC_ALL=C sort > out/packages.tsv

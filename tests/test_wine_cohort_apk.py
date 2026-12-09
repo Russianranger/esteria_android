@@ -80,17 +80,21 @@ class CohortApk(unittest.TestCase):
             for target,source in [('sources.lock.json','sources.lock.json'),('runtime-sources.lock.json','runtime/runtime-sources.lock.json'),
                     ('x11-runtime.lock.json','runtime/bridges/x11-runtime.lock.json'),('runtime.properties','app/src/main/assets/runtime.properties')]:
                 payloads['assets/'+target]=(checker.release.ROOT/source).read_bytes()
+            build_kit=checker.release.ROOT/'app/src/main/assets/build-kit'
+            for path in sorted(build_kit.rglob('*')):
+                if path.is_file():payloads['assets/build-kit/'+path.relative_to(build_kit).as_posix()]=path.read_bytes()
             payloads.update({name:b'native-verified-separately' for name in combined.NATIVE_FILES})
             args=SimpleNamespace(server_profile='local-game',server_providers=server,dependency_provider=root/'dependencies',
                 playerbots_programs_provider=root/'helper',data_tools_provider=root/'data4',proot_provider=root/'proot',
                 cohort_release=cohort,release_lock=root/'release-lock',packaging_source=root/'recipe',
                 proot_sources=root/'sources.tar.gz',ndk_archive=root/'ndk.zip')
-            for kind in ('valid','stock-extractors','missing-helper','changed-source','extra-native'):
+            for kind in ('valid','stock-extractors','missing-helper','changed-source','extra-native','changed-build-kit'):
                 args.apk=root/(kind+'.apk');selected=dict(payloads)
                 if kind=='stock-extractors':selected['assets/server-extractors/provider.json']=b'wrong-profile'
                 if kind=='missing-helper':del selected['assets/server-session/server_session.py']
                 if kind=='changed-source':selected['assets/sources.lock.json']=b'foreign-source'
                 if kind=='extra-native':selected['lib/x86_64/libproot.so']=b'wrong-ABI'
+                if kind=='changed-build-kit':selected['assets/build-kit/guest/azm-slot']=b'#!/bin/sh\nexit 0\n'
                 with zipfile.ZipFile(args.apk,'w') as apk:
                     for name,raw in selected.items():apk.writestr(name,raw)
                 with self.subTest(kind=kind),mock.patch.object(checker,'verify',return_value={}),\
