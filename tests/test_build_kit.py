@@ -63,7 +63,8 @@ add_executable(tinyserver main.cpp extra.cpp)
 target_include_directories(tinyserver PRIVATE ${CMAKE_BINARY_DIR} ${lua52_SOURCE_DIR})
 target_link_libraries(tinyserver dep)
 install(TARGETS tinyserver DESTINATION bin)
-install(FILES tiny.conf.dist DESTINATION etc)
+# Like AzerothCore: an absolute destination computed at configure time.
+install(FILES tiny.conf.dist DESTINATION ${CMAKE_INSTALL_PREFIX}/etc)
 '''
 MAIN = b'''#include <cstdio>
 #include <cstring>
@@ -109,6 +110,7 @@ class GuestBuildScripts(unittest.TestCase):
         (self.kit / 'source/patches/0001-extra.patch').write_bytes(PATCH)
         bin_dir = self.work / '.azm/bin'
         configure = ['-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -DNDEBUG',
+                     f'-DCMAKE_INSTALL_PREFIX={self.work}/stage',
                      f'-DCMAKE_C_COMPILER_LAUNCHER={bin_dir}/azm-slot', f'-DCMAKE_CXX_COMPILER_LAUNCHER={bin_dir}/azm-slot',
                      f'-DCMAKE_C_LINKER_LAUNCHER={bin_dir}/azm-slot', f'-DCMAKE_CXX_LINKER_LAUNCHER={bin_dir}/azm-slot',
                      f'-DGIT_EXECUTABLE={bin_dir}/azm-revision', '-DFETCHCONTENT_FULLY_DISCONNECTED=ON',

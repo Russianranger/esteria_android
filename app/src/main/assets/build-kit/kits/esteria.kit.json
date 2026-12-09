@@ -1,0 +1,1532 @@
+{
+  "downloads": {
+    "declared": [
+      {
+        "content": "lua51",
+        "declaredIn": "deps/lualib/lua/CMakeLists.txt",
+        "form": "FetchContent",
+        "line": 35,
+        "urlHash": "SHA256=2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333",
+        "urls": [
+          "https://www.lua.org/ftp/lua-5.1.5.tar.gz"
+        ]
+      },
+      {
+        "content": "lua52",
+        "declaredIn": "deps/lualib/lua/CMakeLists.txt",
+        "form": "FetchContent",
+        "line": 40,
+        "urlHash": "SHA256=b9e2e4aad6789b3b63a056d442f7b39f0ecfca3ae0f1fc0ae4e9614401b69f4b",
+        "urls": [
+          "https://www.lua.org/ftp/lua-5.2.4.tar.gz"
+        ]
+      },
+      {
+        "content": "lua53",
+        "declaredIn": "deps/lualib/lua/CMakeLists.txt",
+        "form": "FetchContent",
+        "line": 45,
+        "urlHash": "SHA256=fc5fd69bb8736323f026672b1b7235da613d7177e72558893a0bdcd320466d60",
+        "urls": [
+          "https://www.lua.org/ftp/lua-5.3.6.tar.gz"
+        ]
+      },
+      {
+        "content": "lua54",
+        "declaredIn": "deps/lualib/lua/CMakeLists.txt",
+        "form": "FetchContent",
+        "line": 50,
+        "urlHash": "SHA256=164c7849653b80ae67bec4b7473b884bf5cc8d2dca05653475ec2ed27b9ebf61",
+        "urls": [
+          "https://www.lua.org/ftp/lua-5.4.4.tar.gz"
+        ]
+      },
+      {
+        "content": "luajit21",
+        "declaredIn": "deps/lualib/luajit/CMakeLists.txt",
+        "form": "FetchContent",
+        "gitRepository": "https://github.com/LuaJIT/LuaJIT.git",
+        "gitTag": "a91d0d9d3bba1a936669cfac3244509a0f2ac0e3",
+        "line": 34
+      },
+      {
+        "content": "googletest",
+        "declaredIn": "src/cmake/googletest-download.cmake",
+        "form": "ExternalProject",
+        "gitRepository": "https://github.com/google/googletest.git",
+        "line": 20
+      }
+    ],
+    "provided": [
+      {
+        "bytes": 252651,
+        "content": "lua52",
+        "declaredIn": "deps/lualib/lua/CMakeLists.txt",
+        "file": "lua-5.2.4.tar.gz",
+        "line": 40,
+        "sha256": "b9e2e4aad6789b3b63a056d442f7b39f0ecfca3ae0f1fc0ae4e9614401b69f4b",
+        "top": "lua-5.2.4",
+        "url": "https://www.lua.org/ftp/lua-5.2.4.tar.gz"
+      }
+    ]
+  },
+  "environment": {
+    "archive": {
+      "bytes": 193950387,
+      "file": "build-environment-arm64.tar.gz",
+      "sha256": "6796547a19e4653d07732f69bca256ed360b0835e68da962380eedf1a127e848"
+    },
+    "archiveEntries": 28204,
+    "archiveFileBytes": 709883187,
+    "baseImage": "docker.io/library/ubuntu@sha256:19cad59657037cffa0ac9a48107019b768900ff1071140965827513ac866bd5e",
+    "formatVersion": 1,
+    "freshSetupFreeBytes": 991664240,
+    "inputEntries": 28224,
+    "limits": {
+      "entries": 28204,
+      "fileBytes": 713827773,
+      "memberBytes": 30803584,
+      "metadataBytes": 16777216,
+      "pathBytes": 4096
+    },
+    "marker": {
+      "architecture": "arm64",
+      "baseImage": "docker.io/library/ubuntu@sha256:19cad59657037cffa0ac9a48107019b768900ff1071140965827513ac866bd5e",
+      "formatVersion": 1,
+      "networkDuringBuilds": false,
+      "scope": "azerrothmulti-build-environment",
+      "snapshot": "20261029T000000Z"
+    },
+    "maximumHardLinkCopies": 2,
+    "maximumHardLinkCopyBytes": 3944586,
+    "maximumPhysicalFileBytes": 713827773,
+    "omittedEntries": 20,
+    "osRelease": "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.5 LTS (Noble Numbat)\"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=noble\nLOGO=ubuntu-logo\n",
+    "packageKey": "build-env-arm64",
+    "requiredFiles": {
+      "usr/bin/aarch64-linux-gnu-as": {
+        "bytes": 464304,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "1ffda50efb6d91b6b05ef933aced099595c36577594c0296c91161f2d13db374"
+      },
+      "usr/bin/aarch64-linux-gnu-g++-13": {
+        "bytes": 990040,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "fc02363794280f404c6ca6f5da1c8fe469be902e9de140d35d8573bb3393f53b"
+      },
+      "usr/bin/aarch64-linux-gnu-gcc-13": {
+        "bytes": 990040,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "a20520ee21543f243d40636a9181a142c45ecd989de31ab86b99a8ea5ada870d"
+      },
+      "usr/bin/aarch64-linux-gnu-ld.bfd": {
+        "bytes": 1710520,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "1e4d3369b76845fa8e099b83513bf28f6f722e046f9b2cde1378c9e27f96d19c"
+      },
+      "usr/bin/aarch64-linux-gnu-readelf": {
+        "bytes": 797368,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "6bca2bbd23b072db9e9a19ae0e65cf7b7c15c08a3c2cf01dd56453e1ac9340b1"
+      },
+      "usr/bin/cmake": {
+        "bytes": 10489912,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "05e8a03ddf5a5075139760bcf4fc5bb73112246c5cd796dc85854589cfa502cb"
+      },
+      "usr/bin/dash": {
+        "bytes": 133608,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "c883d9c27228339580994a1d0ea960645368c7d1b960a712bd0c655860c2d0d7"
+      },
+      "usr/bin/flock": {
+        "bytes": 67816,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "b991f23fbc6a3928a86977d87a6c4fd14acc44cfe90ce7cb8f5dcab4d8a49fbf"
+      },
+      "usr/bin/gzip": {
+        "bytes": 134024,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "1c1a57a660e7b675923730961f496e6429767e416913cb97258816a650d67eca"
+      },
+      "usr/bin/ninja": {
+        "bytes": 264424,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "6e1421e278aab982b02cb43c68957ae8d3580444ad865323ff2823e243d7ed30"
+      },
+      "usr/bin/patch": {
+        "bytes": 198936,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "1b04b2a8dffbcfa9d75d17eb386a73f271415142d4e48baab2acfc10b1cca8f5"
+      },
+      "usr/bin/sed": {
+        "bytes": 133456,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "39ca7d42a112f32abd4f2a016c8a0d1777a5fd75608f8e1a5d80ac161337a0fe"
+      },
+      "usr/bin/sha256sum": {
+        "bytes": 67896,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "a077f232a92c082920430659ec57b49a388b3564c4f4f512698d9cbd6e7512a9"
+      },
+      "usr/bin/sleep": {
+        "bytes": 67944,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "5b814cc93d7f2110d40c936f5f86a6135de783ae2a28afe25eabac4ecc25bf10"
+      },
+      "usr/bin/tar": {
+        "bytes": 472600,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "241a4105e9efc361cbb54aa314b7449540f85bd1d97637b4db2dae6191033dc5"
+      },
+      "usr/lib/azm/azm-nonet.so": {
+        "bytes": 70784,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "6bd89ebb5a01d477f6535d365a2e66f8488f4b374f705d913a4852036ea24265"
+      },
+      "usr/libexec/gcc/aarch64-linux-gnu/13/cc1": {
+        "bytes": 26761448,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "64edfe466dd55c4216c006e9fa237af012e4974281dd4d11640aacfc3b3693af"
+      },
+      "usr/libexec/gcc/aarch64-linux-gnu/13/cc1plus": {
+        "bytes": 28862568,
+        "elfClass": 2,
+        "elfMachine": 183,
+        "sha256": "110b837d05f403bcd21a63eb1f2341338d613aaf3d977d7db6d2c1661c8afa7d"
+      }
+    },
+    "scope": "azerrothmulti-build-environment-install-plan",
+    "snapshot": "20261029T000000Z"
+  },
+  "family": "azerothcore",
+  "files": {
+    "downloads/lua-5.2.4.tar.gz": {
+      "bytes": 252651,
+      "sha256": "b9e2e4aad6789b3b63a056d442f7b39f0ecfca3ae0f1fc0ae4e9614401b69f4b"
+    },
+    "environment/build-environment-arm64.tar.gz": {
+      "bytes": 193950387,
+      "sha256": "6796547a19e4653d07732f69bca256ed360b0835e68da962380eedf1a127e848"
+    },
+    "recipe/configure.args": {
+      "bytes": 648,
+      "sha256": "4d0c198fec85b05635c89abeef47d8dc3d27ba419357f739172550b053efb02c"
+    },
+    "recipe/fetch.list": {
+      "bytes": 33,
+      "sha256": "aa96b470eefd2405ccb9b27dbc87c18265c2d0f63feb139e1e866138fe8a5134"
+    },
+    "recipe/outputs.list": {
+      "bytes": 272,
+      "sha256": "24d5d380e42c68c69f639f5fa3f4200e20c4a62abf1e70f11ababea6e5dbf1ff"
+    },
+    "recipe/patches.list": {
+      "bytes": 303,
+      "sha256": "4fa821fd29e52dcbfa76a9347a84497e7c03d16a6ed626f0783f4151993ec827"
+    },
+    "recipe/revision.env": {
+      "bytes": 84,
+      "sha256": "ade5fdb32ba7ee02f0d8afb72f6899d622ad87ba3871f5e26f0034334cc6a529"
+    },
+    "recipe/source.name": {
+      "bytes": 38,
+      "sha256": "e866d9cf429dead28c4b36b28a685cde0677090aebf4e465d93cbeeb802b4bb2"
+    },
+    "source/esteria-server-ccb64f09-source.tar.gz": {
+      "bytes": 17406159,
+      "sha256": "3cd148d20358bf3cd0f4afb5b13a514a2f66780d402d2175bffd74fea600908f"
+    },
+    "source/patches/0001-eluna-declare-area-trigger.patch": {
+      "bytes": 285,
+      "sha256": "c26b145188c5f97bf30d032e1fe3bd7fe17aa1f8f0daa6793e51f5d830fe7aa6"
+    },
+    "source/patches/0002-eluna-include-map-manager.patch": {
+      "bytes": 303,
+      "sha256": "4e277dbe56c31ae30640c8e9ad4dee12e944e0f051d9bdc8d62aaa239c50433f"
+    },
+    "source/patches/0003-eluna-hooks-include-types.patch": {
+      "bytes": 283,
+      "sha256": "5999402d985fcc709abdc90bb4272072d1d5e3e261b2cc7ec19460320c14295f"
+    },
+    "source/patches/0004-attunement-stat-api.patch": {
+      "bytes": 4137,
+      "sha256": "d9ef6ca8f96ab186c37c072b22143cdded9976aa3a62d083f893c502a5745cb8"
+    },
+    "source/patches/0005-script-grid-templates.patch": {
+      "bytes": 1541,
+      "sha256": "6b459c90839e7831df8533966442fabd476ae1773f0302c50ccc8a997f157369"
+    },
+    "source/patches/0007-runtime-module-config-directory.patch": {
+      "bytes": 1145,
+      "sha256": "5e41d474179ef553ec9c2544de947a3724885fd7f3ac233af3d89797acd032ff"
+    }
+  },
+  "formatVersion": 1,
+  "kit": "esteria",
+  "kitId": "1597df17ba9d52d8572ab09b0d689e47a0d847b418de973a8cb37bcee7351fd5",
+  "label": "Esteria server (EsteriaWoW) ccb64f09",
+  "networkDuringBuilds": false,
+  "packages": [
+    [
+      "apt",
+      "2.8.3",
+      "arm64"
+    ],
+    [
+      "base-files",
+      "13ubuntu10.5",
+      "arm64"
+    ],
+    [
+      "base-passwd",
+      "3.6.3build1",
+      "arm64"
+    ],
+    [
+      "bash",
+      "5.2.21-2ubuntu4",
+      "arm64"
+    ],
+    [
+      "binutils",
+      "2.42-4ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "binutils-aarch64-linux-gnu",
+      "2.42-4ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "binutils-common",
+      "2.42-4ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "bsdutils",
+      "1:2.39.3-9ubuntu6.6",
+      "arm64"
+    ],
+    [
+      "ccache",
+      "4.9.1-1",
+      "arm64"
+    ],
+    [
+      "cmake",
+      "3.28.3-1build7",
+      "arm64"
+    ],
+    [
+      "cmake-data",
+      "3.28.3-1build7",
+      "all"
+    ],
+    [
+      "coreutils",
+      "9.4-3ubuntu6.3",
+      "arm64"
+    ],
+    [
+      "cpp",
+      "4:13.2.0-7ubuntu1",
+      "arm64"
+    ],
+    [
+      "cpp-13",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "cpp-13-aarch64-linux-gnu",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "cpp-aarch64-linux-gnu",
+      "4:13.2.0-7ubuntu1",
+      "arm64"
+    ],
+    [
+      "dash",
+      "0.5.12-6ubuntu5",
+      "arm64"
+    ],
+    [
+      "debconf",
+      "1.5.86ubuntu1",
+      "all"
+    ],
+    [
+      "debianutils",
+      "5.17build1",
+      "arm64"
+    ],
+    [
+      "diffutils",
+      "1:3.10-1ubuntu0.1",
+      "arm64"
+    ],
+    [
+      "dpkg",
+      "1.22.6ubuntu6.6",
+      "arm64"
+    ],
+    [
+      "e2fsprogs",
+      "1.47.0-2.4~exp1ubuntu4.1",
+      "arm64"
+    ],
+    [
+      "findutils",
+      "4.9.0-5build1",
+      "arm64"
+    ],
+    [
+      "g++",
+      "4:13.2.0-7ubuntu1",
+      "arm64"
+    ],
+    [
+      "g++-13",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "g++-13-aarch64-linux-gnu",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "g++-aarch64-linux-gnu",
+      "4:13.2.0-7ubuntu1",
+      "arm64"
+    ],
+    [
+      "gcc",
+      "4:13.2.0-7ubuntu1",
+      "arm64"
+    ],
+    [
+      "gcc-13",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "gcc-13-aarch64-linux-gnu",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "gcc-13-base",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "gcc-14-base",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "gcc-aarch64-linux-gnu",
+      "4:13.2.0-7ubuntu1",
+      "arm64"
+    ],
+    [
+      "gpgv",
+      "2.4.4-2ubuntu17.6",
+      "arm64"
+    ],
+    [
+      "grep",
+      "3.11-4build1",
+      "arm64"
+    ],
+    [
+      "gzip",
+      "1.12-1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "hostname",
+      "3.23+nmu2ubuntu2",
+      "arm64"
+    ],
+    [
+      "icu-devtools",
+      "74.2-1ubuntu3.1",
+      "arm64"
+    ],
+    [
+      "init-system-helpers",
+      "1.66ubuntu1",
+      "all"
+    ],
+    [
+      "libacl1",
+      "2.3.2-1build1.1",
+      "arm64"
+    ],
+    [
+      "libapt-pkg6.0t64",
+      "2.8.3",
+      "arm64"
+    ],
+    [
+      "libarchive13t64",
+      "3.7.2-2ubuntu0.9",
+      "arm64"
+    ],
+    [
+      "libasan8",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libassuan0",
+      "2.5.6-1build1",
+      "arm64"
+    ],
+    [
+      "libatomic1",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libattr1",
+      "1:2.5.2-1ubuntu0.1",
+      "arm64"
+    ],
+    [
+      "libaudit-common",
+      "1:3.1.2-2.1ubuntu0.1",
+      "all"
+    ],
+    [
+      "libaudit1",
+      "1:3.1.2-2.1ubuntu0.1",
+      "arm64"
+    ],
+    [
+      "libbinutils",
+      "2.42-4ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libblkid1",
+      "2.39.3-9ubuntu6.6",
+      "arm64"
+    ],
+    [
+      "libboost-atomic1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-atomic1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-chrono1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-chrono1.83.0t64",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-date-time1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-date-time1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-filesystem-dev",
+      "1.83.0.1ubuntu2",
+      "arm64"
+    ],
+    [
+      "libboost-filesystem1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-filesystem1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-iostreams-dev",
+      "1.83.0.1ubuntu2",
+      "arm64"
+    ],
+    [
+      "libboost-iostreams1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-iostreams1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-program-options-dev",
+      "1.83.0.1ubuntu2",
+      "arm64"
+    ],
+    [
+      "libboost-program-options1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-program-options1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-regex-dev",
+      "1.83.0.1ubuntu2",
+      "arm64"
+    ],
+    [
+      "libboost-regex1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-regex1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-serialization1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-serialization1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-system-dev",
+      "1.83.0.1ubuntu2",
+      "arm64"
+    ],
+    [
+      "libboost-system1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-system1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-thread-dev",
+      "1.83.0.1ubuntu2",
+      "arm64"
+    ],
+    [
+      "libboost-thread1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost-thread1.83.0",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libboost1.83-dev",
+      "1.83.0-2.1ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "libbrotli1",
+      "1.1.0-2ubuntu0.1",
+      "arm64"
+    ],
+    [
+      "libbz2-1.0",
+      "1.0.8-5.1ubuntu0.1",
+      "arm64"
+    ],
+    [
+      "libbz2-dev",
+      "1.0.8-5.1ubuntu0.1",
+      "arm64"
+    ],
+    [
+      "libc-bin",
+      "2.39-0ubuntu8.9",
+      "arm64"
+    ],
+    [
+      "libc-dev-bin",
+      "2.39-0ubuntu8.9",
+      "arm64"
+    ],
+    [
+      "libc6",
+      "2.39-0ubuntu8.9",
+      "arm64"
+    ],
+    [
+      "libc6-dev",
+      "2.39-0ubuntu8.9",
+      "arm64"
+    ],
+    [
+      "libcap-ng0",
+      "0.8.4-2build2",
+      "arm64"
+    ],
+    [
+      "libcap2",
+      "1:2.66-5ubuntu2.4",
+      "arm64"
+    ],
+    [
+      "libcc1-0",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libcom-err2",
+      "1.47.0-2.4~exp1ubuntu4.1",
+      "arm64"
+    ],
+    [
+      "libcrypt-dev",
+      "1:4.4.36-4build1",
+      "arm64"
+    ],
+    [
+      "libcrypt1",
+      "1:4.4.36-4build1",
+      "arm64"
+    ],
+    [
+      "libctf-nobfd0",
+      "2.42-4ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libctf0",
+      "2.42-4ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libcurl4t64",
+      "8.5.0-2ubuntu10.16",
+      "arm64"
+    ],
+    [
+      "libdb5.3t64",
+      "5.3.28+dfsg2-7",
+      "arm64"
+    ],
+    [
+      "libdebconfclient0",
+      "0.271ubuntu3",
+      "arm64"
+    ],
+    [
+      "libexpat1",
+      "2.6.1-2ubuntu0.6",
+      "arm64"
+    ],
+    [
+      "libext2fs2t64",
+      "1.47.0-2.4~exp1ubuntu4.1",
+      "arm64"
+    ],
+    [
+      "libffi8",
+      "3.4.6-1build1",
+      "arm64"
+    ],
+    [
+      "libgcc-13-dev",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libgcc-s1",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libgcrypt20",
+      "1.10.3-2ubuntu0.2",
+      "arm64"
+    ],
+    [
+      "libgmp10",
+      "2:6.3.0+dfsg-2ubuntu6.1",
+      "arm64"
+    ],
+    [
+      "libgnutls30t64",
+      "3.8.3-1.1ubuntu3.6",
+      "arm64"
+    ],
+    [
+      "libgomp1",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libgpg-error0",
+      "1.47-3build2.1",
+      "arm64"
+    ],
+    [
+      "libgprofng0",
+      "2.42-4ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libgssapi-krb5-2",
+      "1.20.1-6ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libhiredis1.1.0",
+      "1.2.0-6ubuntu3",
+      "arm64"
+    ],
+    [
+      "libhogweed6t64",
+      "3.9.1-2.2build1.1",
+      "arm64"
+    ],
+    [
+      "libhwasan0",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libicu-dev",
+      "74.2-1ubuntu3.1",
+      "arm64"
+    ],
+    [
+      "libicu74",
+      "74.2-1ubuntu3.1",
+      "arm64"
+    ],
+    [
+      "libidn2-0",
+      "2.3.7-2build1.1",
+      "arm64"
+    ],
+    [
+      "libisl23",
+      "0.26-3build1.1",
+      "arm64"
+    ],
+    [
+      "libitm1",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libjansson4",
+      "2.14-2build2",
+      "arm64"
+    ],
+    [
+      "libjsoncpp25",
+      "1.9.5-6build1",
+      "arm64"
+    ],
+    [
+      "libk5crypto3",
+      "1.20.1-6ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libkeyutils1",
+      "1.6.3-3build1",
+      "arm64"
+    ],
+    [
+      "libkrb5-3",
+      "1.20.1-6ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libkrb5support0",
+      "1.20.1-6ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libldap2",
+      "2.6.10+dfsg-0ubuntu0.24.04.1",
+      "arm64"
+    ],
+    [
+      "liblsan0",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "liblz4-1",
+      "1.9.4-1build1.1",
+      "arm64"
+    ],
+    [
+      "liblzma5",
+      "5.6.1+really5.4.5-1ubuntu0.4",
+      "arm64"
+    ],
+    [
+      "libmd0",
+      "1.1.0-2build1.1",
+      "arm64"
+    ],
+    [
+      "libmount1",
+      "2.39.3-9ubuntu6.6",
+      "arm64"
+    ],
+    [
+      "libmpc3",
+      "1.3.1-1build1.1",
+      "arm64"
+    ],
+    [
+      "libmpfr6",
+      "4.2.1-1build1.1",
+      "arm64"
+    ],
+    [
+      "libmysqlclient-dev",
+      "8.0.46-0ubuntu0.24.04.4",
+      "arm64"
+    ],
+    [
+      "libmysqlclient21",
+      "8.0.46-0ubuntu0.24.04.4",
+      "arm64"
+    ],
+    [
+      "libncurses-dev",
+      "6.4+20240113-1ubuntu2.2",
+      "arm64"
+    ],
+    [
+      "libncurses6",
+      "6.4+20240113-1ubuntu2.2",
+      "arm64"
+    ],
+    [
+      "libncursesw6",
+      "6.4+20240113-1ubuntu2.2",
+      "arm64"
+    ],
+    [
+      "libnettle8t64",
+      "3.9.1-2.2build1.1",
+      "arm64"
+    ],
+    [
+      "libnghttp2-14",
+      "1.59.0-1ubuntu0.4",
+      "arm64"
+    ],
+    [
+      "libnpth0t64",
+      "1.6-3.1build1",
+      "arm64"
+    ],
+    [
+      "libp11-kit0",
+      "0.25.3-4ubuntu2.2",
+      "arm64"
+    ],
+    [
+      "libpam-modules",
+      "1.5.3-5ubuntu5.7",
+      "arm64"
+    ],
+    [
+      "libpam-modules-bin",
+      "1.5.3-5ubuntu5.7",
+      "arm64"
+    ],
+    [
+      "libpam-runtime",
+      "1.5.3-5ubuntu5.7",
+      "all"
+    ],
+    [
+      "libpam0g",
+      "1.5.3-5ubuntu5.7",
+      "arm64"
+    ],
+    [
+      "libpcre2-8-0",
+      "10.42-4ubuntu2.1",
+      "arm64"
+    ],
+    [
+      "libpkgconf3",
+      "1.8.1-2build1",
+      "arm64"
+    ],
+    [
+      "libproc2-0",
+      "2:4.0.4-4ubuntu3.3",
+      "arm64"
+    ],
+    [
+      "libpsl5t64",
+      "0.21.2-1.1build1",
+      "arm64"
+    ],
+    [
+      "libreadline-dev",
+      "8.2-4build1",
+      "arm64"
+    ],
+    [
+      "libreadline8t64",
+      "8.2-4build1",
+      "arm64"
+    ],
+    [
+      "librhash0",
+      "1.4.3-3build1",
+      "arm64"
+    ],
+    [
+      "librtmp1",
+      "2.4+20151223.gitfa8646d.1-2build7",
+      "arm64"
+    ],
+    [
+      "libsasl2-2",
+      "2.1.28+dfsg1-5ubuntu3.1",
+      "arm64"
+    ],
+    [
+      "libsasl2-modules-db",
+      "2.1.28+dfsg1-5ubuntu3.1",
+      "arm64"
+    ],
+    [
+      "libseccomp2",
+      "2.5.5-1ubuntu3.1",
+      "arm64"
+    ],
+    [
+      "libselinux1",
+      "3.5-2ubuntu2.1",
+      "arm64"
+    ],
+    [
+      "libsemanage-common",
+      "3.5-1build5",
+      "all"
+    ],
+    [
+      "libsemanage2",
+      "3.5-1build5",
+      "arm64"
+    ],
+    [
+      "libsepol2",
+      "3.5-2build1",
+      "arm64"
+    ],
+    [
+      "libsframe1",
+      "2.42-4ubuntu2.10",
+      "arm64"
+    ],
+    [
+      "libsmartcols1",
+      "2.39.3-9ubuntu6.6",
+      "arm64"
+    ],
+    [
+      "libss2",
+      "1.47.0-2.4~exp1ubuntu4.1",
+      "arm64"
+    ],
+    [
+      "libssh-4",
+      "0.10.6-2ubuntu0.5",
+      "arm64"
+    ],
+    [
+      "libssl-dev",
+      "3.0.13-0ubuntu3.16",
+      "arm64"
+    ],
+    [
+      "libssl3t64",
+      "3.0.13-0ubuntu3.16",
+      "arm64"
+    ],
+    [
+      "libstdc++-13-dev",
+      "13.3.0-6ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libstdc++6",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libsystemd0",
+      "255.4-1ubuntu8.18",
+      "arm64"
+    ],
+    [
+      "libtasn1-6",
+      "4.19.0-3ubuntu0.24.04.2",
+      "arm64"
+    ],
+    [
+      "libtinfo6",
+      "6.4+20240113-1ubuntu2.2",
+      "arm64"
+    ],
+    [
+      "libtsan2",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libubsan1",
+      "14.2.0-4ubuntu2~24.04.1",
+      "arm64"
+    ],
+    [
+      "libudev1",
+      "255.4-1ubuntu8.18",
+      "arm64"
+    ],
+    [
+      "libunistring5",
+      "1.1-2build1.1",
+      "arm64"
+    ],
+    [
+      "libuuid1",
+      "2.39.3-9ubuntu6.6",
+      "arm64"
+    ],
+    [
+      "libuv1t64",
+      "1.48.0-1.1build1",
+      "arm64"
+    ],
+    [
+      "libxml2",
+      "2.9.14+dfsg-1.3ubuntu3.10",
+      "arm64"
+    ],
+    [
+      "libxxhash0",
+      "0.8.2-2build1",
+      "arm64"
+    ],
+    [
+      "libzstd-dev",
+      "1.5.5+dfsg2-2build1.1",
+      "arm64"
+    ],
+    [
+      "libzstd1",
+      "1.5.5+dfsg2-2build1.1",
+      "arm64"
+    ],
+    [
+      "linux-libc-dev",
+      "6.8.0-147.147",
+      "arm64"
+    ],
+    [
+      "login",
+      "1:4.13+dfsg1-4ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "logsave",
+      "1.47.0-2.4~exp1ubuntu4.1",
+      "arm64"
+    ],
+    [
+      "mawk",
+      "1.3.4.20240123-1build1",
+      "arm64"
+    ],
+    [
+      "mount",
+      "2.39.3-9ubuntu6.6",
+      "arm64"
+    ],
+    [
+      "mysql-common",
+      "5.8+1.1.0build1",
+      "all"
+    ],
+    [
+      "ncurses-base",
+      "6.4+20240113-1ubuntu2.2",
+      "all"
+    ],
+    [
+      "ncurses-bin",
+      "6.4+20240113-1ubuntu2.2",
+      "arm64"
+    ],
+    [
+      "ninja-build",
+      "1.11.1-2",
+      "arm64"
+    ],
+    [
+      "passwd",
+      "1:4.13+dfsg1-4ubuntu3.2",
+      "arm64"
+    ],
+    [
+      "patch",
+      "2.7.6-7build3",
+      "arm64"
+    ],
+    [
+      "perl-base",
+      "5.38.2-3.2ubuntu0.6",
+      "arm64"
+    ],
+    [
+      "pkgconf",
+      "1.8.1-2build1",
+      "arm64"
+    ],
+    [
+      "pkgconf-bin",
+      "1.8.1-2build1",
+      "arm64"
+    ],
+    [
+      "procps",
+      "2:4.0.4-4ubuntu3.3",
+      "arm64"
+    ],
+    [
+      "readline-common",
+      "8.2-4build1",
+      "all"
+    ],
+    [
+      "rpcsvc-proto",
+      "1.4.2-0ubuntu7",
+      "arm64"
+    ],
+    [
+      "sed",
+      "4.9-2ubuntu0.24.04.1",
+      "arm64"
+    ],
+    [
+      "sensible-utils",
+      "0.0.22",
+      "all"
+    ],
+    [
+      "sysvinit-utils",
+      "3.08-6ubuntu3",
+      "arm64"
+    ],
+    [
+      "tar",
+      "1.35+dfsg-3ubuntu0.4",
+      "arm64"
+    ],
+    [
+      "ubuntu-keyring",
+      "2023.11.28.1",
+      "all"
+    ],
+    [
+      "unminimize",
+      "0.2.1",
+      "arm64"
+    ],
+    [
+      "util-linux",
+      "2.39.3-9ubuntu6.6",
+      "arm64"
+    ],
+    [
+      "zlib1g",
+      "1:1.3.dfsg-3.1ubuntu2.3",
+      "arm64"
+    ],
+    [
+      "zlib1g-dev",
+      "1:1.3.dfsg-3.1ubuntu2.3",
+      "arm64"
+    ]
+  ],
+  "profile": "esteria-custom",
+  "provenance": {
+    "integrationRevision": "ae768bb6e30dc7a359daaf7335309862e5a54e19",
+    "runAttempt": 1,
+    "workflowRun": 48422672620
+  },
+  "recipe": {
+    "configure": [
+      "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+      "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG",
+      "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG",
+      "-DCMAKE_INSTALL_PREFIX=/work/stage",
+      "-DCMAKE_C_COMPILER_LAUNCHER=/work/.azm/bin/azm-slot",
+      "-DCMAKE_CXX_COMPILER_LAUNCHER=/work/.azm/bin/azm-slot",
+      "-DCMAKE_C_LINKER_LAUNCHER=/work/.azm/bin/azm-slot",
+      "-DCMAKE_CXX_LINKER_LAUNCHER=/work/.azm/bin/azm-slot",
+      "-DSCRIPTS=static",
+      "-DMODULES=static",
+      "-DAPPS_BUILD=all",
+      "-DTOOLS_BUILD=all",
+      "-DELUNA=ON",
+      "-DLUA_VERSION=lua52",
+      "-DLUA_STATIC=ON",
+      "-DNOPCH=1",
+      "-DBUILD_TESTING=OFF",
+      "-DGIT_EXECUTABLE=/work/.azm/bin/azm-revision",
+      "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+      "-DFETCHCONTENT_SOURCE_DIR_LUA52=/work/deps/lua-5.2.4"
+    ],
+    "guestScripts": {
+      "azm-build": {
+        "bytes": 7896,
+        "sha256": "faeff15782f9459619cad7cf8d57cde35ad6b26bfdf4d098ae3084de3510bf57"
+      },
+      "azm-revision": {
+        "bytes": 859,
+        "sha256": "cb9804a091941bd251f307df75b624bcb5b738ebfd7b63ece34db3176453d319"
+      },
+      "azm-slot": {
+        "bytes": 1848,
+        "sha256": "b6cba9a963a73f40e56f39198aab43d100801381b157f74579a579be4f160eb2"
+      }
+    },
+    "outputs": [
+      [
+        "bin/authserver",
+        "program",
+        "--version"
+      ],
+      [
+        "bin/worldserver",
+        "program",
+        "--version"
+      ],
+      [
+        "bin/dbimport",
+        "program",
+        "--help"
+      ],
+      [
+        "bin/map_extractor",
+        "program",
+        ""
+      ],
+      [
+        "bin/vmap4_extractor",
+        "program",
+        ""
+      ],
+      [
+        "bin/vmap4_assembler",
+        "program",
+        ""
+      ],
+      [
+        "bin/mmaps_generator",
+        "program",
+        ""
+      ],
+      [
+        "etc/authserver.conf.dist",
+        "file",
+        ""
+      ],
+      [
+        "etc/worldserver.conf.dist",
+        "file",
+        ""
+      ]
+    ]
+  },
+  "scope": "azerrothmulti-build-kit",
+  "source": {
+    "archive": "esteria-server-ccb64f09-source.tar.gz",
+    "entries": 7620,
+    "excludedSql": "data/**/sql/**",
+    "excludedSuffixes": [
+      ".7z",
+      ".adt",
+      ".anim",
+      ".avi",
+      ".blend",
+      ".blp",
+      ".bmp",
+      ".bz2",
+      ".csv",
+      ".db",
+      ".dbc",
+      ".dll",
+      ".exe",
+      ".gif",
+      ".gz",
+      ".ico",
+      ".jpeg",
+      ".jpg",
+      ".log",
+      ".lzma",
+      ".m2",
+      ".mdx",
+      ".mmap",
+      ".mmtile",
+      ".mov",
+      ".mp3",
+      ".mp4",
+      ".mpq",
+      ".ogg",
+      ".otf",
+      ".pdf",
+      ".png",
+      ".psd",
+      ".rar",
+      ".skin",
+      ".sql",
+      ".sqlite",
+      ".svg",
+      ".tar",
+      ".tga",
+      ".tsv",
+      ".ttf",
+      ".vmo",
+      ".vmtile",
+      ".vmtree",
+      ".wav",
+      ".wdt",
+      ".webm",
+      ".webp",
+      ".wmo",
+      ".woff",
+      ".woff2",
+      ".xlsx",
+      ".xz",
+      ".zip"
+    ],
+    "fileBytes": 90214406,
+    "formatVersion": 1,
+    "include": [
+      "CMakeLists.txt",
+      "PreLoad.cmake",
+      "acore.json",
+      "AUTHORS",
+      "LICENSE",
+      "README.md",
+      "apps",
+      "conf",
+      "deps",
+      "env/dist",
+      "modules",
+      "src"
+    ],
+    "largeDataBytes": 4194304,
+    "patches": [
+      {
+        "directory": "src/server/game/LuaEngine",
+        "file": "0001-eluna-declare-area-trigger.patch",
+        "sha256": "c26b145188c5f97bf30d032e1fe3bd7fe17aa1f8f0daa6793e51f5d830fe7aa6"
+      },
+      {
+        "directory": "src/server/game/LuaEngine",
+        "file": "0002-eluna-include-map-manager.patch",
+        "sha256": "4e277dbe56c31ae30640c8e9ad4dee12e944e0f051d9bdc8d62aaa239c50433f"
+      },
+      {
+        "directory": "src/server/game/LuaEngine",
+        "file": "0003-eluna-hooks-include-types.patch",
+        "sha256": "5999402d985fcc709abdc90bb4272072d1d5e3e261b2cc7ec19460320c14295f"
+      },
+      {
+        "directory": ".",
+        "file": "0004-attunement-stat-api.patch",
+        "sha256": "d9ef6ca8f96ab186c37c072b22143cdded9976aa3a62d083f893c502a5745cb8"
+      },
+      {
+        "directory": ".",
+        "file": "0005-script-grid-templates.patch",
+        "sha256": "6b459c90839e7831df8533966442fabd476ae1773f0302c50ccc8a997f157369"
+      },
+      {
+        "directory": ".",
+        "file": "0007-runtime-module-config-directory.patch",
+        "sha256": "5e41d474179ef553ec9c2544de947a3724885fd7f3ac233af3d89797acd032ff"
+      }
+    ],
+    "repositories": [
+      {
+        "commit": "ccb64f091a3e73425e37d88b0a6e20af7b60f1da",
+        "path": ".",
+        "url": "https://github.com/Russianranger/EsteriaWoW.git"
+      },
+      {
+        "commit": "58d7652138887783228b9727bd1fa4e08f00342b",
+        "path": "src/server/game/LuaEngine",
+        "url": "https://github.com/ElunaLuaEngine/Eluna"
+      }
+    ],
+    "revision": {
+      "branch": "HEAD",
+      "date": "2026-11-24 12:20:41 -0600",
+      "describe": "ccb64f091a3e+"
+    },
+    "scope": "azerrothmulti-pristine-source-subset",
+    "skippedBytes": 6227704194,
+    "skippedFiles": 51469
+  }
+}

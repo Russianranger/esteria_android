@@ -107,8 +107,12 @@ install)
     need compile
     if finished install; then say "already installed"; exit 0; fi
     rm -rf "$STAGE" "$STAGE.partial"
-    cmake --install "$BUILD" --prefix "$STAGE.partial"
-    mv "$STAGE.partial" "$STAGE"
+    # The recipe configures CMAKE_INSTALL_PREFIX=/work/stage, and some projects (AzerothCore among
+    # them) install to absolute paths computed at configure time, which an install-time --prefix
+    # does not move; so install to the configured prefix. The stage is removed first and the step
+    # is marked done only after a complete install.
+    cmake --install "$BUILD"
+    [ -d "$STAGE" ] || fail "the install wrote nothing to $STAGE"
     mark install
     say "installed"
     ;;
