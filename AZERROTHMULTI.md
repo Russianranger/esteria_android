@@ -182,3 +182,32 @@ each keeps its own files, and a template travels as a small JSON file.
   strict UTF-8 JSON, unknown fields refused.
 - Support bundles list the profiles by slot and template (names are the owner's labels and stay
   out), and which keep files.
+
+## Phase 3: source store and intake (design, first parts built)
+
+- **Vault** (`core/.../source/SourceVault`, built): `vault/objects/<sha256>` holds every source
+  input untouched, named by its SHA-256; `vault/index.json` records each object's size, kind and
+  origins (a GitHub repository and exact commit, an imported file's name, or a download URL with
+  the hash it declared) and the family detected in it. Objects are written to `vault/incoming/`,
+  hashed while written, checked against an expected hash when one is known, synced and renamed
+  into place; an object never changes, and adding the same bytes again only adds an origin.
+  Shared by all profiles: a profile's sources name vault objects, so two profiles never keep two
+  copies. Every build will start from the vault.
+- **Family detection** (`core/.../source/SourceFamily`, built): from an archive's member names
+  (ZIP or tar.gz, GitHub's single top folder ignored) it recognises AzerothCore (`acore.json`, or
+  its worldserver app with `data/sql/base`), TrinityCore (`src/server/worldserver` with
+  `sql/base/auth_database.sql`) and CMaNGOS (`src/mangosd` with `src/game`), and reads the commit
+  GitHub writes into its archives (the ZIP comment; the tar's pax `comment` record), so an
+  imported GitHub ZIP is tied to its exact commit.
+- **GitHub intake** (next): repository URL and an exact 40-hex commit (a branch or tag may be looked
+  up, but the commit it resolves to is shown, confirmed and recorded; a branch never selects a
+  build input). Before anything is fetched the app lists every URL it needs (the commit's tree
+  listing to find submodules, then one archive per repository and commit) and offers "Allow
+  download" or "Offline only", which shows the same links to download elsewhere and import; an
+  import is checked against the hash and commit the plan expects (revision 9).
+- **ZIP intake** (next): any archive goes into the vault; the detected family and commit are shown;
+  an unknown family is kept but cannot build until an adapter exists.
+- **Builds from the vault** (Phase 3/4 boundary): the build environment becomes its own pinned
+  artifact (the Phase 1 kit carries it today), the family adapter supplies the recipe (CMake
+  arguments, outputs, declared downloads), and `azm-build prepare` unpacks vault objects instead
+  of a kit's source.

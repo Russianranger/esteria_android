@@ -289,6 +289,16 @@ tasks.register('profileStoreTest', JavaExec) {
 }
 check.dependsOn profileStoreTest
 
+// Source vault (AzeRRothMulti Phase 3): content-addressed source objects, their index and
+// origins, and family/commit detection from GitHub-shaped ZIP and tar.gz archives (host only).
+tasks.register('sourceVaultTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.source.SourceVaultTests'
+    maxHeapSize = '64m'
+}
+check.dependsOn sourceVaultTest
+
 // On-device server builds: worker governor, build kits, slot folder, /proc and journal (host only).
 tasks.register('buildTest', JavaExec) {
     dependsOn testClasses
