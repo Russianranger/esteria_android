@@ -140,7 +140,7 @@ jobs:
           for step in prepare configure compile install check; do
             started=$(date +%s)
             cid=$(docker run -d --network none -v "$GITHUB_WORKSPACE/out/kit:/kit:ro" -v "$work:/work" \
-              -e AZM_JOBS="$JOBS" azm-build-env sh /work/.azm/bin/azm-build "$step")
+              -e AZM_JOBS="$JOBS" -e AZM_REQUIRE_SEAL=1 azm-build-env sh /work/.azm/bin/azm-build "$step")
             peak=0
             while [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ]; do
               for file in "/sys/fs/cgroup/system.slice/docker-$cid.scope/memory.peak" \
@@ -163,6 +163,14 @@ jobs:
               exit 1
             fi
           done
+          # The socket seal every step ran under: without it the probe opens an Internet socket, sealed it
+          # cannot (the probe is statically linked, so the no-network library is not involved).
+          cp "$work/.azm/state/seal" out/bench/seal.txt
+          docker run --rm --network none -v "$work:/work" azm-build-env sh -c \
+            'echo "unsealed: $(/work/.azm/seal/azm-seal --probe)"; echo "sealed: $(/work/.azm/seal/azm-seal /work/.azm/seal/azm-seal --probe)"' \
+            | tee out/bench/seal-probe.txt
+          grep -qx 'sealed: inet=EACCES inet6=EACCES unix=ok' out/bench/seal-probe.txt
+          grep -q '^unsealed: inet=ok ' out/bench/seal-probe.txt
           # The no-network backstop records an attempted download (CMake/libcurl) without reaching anything.
           printf '%s\n' 'file(DOWNLOAD https://www.lua.org/ftp/lua-5.2.4.tar.gz /tmp/never.tar.gz STATUS status)' \
             'message(STATUS "download status: ${status}")' > "$work/.azm/download-check.cmake"

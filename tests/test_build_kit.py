@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -203,6 +204,40 @@ class GuestBuildScripts(unittest.TestCase):
         self.assertIn('the compile failed in 2 passes', result.stderr)
         self.assertEqual(result.stdout.count('FAILED:'), 2)
         self.assertFalse((self.work / '.azm/state/compile.done').exists())
+
+    def test_every_process_of_a_step_is_sealed_from_internet_sockets(self):
+        # A compiler wrapper deep in the build tree (ninja -> sh -> azm-slot -> wrapper) tries an
+        # Internet socket and a Unix socket; the seal refuses the first only.
+        record = self.work.parent / 'socket-attempts'
+        wrapper = self.work.parent / 'curious-c++'
+        attempt = ('import socket\n'
+                   'for family, name in ((socket.AF_INET, "inet"), (socket.AF_UNIX, "unix")):\n'
+                   '    try: socket.socket(family).close(); print(name, "opened")\n'
+                   '    except PermissionError: print(name, "refused")\n')
+        wrapper.write_text(f'#!/bin/sh\n{sys.executable} -I -c \'{attempt}\' >> {record}\nexec {shutil.which("c++")} "$@"\n')
+        wrapper.chmod(0o755)
+        args = self.kit / 'recipe/configure.args'
+        args.write_text(args.read_text() + f'-DCMAKE_CXX_COMPILER={wrapper}\n')
+        for name in ('prepare', 'configure', 'compile'):
+            self.step(name)
+        self.assertEqual((self.work / '.azm/state/seal').read_text().strip(), 'seccomp')
+        lines = set(record.read_text().splitlines())
+        self.assertEqual(lines, {'inet refused', 'unix opened'})
+        # The unsealed control: the same attempt outside a step opens both.
+        control = subprocess.run([sys.executable, '-I', '-c', attempt], capture_output=True, text=True, check=True).stdout
+        self.assertIn('inet opened', control)
+
+    def test_a_seal_that_cannot_be_made_is_reported(self):
+        (self.work / '.azm/bin/azm-seal.c').write_text('this is not C\n')
+        environment = dict(os.environ, AZM_KIT=str(self.kit), AZM_WORK=str(self.work), AZM_JOBS='1', AZM_REQUIRE_SEAL='1')
+        required = subprocess.run(['dash', str(self.work / '.azm/bin/azm-build'), 'prepare'], env=environment,
+                                  capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(required.returncode, 0)
+        self.assertIn('the socket seal is required here and is unavailable: it did not compile', required.stderr)
+        self.assertFalse((self.work / '.azm/state/prepare.done').exists())
+        result = self.step('prepare')                      # on the device: a warning, and the step runs
+        self.assertIn('warning: no socket seal (unavailable: it did not compile', result.stdout)
+        self.assertTrue((self.work / '.azm/state/prepare.done').exists())
 
     def test_slot_gate_limits_concurrency_and_requeues(self):
         slots = self.work / '.azm/slots'

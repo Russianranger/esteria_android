@@ -29,7 +29,9 @@ public final class BuildKits {
     private BuildKits() { }
 
     static final String KITS = "build-kit/kits", GUEST = "build-kit/guest";
-    static final List<String> GUEST_SCRIPTS = Collections.unmodifiableList(Arrays.asList("azm-build", "azm-slot", "azm-revision"));
+    /** The guest scripts, and the socket seal's source (azm-build compiles it with the kit's compiler). */
+    static final List<String> GUEST_SCRIPTS = Collections.unmodifiableList(Arrays.asList("azm-build", "azm-slot", "azm-revision",
+        "azm-seal.c"));
     /** Where the guest sees the kit; the scripts read AZM_KIT. */
     static final String KIT_MOUNT = "/azm-kit";
 
@@ -108,7 +110,7 @@ public final class BuildKits {
             byte[] script = read(context.getAssets(), GUEST + "/" + name, 256 * 1024);
             Path temporary = bin.resolve(name + ".tmp");
             Files.write(temporary, script);
-            Files.setPosixFilePermissions(temporary, PosixFilePermissions.fromString("rwx------"));
+            Files.setPosixFilePermissions(temporary, PosixFilePermissions.fromString(name.endsWith(".c") ? "rw-------" : "rwx------"));
             Files.move(temporary, bin.resolve(name), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         }
     }

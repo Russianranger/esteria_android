@@ -10,7 +10,8 @@
 #   azm-build measure    the same sample of objects at $AZM_JOBS workers (time and memory comparisons)
 #
 # Each step leaves /work/.azm/state/<step>.done and is skipped when already done, so a stopped
-# build resumes where it was. The kit (/kit) is read-only and never changed.
+# build resumes where it was. The kit (/kit) is read-only and never changed. Every step runs under
+# azm-seal (no Internet sockets for any process) and with azm-nonet.so preloaded (see below).
 set -eu
 step=${1:-}
 KIT=${AZM_KIT:-/kit}
@@ -36,6 +37,48 @@ fail() { printf 'azm: error: %s\n' "$*" >&2; exit 2; }
 finished() { [ -e "$STATE/$1.done" ]; }
 mark() { : > "$STATE/$1.done"; }
 need() { finished "$1" || fail "run '$1' first"; }
+
+# The kernel-level half of "no network": each step runs under azm-seal, a seccomp filter that
+# refuses Internet sockets to every process of the step, statically linked ones included. It is
+# compiled once from the APK's source with the kit's compiler and checked with its own probe;
+# the outcome goes to $STATE/seal for the receipt. Where the kernel refuses the filter, the step
+# runs with the no-network library alone and says so (AZM_REQUIRE_SEAL=1, as in CI: an error).
+if [ "${AZM_SEALED:-0}" != 1 ] && [ -n "$step" ]; then
+    seal_dir=$CTL/seal
+    seal_source=$(dirname "$0")/azm-seal.c
+    if [ ! -f "$seal_source" ]; then
+        seal_status="unavailable: azm-seal.c is missing"
+    else
+        want=$(sha256sum < "$seal_source" | cut -c1-64)
+        if [ "$(cat "$seal_dir/source.sha256" 2>/dev/null)" != "$want" ] || [ ! -x "$seal_dir/azm-seal" ]; then
+            rm -rf "$seal_dir"
+            mkdir -p "$seal_dir"
+            # Statically linked when the C library allows, so the probe below is itself a static program.
+            if gcc -O2 -static -o "$seal_dir/azm-seal.partial" "$seal_source" 2> "$seal_dir/compile.log" \
+                || gcc -O2 -o "$seal_dir/azm-seal.partial" "$seal_source" 2>> "$seal_dir/compile.log"; then
+                mv "$seal_dir/azm-seal.partial" "$seal_dir/azm-seal"
+                echo "$want" > "$seal_dir/source.sha256"
+            fi
+        fi
+        if [ -x "$seal_dir/azm-seal" ]; then
+            probe=$("$seal_dir/azm-seal" "$seal_dir/azm-seal" --probe 2>&1) || :
+            case $probe in
+                "inet=EACCES inet6=EACCES unix=ok") seal_status=seccomp ;;
+                *) seal_status="unavailable: sealed, the probe printed: $probe" ;;
+            esac
+        else
+            seal_status="unavailable: it did not compile: $(tail -n 1 "$seal_dir/compile.log" 2>/dev/null)"
+        fi
+    fi
+    echo "$seal_status" > "$STATE/seal"
+    if [ "$seal_status" = seccomp ]; then
+        AZM_SEALED=1
+        export AZM_SEALED
+        exec "$seal_dir/azm-seal" /bin/sh "$0" "$@"
+    fi
+    [ "${AZM_REQUIRE_SEAL:-0}" != 1 ] || fail "the socket seal is required here and is $seal_status"
+    say "warning: no socket seal ($seal_status); the no-network library still refuses downloads"
+fi
 
 case $step in
 prepare)

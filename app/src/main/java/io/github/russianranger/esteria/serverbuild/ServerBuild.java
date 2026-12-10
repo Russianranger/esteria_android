@@ -375,7 +375,8 @@ public final class ServerBuild {
         String text = "{\n  \"formatVersion\": 1,\n  \"scope\": \"azerrothmulti-worker-measurement\",\n  \"kitId\": \"" + kit.kitId
             + "\",\n  \"label\": " + BuildText.json(kit.label) + ",\n  \"device\": {\"model\": "
             + BuildText.json(Build.MANUFACTURER + " " + Build.MODEL) + ", \"cores\": " + cores() + ", \"sdk\": " + Build.VERSION.SDK_INT
-            + "},\n  \"objectsPerRun\": " + MEASURE_OBJECTS + ",\n  \"runs\": [\n    " + String.join(",\n    ", rows) + "\n  ]\n}\n";
+            + "},\n  \"objectsPerRun\": " + MEASURE_OBJECTS + ",\n  \"networkSeal\": " + BuildText.json(sealState(folder.resolve("work")))
+            + ",\n  \"runs\": [\n    " + String.join(",\n    ", rows) + "\n  ]\n}\n";
         Files.write(measurementFile, text.getBytes(StandardCharsets.UTF_8));
         return measurementFile;
     }
@@ -634,10 +635,25 @@ public final class ServerBuild {
             + "  \"workerTimelineColumns\": \"seconds, allowed, running, state, availableMiB, jobsMiB[, requeue]\",\n"
             + "  \"outputs\": [\n    " + outputs + "\n  ],\n"
             + "  \"networkAttemptsBlocked\": " + tail(work.resolve(".azm/network.log"), 100000).size() + ",\n"
+            + "  \"networkSeal\": " + BuildText.json(sealState(work)) + ",\n"
             + "  \"networkUsed\": false,\n  \"gameplayQualified\": false\n}\n";
         Path receipt = receipts.resolve(System.currentTimeMillis() + ".json");
         Files.write(receipt, text.getBytes(StandardCharsets.UTF_8));
         return receipt;
+    }
+
+    /**
+     * Whether the last step ran under the socket seal: "seccomp" (no process of the build could open an
+     * Internet socket) or "unavailable: why" (the no-network library alone refused downloads).
+     */
+    static String sealState(Path work) {
+        Path state = work.resolve(".azm/state/seal");
+        try {
+            String text = new String(Files.readAllBytes(state), StandardCharsets.UTF_8).trim();
+            return text.length() > 300 ? text.substring(0, 300) : text;
+        } catch (IOException unknown) {
+            return "unknown";
+        }
     }
 
     /** How many compile passes the last compile needed (azm-build writes a line per extra pass). */
@@ -814,6 +830,7 @@ public final class ServerBuild {
                 facts.put(prefix + "imported", Boolean.toString(BuildKits.store(root).installed(kit) != null));
                 Path folder = folder(root, kit);
                 facts.put(prefix + "journal", bounded(folder.resolve("journal.json"), 8000));
+                facts.put(prefix + "networkSeal", sealState(folder.resolve("work")));
                 String receipt = latestReceipt(root, kit);
                 // Support facts keep 8 KB each: the receipt's head, and the newest worker changes.
                 if (receipt != null) facts.put(prefix + "receipt", receipt.length() > 8000 ? receipt.substring(0, 8000) : receipt);

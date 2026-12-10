@@ -136,8 +136,15 @@ finishes is not gameplay evidence.
   the others and runs again in the next pass; a real error repeats and is reported.
 - **No network**: the kit provides every download the recipe uses, the environment has no
   resolver, and `azm-nonet.so` (preloaded in every step) refuses lookups and connections off the
-  device and records them; a failed step names what it tried to reach.
+  device and records them; a failed step names what it tried to reach. The kernel-level half is
+  `azm-seal` (`guest/azm-seal.c`, compiled once on the device with the kit's own compiler): every
+  step runs under its seccomp filter, which no process of the step can remove and which refuses
+  socket() for every family but Unix and netlink (EACCES) and io_uring, so statically linked
+  programs cannot reach the network either. It stacks on PRoot's own filter (a refusal wins over
+  PRoot's tracing). Before each step its probe must show, sealed, no Internet socket and a working
+  Unix socket; receipts, measurements and support bundles say "networkSeal": "seccomp". If a
+  kernel ever refused the filter the step would run with the preload alone and say so (CI
+  requires the seal).
 
 Still open in Phase 1: the device run itself (import, build, measure on the Thor) and the
-comparison with Trasc's build on the same device; a PRoot-level connect block (the preload does
-not cover statically linked programs).
+comparison with Trasc's build on the same device.
