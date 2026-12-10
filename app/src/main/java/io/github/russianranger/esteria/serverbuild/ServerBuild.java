@@ -679,6 +679,8 @@ public final class ServerBuild {
             + "  \"peakBuildBytes\": " + measured.peakBuildBytes + ",\n  \"peakJobBytes\": " + measured.peakJobBytes + ",\n"
             + "  \"peakProcesses\": " + measured.peakProcesses + ",\n  \"compilePasses\": " + compilePasses(work) + ",\n"
             + "  \"lowestFreeStorageBytes\": " + (measured.minFreeStorage == Long.MAX_VALUE ? -1 : measured.minFreeStorage) + ",\n"
+            + "  \"workBytes\": {\"src\": " + treeBytes(work.resolve("src")) + ", \"deps\": " + treeBytes(work.resolve("deps"))
+            + ", \"build\": " + treeBytes(work.resolve("build")) + ", \"stage\": " + treeBytes(work.resolve("stage")) + "},\n"
             + "  \"workerTimeline\": [\n    " + timeline + "\n  ],\n"
             + "  \"workerTimelineColumns\": \"seconds, allowed, running, state, availableMiB, jobsMiB[, requeue]\",\n"
             + "  \"outputs\": [\n    " + outputs + "\n  ],\n"
@@ -701,6 +703,26 @@ public final class ServerBuild {
             return text.length() > 300 ? text.substring(0, 300) : text;
         } catch (IOException unknown) {
             return "unknown";
+        }
+    }
+
+    /** Bytes of the regular files under a folder (links not followed), or -1 when it cannot be read. */
+    static long treeBytes(Path folder) {
+        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return 0;
+        long[] total = {0};
+        try {
+            Files.walkFileTree(folder, new java.nio.file.SimpleFileVisitor<Path>() {
+                @Override public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attributes) {
+                    if (attributes.isRegularFile()) total[0] += attributes.size();
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+                @Override public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException failure) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+            });
+            return total[0];
+        } catch (IOException unreadable) {
+            return -1;
         }
     }
 
