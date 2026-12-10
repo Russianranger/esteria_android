@@ -437,7 +437,19 @@ jobs:
         run: |
           set -o pipefail
           sha256sum --check gradle/wrapper/SHA256SUMS
-          ./gradlew --no-daemon :app:clean :core:check :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug :app:serverProgramsProfileTest \
+          # Maven Central sometimes answers HTTP 429 (rate limit) while Gradle fetches dependencies; that
+          # alone is retried (twice, after 2 and 4 minutes), any other failure fails the step at once.
+          retry_429() {
+            local log=$1 attempt
+            shift
+            for attempt in 1 2 3; do
+              if "$@" 2>&1 | tee "$log"; then return 0; fi
+              if [ "$attempt" = 3 ] || ! grep -q 'Received status code 429' "$log"; then return 1; fi
+              echo "::warning::Maven Central rate limited the dependency download (HTTP 429); trying again in $((attempt * 120)) s"
+              sleep $((attempt * 120))
+            done
+          }
+          retry_429 out/coherent-logs/gradle.log ./gradlew --no-daemon :app:clean :core:check :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug :app:serverProgramsProfileTest \
             -PsourceRevision="${GITHUB_SHA}" -PnativeRuntimeBridge=true -PnativeBridgeAbi=arm64-v8a \
             -PprootProviderDir="$RUNNER_TEMP/proot-build/provider" \
             -PserverRuntimeProviderDir="$RUNNER_TEMP/server-provider" \
@@ -450,7 +462,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"} 2>&1 | tee out/coherent-logs/gradle.log
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"}
       - name: Exercise actual SDK signing and isolated package identities with an explicit disposable fixture key
         run: |
           umask 077
@@ -645,7 +657,19 @@ jobs:
           assert re.fullmatch('[1-9][0-9]{0,9}',value), 'release-version-code-format'
           signing.version(int(value))
           PY
-          env -u ESTERIA_KEYSTORE_PATH -u ESTERIA_KEYSTORE_PASSWORD -u ESTERIA_KEY_ALIAS -u ESTERIA_KEY_PASSWORD \
+          # Maven Central sometimes answers HTTP 429 (rate limit) while Gradle fetches dependencies; that
+          # alone is retried (twice, after 2 and 4 minutes), any other failure fails the step at once.
+          retry_429() {
+            local log=$1 attempt
+            shift
+            for attempt in 1 2 3; do
+              if "$@" 2>&1 | tee "$log"; then return 0; fi
+              if [ "$attempt" = 3 ] || ! grep -q 'Received status code 429' "$log"; then return 1; fi
+              echo "::warning::Maven Central rate limited the dependency download (HTTP 429); trying again in $((attempt * 120)) s"
+              sleep $((attempt * 120))
+            done
+          }
+          retry_429 out/coherent-logs/gradle-release.log env -u ESTERIA_KEYSTORE_PATH -u ESTERIA_KEYSTORE_PASSWORD -u ESTERIA_KEY_ALIAS -u ESTERIA_KEY_PASSWORD \
             ./gradlew --no-daemon :app:assembleRelease :app:lintRelease \
             -PbuildVersionCode="$RELEASE_VERSION_CODE" \
             -PsourceRevision="${GITHUB_SHA}" -PnativeRuntimeBridge=true -PnativeBridgeAbi=arm64-v8a \
@@ -660,7 +684,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"} 2>&1 | tee out/coherent-logs/gradle-release.log
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"}
       - name: Verify release provider bytes and nondebug unsigned APK identity without a key
         id: release_verified
         run: |
