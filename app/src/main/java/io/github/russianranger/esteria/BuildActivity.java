@@ -1,46 +1,61 @@
 package io.github.russianranger.esteria;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.TextUtils;
-import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import io.github.russianranger.esteria.serverbuild.BuildKits;
-import io.github.russianranger.esteria.serverbuild.BuildStatus;
-import io.github.russianranger.esteria.serverbuild.ServerBuild;
+import io.github.russianranger.esteria.core.companion.CompanionJson;
 import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
 import io.github.russianranger.esteria.core.serverbuild.BuildText;
 import io.github.russianranger.esteria.core.serverbuild.KitManifest;
+import io.github.russianranger.esteria.core.serverbuild.WorkerGovernor;
+import io.github.russianranger.esteria.serverbuild.BuildKits;
+import io.github.russianranger.esteria.serverbuild.BuildStatus;
+import io.github.russianranger.esteria.serverbuild.ServerBuild;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
- * Server builds: import a build kit, set "Max allowed workers", and compile the kit's server on
- * this device (Phase 1 of AzeRRothMulti). While a build runs a banner asks for every background
- * activity to stop, and the app itself runs nothing else.
+ * Setup → step 1 → Build the server on this device: import a build kit, choose Max allowed workers,
+ * measure them, and compile the kit's server here (AzeRRothMulti Phase 1). Starting asks the
+ * pre-build check first (charging, battery, storage, memory, temperature, the bottom-screen monitor
+ * and screen pinning). A failure shows one card with what happened and what to do; a build Android
+ * stopped offers to resume one worker lower. Measurements are charted and past builds listed.
  */
 public final class BuildActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT = 2;
-    private static final int MUTED = Color.rgb(145, 163, 177), WARN = 0xffe0a86a;
+    private static final int IMPORT = 1, EXPORT = 2, SUPPORT = 3;
+    private static final String PIN_PREFERENCE = "pinDuringBuilds";
+    private static final long STORAGE_COMFORT_BYTES = 5L << 30, MEMORY_COMFORT_BYTES = 3L << 30;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<Button> actions = new ArrayList<>();
     private SessionService service;
@@ -48,16 +63,21 @@ public final class BuildActivity extends Activity {
     private KitManifest kit;
     private Path root;
     private Typeface display;
-    private TextView banner, kitState, workers, live, serviceStatus;
-    private Button importKit, exportKit, build, stop, startOver, fewer, more, deploy, bundled, measure;
-    private TextView programs;
+    private TextView banner, kitState, workers, live, serviceStatus, programs, comebackText, failureTitle, failureText, measureNote, historyText;
+    private LinearLayout comebackCard, failureCard, failureActions;
+    private Button importKit, exportKit, build, stop, startOver, fewer, more, deploy, bundled, measure, monitorToggle, unpin, comebackResume;
+    private MeasurementChart chart;
     private ControllerNavigation navigation;
     /** Disk state, read off the UI thread every few seconds (checking the environment hashes its tools). */
     private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
     private volatile boolean imported, environmentReady, receiptPresent, wasBusy, overridden;
-    private volatile String programsState = "", measurement = "";
+    private volatile String programsState = "", lastProgress = "";
     private volatile BuildJournal journal = new BuildJournal();
+    private volatile List<MeasurementChart.Run> measurementRuns = Collections.emptyList();
+    private volatile List<ServerBuild.Record> history = Collections.emptyList();
     private long stateReadAt;
+    private String failureShown = "", historyShown = "";
+    private boolean pinnedByBuild;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) { service = ((SessionService.LocalBinder) binder).service(); }
@@ -81,42 +101,56 @@ public final class BuildActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(18), dp(14), dp(18), dp(14));
         scroll.addView(page);
-        TextView title = text("Server builds", 26, RealmLauncher.GOLD);
+        TextView title = text("Build the server on this device", 24, RealmLauncher.GOLD);
         title.setTypeface(display, Typeface.BOLD);
         page.addView(title);
-        page.addView(text("Compile a server on this device from a build kit: the pinned source, its patches, the files its build "
-            + "would download, and a pinned Linux build environment. Nothing is downloaded while a build runs.", 14, RealmLauncher.PAPER));
+        page.addView(text("Compile the server here from a build kit, with no network. The bundled server stays ready the whole time.",
+            14, RealmLauncher.PAPER));
+        button(page, "Guide · building on this device", () -> GuideActivity.open(this, GuideActivity.BUILD), false);
 
-        banner = text("Building now: stop all background activity. Close other apps and games, keep the screen on and the device "
-            + "charging. While a build runs, " + BuildConfig.APP_NAME + " runs no servers, game, preparation or shader work.", 15, 0xff201608);
-        GradientDrawable plate = new GradientDrawable();
-        plate.setColor(0xffe0a86a);
-        plate.setCornerRadius(dp(6));
-        banner.setBackground(plate);
+        banner = text("Building now: close other apps and games and keep the device charging. While a build runs, "
+            + BuildConfig.APP_NAME + " runs no servers, game or preparation.", 15, 0xff201608);
+        banner.setBackground(Ui.plate(this, 0xffe0a86a, 0xffe0a86a, 1, 6));
         banner.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout.LayoutParams bannerLayout = new LinearLayout.LayoutParams(-1, -2);
-        bannerLayout.setMargins(0, dp(10), 0, dp(4));
-        page.addView(banner, bannerLayout);
+        page.addView(banner, margins(0, 10, 0, 4));
+
+        // Android stopped the build: resume one worker lower.
+        comebackCard = card(page, 0xf2302b1e, RealmLauncher.GOLD);
+        comebackCard.addView(text("Android stopped the build", 17, RealmLauncher.GOLD));
+        comebackText = text("", 14, RealmLauncher.PAPER);
+        comebackCard.addView(comebackText);
+        comebackResume = button(comebackCard, "Resume the build", () -> preflight(false), true);
+
+        // A build that did not finish: what happened and the one thing to do.
+        failureCard = card(page, 0xf2332220, Ui.BAD);
+        failureTitle = text("", 17, Ui.BAD);
+        failureCard.addView(failureTitle);
+        failureText = text("", 14, RealmLauncher.PAPER);
+        failureText.setTextIsSelectable(true);
+        failureCard.addView(failureText);
+        failureActions = new LinearLayout(this);
+        failureActions.setOrientation(LinearLayout.VERTICAL);
+        failureCard.addView(failureActions);
 
         try {
             List<KitManifest> kits = BuildKits.pinned(this);
             kit = kits.isEmpty() ? null : kits.get(0);
         } catch (IOException invalid) {
-            page.addView(text("This app version's build kit manifest is invalid: " + invalid.getMessage(), 14, WARN));
+            page.addView(text("This app version's build kit manifest is invalid: " + invalid.getMessage(), 14, Ui.WARN));
         }
         page.addView(heading("Build kit"));
         if (kit == null) {
-            page.addView(text("This app version pins no build kit yet. A later version adds one; nothing can be built until then.", 14, MUTED));
+            page.addView(text("This app version pins no build kit yet. A later version adds one; nothing can be built until then.", 14, Ui.MUTED));
         } else {
             page.addView(text(kit.label, 16, RealmLauncher.PAPER));
             page.addView(text(String.format(Locale.ROOT, "%s · kit %s · build environment: Ubuntu 24.04 snapshot %s",
                 kit.serverUrl.replace("https://github.com/", "").replace(".git", "") + " " + kit.shortCommit(),
-                BuildText.gib(kit.totalBytes), kit.environment.snapshot), 13, MUTED));
+                BuildText.gib(kit.totalBytes), kit.environment.snapshot), 13, Ui.MUTED));
             kitState = text("", 14, RealmLauncher.GOLD);
             page.addView(kitState);
             importKit = button(page, "Import build kit (ZIP)…", this::chooseImport, false);
-            exportKit = button(page, "Export build kit…", this::chooseExport, false);
             button(page, "Where to get the build kit", this::explainKit, false);
+            exportKit = button(page, "Export build kit…", this::chooseExport, false);
             button(page, "Downloads the source declares", this::explainDownloads, false);
 
             page.addView(heading("Max allowed workers"));
@@ -132,20 +166,35 @@ public final class BuildActivity extends Activity {
                 button.setLayoutParams(half);
             }
             page.addView(row);
-            page.addView(text("The build starts with this many jobs, opened over about 30 seconds. When memory runs short it runs "
-                + "fewer and shows why; after about 45 seconds of headroom it goes back up one at a time. If memory drops sharply the "
-                + "newest job is stopped and run again later. You can change this while a build runs. A job that fails or that "
-                + "Android stops does not stop the others; up to two more compile passes build what is left.", 13, MUTED));
+            Ui.about(this, page, "The build starts with this many jobs, opened over about 30 seconds. When memory runs short it "
+                + "runs fewer and shows why; after about 45 seconds of headroom it goes back up one at a time. If memory drops "
+                + "sharply the newest job is stopped and run again later. You can change this while a build runs. A job that fails "
+                + "or that Android stops does not stop the others; up to two more compile passes build what is left. Above 6 "
+                + "workers a build can pass Android's limit of 32 background processes for an app.");
 
             page.addView(heading("Build"));
-            build = button(page, "Build the server on this device", this::startBuild, true);
+            build = button(page, "Build the server on this device", () -> preflight(false), true);
             stop = button(page, "Stop build", this::stopBuild, false);
+            measure = button(page, "Measure workers 1–" + Math.min(4, ServerBuild.cores()) + " (about 20–40 minutes)", () -> preflight(true), false);
             startOver = button(page, "Start over (remove the build folder)", this::confirmStartOver, false);
-            measure = button(page, "Measure workers 1–" + Math.min(4, ServerBuild.cores()) + " (about 20–40 minutes)", this::confirmMeasure, false);
+            monitorToggle = button(page, "Bottom-screen monitor", this::toggleMonitor, false);
+            unpin = button(page, "Unpin the app", this::unpinNow, false);
             live = text("", 14, RealmLauncher.PAPER);
             live.setTypeface(Typeface.MONOSPACE);
             live.setPadding(0, dp(8), 0, dp(8));
             page.addView(live);
+
+            page.addView(heading("Worker measurements"));
+            chart = new MeasurementChart(this);
+            page.addView(chart, margins(0, 4, 0, 4));
+            measureNote = text("", 13, Ui.MUTED);
+            page.addView(measureNote);
+
+            page.addView(heading("Build history"));
+            historyText = text("", 13, RealmLauncher.PAPER);
+            historyText.setTextIsSelectable(true);
+            page.addView(historyText);
+            button(page, "Copy the measurements and history", this::copySummary, false);
 
             page.addView(heading("Use the build"));
             programs = text("", 14, RealmLauncher.PAPER);
@@ -153,21 +202,23 @@ public final class BuildActivity extends Activity {
             deploy = button(page, "Use this build for the active profile", this::confirmDeploy, false);
             bundled = button(page, "Use the bundled server", () -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_USE_BUNDLED)), false);
-            page.addView(text("Using the build swaps only the server programs (authserver, worldserver, dbimport and their "
-                + "configuration templates) of the active profile, which must be made from the Esteria custom template. Each profile "
-                + "keeps its own choice. Its database, world, maps and settings stay as they are, and the bundled programs stay "
-                + "installed, so going back is instant.", 13, MUTED));
+            Ui.about(this, page, "Using the build swaps only the server programs (authserver, worldserver, dbimport and their "
+                + "configuration templates) of the active profile, which must be made from the Esteria custom template. Each "
+                + "profile keeps its own choice. Its database, world, maps and settings stay as they are, and the bundled programs "
+                + "stay installed, so going back is instant.");
         }
-        serviceStatus = text("", 13, MUTED);
+        serviceStatus = text("", 13, Ui.MUTED);
         page.addView(serviceStatus);
         button(page, "Done", this::finish, false);
         setContentView(scroll);
         navigation = new ControllerNavigation(this, page, new ControllerNavigation.Sections() {
-            @Override public void previous() { }
-            @Override public void next() { }
+            @Override public void previous() { scroll.pageScroll(View.FOCUS_UP); }
+            @Override public void next() { scroll.pageScroll(View.FOCUS_DOWN); }
         }, this::onBackPressed);
         bound = bindService(new Intent(this, SessionService.class), connection, Context.BIND_AUTO_CREATE);
         update();
+        // The controller starts on the build button.
+        if (build != null) ui.post(() -> { if (build.isEnabled()) build.requestFocus(); });
     }
 
     @Override protected void onResume() { super.onResume(); ui.post(refresh); }
@@ -190,8 +241,19 @@ public final class BuildActivity extends Activity {
         boolean busy = bound != null && bound.busy();
         boolean building = bound != null && bound.building();
         banner.setVisibility(building || BuildStatus.CURRENT.active ? View.VISIBLE : View.GONE);
-        if (bound != null) setText(serviceStatus, bound.status());
-        if (kit == null) return;
+        // Keep this screen on while a build runs here; the device sleeps normally otherwise.
+        if (building) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (bound != null) {
+            setText(serviceStatus, bound.status());
+            BuildMonitor.sync(this, building, BuildStatus.CURRENT.startedAt, bound::note);
+        }
+        boolean pinned = pinned();
+        if (pinnedByBuild && !building && !busy && pinned) unpinNow();
+        if (kit == null) { comebackCard.setVisibility(View.GONE); failureCard.setVisibility(View.GONE); return; }
+        unpin.setVisibility(pinned ? View.VISIBLE : View.GONE);
+        monitorToggle.setVisibility(BuildMonitor.twoScreens(this) ? View.VISIBLE : View.GONE);
+        setText(monitorToggle, "Bottom-screen monitor · " + BuildMonitor.label(this));
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - stateReadAt > 4000 || busy != wasBusy) {
             stateReadAt = now;
@@ -204,14 +266,12 @@ public final class BuildActivity extends Activity {
             : "Imported · the build environment installs when you build");
         int max = ServerBuild.maxWorkers(this), cores = ServerBuild.cores(), suggested = ServerBuild.suggestedMax(this);
         setText(workers, String.format(Locale.ROOT, "%d of %d cores · suggested for this device: %d", max, cores, suggested)
-            + (max > io.github.russianranger.esteria.core.serverbuild.WorkerGovernor.PROCESS_BUDGET_WORKERS
-                ? String.format(Locale.ROOT, "\nAbove %d workers a build can pass Android's limit of %d background processes for an app "
-                    + "(Android 12 and later); jobs Android stops run again in the next compile pass, which takes longer.",
-                    io.github.russianranger.esteria.core.serverbuild.WorkerGovernor.PROCESS_BUDGET_WORKERS,
-                    io.github.russianranger.esteria.core.serverbuild.WorkerGovernor.PROCESS_LIMIT) : ""));
+            + (max > WorkerGovernor.PROCESS_BUDGET_WORKERS ? "\nAbove " + WorkerGovernor.PROCESS_BUDGET_WORKERS
+                + ": may pass Android's 32-process limit; stopped jobs run again, slower." : ""));
         fewer.setEnabled(max > 1);
         more.setEnabled(max < cores);
         boolean complete = journal.started() && journal.next() == null;
+        boolean stoppedByAndroid = !building && "stopped by Android".equals(journal.result);
         setText(build, journal.started() && !complete ? "Resume build" : complete ? "Build again" : "Build the server on this device");
         build.setEnabled(!busy && imported);
         importKit.setEnabled(!busy);
@@ -223,23 +283,102 @@ public final class BuildActivity extends Activity {
         deploy.setEnabled(!busy && complete);
         measure.setEnabled(!busy && imported);
         bundled.setEnabled(!busy && overridden);
+        // Android stopped it: the comeback card; any other unfinished build: the failure card.
+        comebackCard.setVisibility(stoppedByAndroid && imported ? View.VISIBLE : View.GONE);
+        if (stoppedByAndroid) {
+            int resume = resumeWorkers(journal);
+            String at = lastProgress.isEmpty() ? "" : " Its compile was at " + lastProgress + ".";
+            setText(comebackText, "Android ended " + BuildConfig.APP_NAME + " during the build, usually because memory ran short."
+                + at + " Finished steps and compiled objects are kept. Resume continues with " + resume + " worker"
+                + (resume == 1 ? "" : "s") + ", one fewer than it had. Close other apps first.");
+            setText(comebackResume, "Resume with " + resume + " worker" + (resume == 1 ? "" : "s"));
+            comebackResume.setEnabled(!busy);
+        }
+        showFailure(!busy && !stoppedByAndroid ? journal : null);
         if (BuildStatus.CURRENT.active) {
             setText(live, BuildStatus.CURRENT.describe());
         } else {
             StringBuilder text = new StringBuilder();
-            if (!BuildStatus.CURRENT.outcome.isEmpty()) text.append(BuildStatus.CURRENT.outcome).append("\n\n");
+            if (!BuildStatus.CURRENT.outcome.isEmpty() && BuildStatus.CURRENT.succeeded) text.append("✓ ").append(BuildStatus.CURRENT.outcome).append("\n\n");
             if (journal.started()) {
                 for (String line : journal.summaryLines()) text.append(line).append('\n');
-                if (!journal.result.isEmpty()) text.append("Last result: ").append(journal.result).append('\n');
-                if (journal.interruptions > 0) text.append("Stopped by Android ").append(journal.interruptions).append(" time(s); a resumed compile starts one worker lower.\n");
+                if (journal.interruptions > 0) text.append("Stopped by Android ").append(journal.interruptions).append(" time(s).\n");
             } else if (imported) {
-                text.append("Ready to build. The first build unpacks the source, configures and compiles everything; "
-                    + "on a phone that takes hours, so keep the device charging.");
+                text.append("Ready to build. The first build unpacks the source, configures and compiles everything; on a phone "
+                    + "that takes hours, so keep the device charging.");
             }
-            if (receiptPresent) text.append("\nThe last receipt is in the support bundle and in the app's build folder.");
-            if (!measurement.isEmpty()) text.append("\n\nLast worker measurement:\n").append(measurement);
+            if (receiptPresent) text.append("\nEach build's receipt is in the build history below and in the support bundle.");
             setText(live, text.toString().trim());
         }
+        List<MeasurementChart.Run> runs = measurementRuns;
+        if (chart != null && chart.getTag() != runs) { chart.setTag(runs); chart.show(runs); }
+        setText(measureNote, runs.isEmpty() ? "Not measured yet. Measure workers compiles the same objects with 1 to 4 workers and "
+            + "charts the time and memory of each, so you can choose Max allowed workers."
+            : "Fastest with at least 1 GB of memory left: " + (chart == null ? "" : chart.suggestion())
+                + ". Set Max allowed workers near it; more workers than that only add heat and memory pressure.");
+        String shown = historyLines();
+        if (!shown.equals(historyShown)) { historyShown = shown; setText(historyText, shown); }
+    }
+
+    /** One card for an unfinished build: what happened in a sentence, and the action that helps. */
+    private void showFailure(BuildJournal journal) {
+        String key = "";
+        String title = "", text = "";
+        List<Object[]> options = new ArrayList<>();
+        BuildStatus status = BuildStatus.CURRENT;
+        if (journal != null) {
+            String result = journal.result;
+            String detail = "";
+            for (BuildJournal.StepRecord record : journal.steps.values()) if ("failed".equals(record.status)) detail = record.detail;
+            if ("stopped".equals(result)) {
+                title = "You stopped the build";
+                text = "Finished steps and compiled objects are kept; Resume continues where it stopped.";
+                options.add(new Object[]{"Resume the build", (Runnable) () -> preflight(false)});
+            } else if (result.startsWith("Stopped: only")) {
+                title = "The build stopped: storage ran low";
+                text = result.substring("Stopped: ".length()) + " A full build uses a few GB.";
+                options.add(new Object[]{"Free storage (Android settings)", (Runnable) this::openStorageSettings});
+                options.add(new Object[]{"Resume the build", (Runnable) () -> preflight(false)});
+            } else if (result.endsWith(" failed") && detail.contains("passes")) {
+                title = "The compile failed the same way in every pass";
+                text = "This is a real error, not a stopped job. Export the support bundle and send it.\n\n" + firstLines(detail, 6);
+                options.add(new Object[]{"Export support bundle…", (Runnable) this::chooseSupportExport});
+                options.add(new Object[]{"Guide · troubleshooting", (Runnable) () -> GuideActivity.open(this, GuideActivity.TROUBLESHOOTING)});
+            } else if (result.endsWith(" failed") && detail.toLowerCase(Locale.ROOT).contains("network")) {
+                title = "The build tried to reach the network";
+                text = "Builds never download; the attempt was refused. Export the support bundle and send it.\n\n" + firstLines(detail, 6);
+                options.add(new Object[]{"Export support bundle…", (Runnable) this::chooseSupportExport});
+            } else if (result.endsWith(" failed")) {
+                title = result;
+                text = firstLines(detail, 8);
+                options.add(new Object[]{"Try again (Resume)", (Runnable) () -> preflight(false)});
+                options.add(new Object[]{"Export support bundle…", (Runnable) this::chooseSupportExport});
+            } else if (!status.active && !status.succeeded && !status.outcome.isEmpty() && !journal.started()) {
+                title = "The build did not start";
+                text = status.outcome;
+                options.add(new Object[]{"Guide · troubleshooting", (Runnable) () -> GuideActivity.open(this, GuideActivity.TROUBLESHOOTING)});
+            }
+            key = title + "|" + text;
+        }
+        failureCard.setVisibility(title.isEmpty() ? View.GONE : View.VISIBLE);
+        if (key.equals(failureShown)) return;
+        failureShown = key;
+        setText(failureTitle, title);
+        setText(failureText, text);
+        failureActions.removeAllViews();
+        for (Object[] option : options) button(failureActions, (String) option[0], (Runnable) option[1], false);
+    }
+
+    private static String firstLines(String text, int count) {
+        String[] lines = text.split("\n");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < Math.min(count, lines.length); i++) out.append(i == 0 ? "" : "\n").append(lines[i]);
+        return out.toString();
+    }
+
+    private int resumeWorkers(BuildJournal journal) {
+        int max = ServerBuild.maxWorkers(this);
+        return journal.lastAllowed > 0 ? Math.max(1, Math.min(max, journal.lastAllowed - 1)) : max;
     }
 
     private void readState(boolean building) {
@@ -250,10 +389,11 @@ public final class BuildActivity extends Activity {
                 try { present = BuildKits.store(root).installed(kit) != null; } catch (IOException unreadable) { present = false; }
                 boolean ready = present && BuildKits.currentEnvironment(root, kit) != null;
                 BuildJournal read = ServerBuild.journal(root, kit, building);
+                lastProgress = "stopped by Android".equals(read.result) ? ServerBuild.lastProgress(root, kit) : "";
                 boolean receipt = ServerBuild.latestReceipt(root, kit) != null;
                 String state = ServerBuild.programsState(root);
-                String measured = describeMeasurement(ServerBuild.latestMeasurement(root, kit));
-                measurement = measured;
+                measurementRuns = runs(ServerBuild.latestMeasurement(root, kit));
+                history = ServerBuild.history(root, kit, 10);
                 overridden = java.nio.file.Files.exists(root.resolve(ServerBuild.PROGRAMS_POINTER));
                 programsState = state;
                 imported = present;
@@ -266,70 +406,202 @@ public final class BuildActivity extends Activity {
         }
     }
 
+    /** The measurement file's runs (workers, time, memory). */
+    private static List<MeasurementChart.Run> runs(String json) {
+        if (json == null) return Collections.emptyList();
+        try {
+            Object value = CompanionJson.parse(json, 64 * 1024, "Measurement");
+            if (!(value instanceof Map)) return Collections.emptyList();
+            @SuppressWarnings("unchecked") Map<String, Object> top = (Map<String, Object>) value;
+            List<MeasurementChart.Run> runs = new ArrayList<>();
+            for (Map<String, Object> run : CompanionJson.objects(top, "runs")) {
+                runs.add(new MeasurementChart.Run((int) CompanionJson.whole(run, "workers"), CompanionJson.whole(run, "millis"),
+                    CompanionJson.whole(run, "peakBuildBytes"), (long) CompanionJson.number(run, "lowestAvailableBytes")));
+            }
+            return Collections.unmodifiableList(runs);
+        } catch (IOException | RuntimeException unreadable) {
+            return Collections.emptyList();
+        }
+    }
+
+    private String historyLines() {
+        List<ServerBuild.Record> records = history;
+        if (records.isEmpty()) return "No finished builds yet.";
+        DateFormat format = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT);
+        StringBuilder text = new StringBuilder();
+        for (ServerBuild.Record record : records) {
+            text.append(text.length() == 0 ? "" : "\n").append(format.format(new Date(record.finishedAt))).append(" · built in ")
+                .append(BuildText.duration(record.millis)).append(" · max ").append(record.maxWorkers).append(" workers · jobs peak ")
+                .append(BuildText.gib(record.peakBuildBytes)).append(" · ").append(record.passes).append(record.passes == 1 ? " pass" : " passes")
+                .append(record.peakProcesses > 0 ? " · " + record.peakProcesses + " processes" : "");
+        }
+        return text.toString();
+    }
+
+    private void copySummary() {
+        String text = BuildConfig.APP_NAME + " " + BuildConfig.VERSION_NAME + " · " + (kit == null ? "" : kit.label + " " + kit.shortCommit())
+            + "\nDevice: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ", " + ServerBuild.cores() + " cores"
+            + "\n\nWorker measurements:\n" + (chart == null || measurementRuns.isEmpty() ? "none\n" : chart.summary())
+            + "\nBuilds:\n" + historyLines() + "\n";
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Server build summary", text));
+            setText(serviceStatus, "Copied the measurements and history.");
+        }
+    }
+
     private void changeWorkers(int step) {
         ServerBuild.setMaxWorkers(this, ServerBuild.maxWorkers(this) + step);
         update();
     }
 
-    private void startBuild() {
+    /**
+     * The pre-build check: each condition with ✓, ⚠ or ✗ and how to fix it, then the person's choice of
+     * the bottom-screen monitor and of screen pinning. Too little storage keeps Start disabled.
+     */
+    private void preflight(boolean measurement) {
         if (kit == null) return;
         BuildJournal current = journal;
-        boolean again = current.started() && current.next() == null;
-        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle(again ? "Build again" : "Build on this device")
-            .setMessage((again ? "The finished build's objects are removed and the server is built again from the pristine source; "
-                + "its receipt stays. " : "")
-                + "Before you start: close every other app and game, stop downloads and anything else running in the background, "
-                + "keep the screen on and the device charging. A full build takes hours on a phone and uses as much memory as "
-                + "it is allowed. You can stop it at any time; finished steps are kept and Resume continues from there.\n\n"
-                + "Free storage now: " + io.github.russianranger.esteria.core.serverbuild.BuildText.gib(ServerBuild.freeStorage(getFilesDir().toPath()))
-                + ". A full build uses a few GB; it stops by itself (resumable) if storage drops below "
-                + io.github.russianranger.esteria.core.serverbuild.BuildText.gib(ServerBuild.STORAGE_STOP_BYTES) + ".")
-            .setPositiveButton("Start the build", (dialog, which) -> operation(new Intent(this, SessionService.class)
-                .setAction(SessionService.BUILD_SERVER).putExtra(SessionService.KIT_ID, kit.kitId)))
-            .setNegativeButton("Not now", null).show();
-    }
-
-    private void confirmMeasure() {
-        if (kit == null) return;
-        int most = Math.min(4, ServerBuild.cores());
-        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Measure workers")
-            .setMessage("Compiles the same " + ServerBuild.MEASURE_OBJECTS + " objects of this server with 1" + (most > 1 ? " to " + most : "")
-                + " worker(s), one count after the other, and records the time and the device's memory for each. The source is "
-                + "unpacked and configured first if needed. Close every other app first; the compiled objects count toward a later build.")
-            .setPositiveButton("Measure", (dialog, which) -> operation(new Intent(this, SessionService.class)
-                .setAction(SessionService.BUILD_MEASURE).putExtra(SessionService.KIT_ID, kit.kitId)))
-            .setNegativeButton("Not now", null).show();
-    }
-
-    /** "1 worker: 12 objects in 9 min 12 s · lowest free 7.1 GB · jobs peak 1.3 GB" per run. */
-    private static String describeMeasurement(String json) {
-        if (json == null) return "";
-        try {
-            Object value = io.github.russianranger.esteria.core.companion.CompanionJson.parse(json, 64 * 1024, "Measurement");
-            if (!(value instanceof java.util.Map)) return "";
-            @SuppressWarnings("unchecked") java.util.Map<String, Object> root = (java.util.Map<String, Object>) value;
-            StringBuilder text = new StringBuilder();
-            for (java.util.Map<String, Object> run : io.github.russianranger.esteria.core.companion.CompanionJson.objects(root, "runs")) {
-                long workers = io.github.russianranger.esteria.core.companion.CompanionJson.whole(run, "workers");
-                long lowest = (long) io.github.russianranger.esteria.core.companion.CompanionJson.number(run, "lowestAvailableBytes");
-                text.append(text.length() == 0 ? "" : "\n").append(String.format(Locale.ROOT, "%d worker%s: %d objects in %s · lowest free %s · jobs peak %s",
-                    workers, workers == 1 ? "" : "s", io.github.russianranger.esteria.core.companion.CompanionJson.whole(run, "objects"),
-                    BuildText.duration(io.github.russianranger.esteria.core.companion.CompanionJson.whole(run, "millis")),
-                    lowest < 0 ? "?" : BuildText.gib(lowest), BuildText.gib(io.github.russianranger.esteria.core.companion.CompanionJson.whole(run, "peakBuildBytes"))));
-            }
-            return text.toString();
-        } catch (IOException | RuntimeException unreadable) {
-            return "";
+        boolean again = !measurement && current.started() && current.next() == null;
+        boolean resume = !measurement && current.started() && !again;
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(20), dp(8), dp(20), 0);
+        ScrollView holder = new ScrollView(this);
+        holder.addView(list);
+        if (again) list.addView(text("The finished build's objects are removed and the server is built again from the pristine "
+            + "source; its receipt stays.", 13, Ui.WARN));
+        // Charging and battery.
+        Intent battery = Ui.battery(this);
+        boolean plugged = battery != null && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+        int level = battery == null ? -1 : battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / Math.max(1, battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+        check(list, plugged ? 0 : 1, plugged ? "Charging" : "Not charging: plug in the charger. " + (measurement ? "A measurement" : "A build")
+            + " runs the device at full power for " + (measurement ? "half an hour or more." : "hours."));
+        if (level >= 0) check(list, level >= 50 || plugged ? 0 : 1, "Battery " + level + "%" + (level < 50 && !plugged ? ": charge it first or plug it in" : ""));
+        // Storage.
+        long free = ServerBuild.freeStorage(getFilesDir().toPath());
+        boolean tooLittle = free < ServerBuild.STORAGE_START_BYTES;
+        check(list, tooLittle ? 2 : free < STORAGE_COMFORT_BYTES ? 1 : 0, "Storage " + BuildText.gib(free) + " free"
+            + (tooLittle ? ": at least " + BuildText.gib(ServerBuild.STORAGE_START_BYTES) + " is needed to start"
+                : free < STORAGE_COMFORT_BYTES ? ": a full build uses a few GB; it stops by itself below " + BuildText.gib(ServerBuild.STORAGE_STOP_BYTES) : ""));
+        if (free < STORAGE_COMFORT_BYTES) {
+            Button fix = button(list, "Free storage (Android settings)", this::openStorageSettings, false);
+            actions.remove(fix);
         }
+        // Memory and temperature.
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        ActivityManager activities = getSystemService(ActivityManager.class);
+        if (activities != null) activities.getMemoryInfo(memory);
+        check(list, memory.availMem >= MEMORY_COMFORT_BYTES ? 0 : 1, "Memory " + BuildText.gib(memory.availMem) + " free"
+            + (memory.availMem >= MEMORY_COMFORT_BYTES ? "" : ": close other apps and games for more workers"));
+        String heat = BuildMonitorActivity.thermal(this);
+        if (!heat.isEmpty()) check(list, heat.equals("Temperature normal") || heat.equals("Device slightly warm") ? 0 : 1,
+            heat + (heat.startsWith("Temperature") || heat.contains("slightly") ? "" : ": let it cool, or expect fewer workers"));
+        // The person's choices.
+        CheckBox monitor = null;
+        if (BuildMonitor.twoScreens(this)) {
+            monitor = choice(list, "Show the bottom-screen monitor (recommended)", BuildMonitor.enabled(this),
+                "Shows progress on the bottom screen and keeps that screen for " + BuildConfig.APP_NAME + ", so a stray tap cannot "
+                    + "start another app and Android's launcher there is not reloaded.");
+        }
+        CheckBox pin = choice(list, "Pin the app while building (optional)", getPreferences(MODE_PRIVATE).getBoolean(PIN_PREFERENCE, false),
+            "Android's screen pinning: home and recent-apps gestures cannot leave the build by accident. Android asks you to "
+                + "confirm; nothing else opens until you unpin (the app unpins when the build ends).");
+        TextView more = text("About pinning and the monitor ›", 13, RealmLauncher.GOLD);
+        more.setFocusable(true);
+        more.setClickable(true);
+        more.setPadding(0, dp(6), 0, dp(6));
+        more.setOnClickListener(view -> GuideActivity.open(this, GuideActivity.PINNING));
+        list.addView(more);
+        final CheckBox chosenMonitor = monitor;
+        String start = measurement ? "Measure" : again ? "Build again" : resume ? "Resume the build" : "Start the build";
+        AlertDialog dialog = new AlertDialog.Builder(this, R.style.RealmDialog)
+            .setTitle(measurement ? "Before measuring" : "Before building").setView(holder)
+            .setPositiveButton(start, (which, button) -> {
+                if (chosenMonitor != null) BuildMonitor.setEnabled(this, chosenMonitor.isChecked());
+                getPreferences(MODE_PRIVATE).edit().putBoolean(PIN_PREFERENCE, pin.isChecked()).apply();
+                SetupReadiness.acknowledge(this, current.interruptions);
+                operation(new Intent(this, SessionService.class).setAction(measurement ? SessionService.BUILD_MEASURE : SessionService.BUILD_SERVER)
+                    .putExtra(SessionService.KIT_ID, kit.kitId));
+                SessionService bound = service;
+                BuildMonitor.show(this, line -> { if (bound != null) bound.note(line); });
+                if (pin.isChecked()) ui.postDelayed(this::pinNow, 1500);
+            })
+            .setNeutralButton("Guide", (which, button) -> GuideActivity.open(this, GuideActivity.BUILD))
+            .setNegativeButton("Not now", null).create();
+        dialog.show();
+        if (tooLittle) dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+    }
+
+    private void check(LinearLayout list, int level, String message) {
+        TextView row = text((level == 0 ? "✓  " : level == 1 ? "⚠  " : "✗  ") + message, 14, level == 0 ? Ui.OK : level == 1 ? Ui.WARN : Ui.BAD);
+        row.setPadding(0, dp(4), 0, dp(4));
+        list.addView(row);
+    }
+
+    private CheckBox choice(LinearLayout list, String label, boolean checked, String detail) {
+        CheckBox box = new CheckBox(this);
+        box.setText(label);
+        box.setTextColor(RealmLauncher.PAPER);
+        box.setTextSize(15);
+        box.setChecked(checked);
+        box.setPadding(0, dp(10), 0, 0);
+        list.addView(box);
+        TextView note = text(detail, 12, Ui.MUTED);
+        note.setPadding(dp(32), 0, 0, dp(4));
+        list.addView(note);
+        return box;
+    }
+
+    private void toggleMonitor() {
+        BuildMonitor.setEnabled(this, !BuildMonitor.enabled(this));
+        if (BuildMonitor.enabled(this) && service != null && service.building()) {
+            SessionService bound = service;
+            BuildMonitor.show(this, line -> bound.note(line));
+        }
+        update();
+    }
+
+    private boolean pinned() {
+        ActivityManager activities = getSystemService(ActivityManager.class);
+        return activities != null && activities.getLockTaskModeState() != ActivityManager.LOCK_TASK_MODE_NONE;
+    }
+
+    /** Android's screen pinning, by the person's choice; Android confirms it with them. */
+    private void pinNow() {
+        try {
+            startLockTask();
+            pinnedByBuild = true;
+            ui.postDelayed(() -> {
+                if (!pinned()) setText(serviceStatus, "Android did not pin the app. Turn on App pinning in Android's settings "
+                    + "(Security → App pinning) to use it; the build runs the same either way.");
+            }, 4000);
+        } catch (RuntimeException refused) {
+            setText(serviceStatus, "Android refused to pin the app; the build runs the same.");
+        }
+    }
+
+    private void unpinNow() {
+        pinnedByBuild = false;
+        try { stopLockTask(); } catch (RuntimeException notPinned) { /* already unpinned */ }
+    }
+
+    private void openStorageSettings() {
+        try { startActivity(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)); }
+        catch (android.content.ActivityNotFoundException none) { setText(serviceStatus, "Open Android's settings → Storage to free space."); }
+    }
+
+    private void chooseSupportExport() {
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(Intent.EXTRA_TITLE, BuildConfig.APP_NAME + "-support-" + System.currentTimeMillis() + ".zip"), SUPPORT);
     }
 
     private void confirmDeploy() {
         if (kit == null) return;
         new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Use this build?")
             .setMessage("The active profile (Esteria custom template) will start the authserver, worldserver and dbimport built on "
-                + "this device, from the "
-                + "same server commit (" + kit.shortCommit() + ") as its bundled ones. The database, world and settings are not "
-                + "changed. You can go back to the bundled server at any time.")
+                + "this device, from the same server commit (" + kit.shortCommit() + ") as its bundled ones. The database, world and "
+                + "settings are not changed. You can go back to the bundled server at any time.")
             .setPositiveButton("Use this build", (dialog, which) -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_DEPLOY).putExtra(SessionService.KIT_ID, kit.kitId)))
             .setNegativeButton("Not now", null).show();
@@ -363,9 +635,14 @@ public final class BuildActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (result != RESULT_OK || data == null || data.getData() == null || kit == null) return;
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (request == IMPORT) {
+        if (request == SUPPORT) {
+            operation(new Intent(this, SessionService.class).setAction(SessionService.EXPORT).setData(uri)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+        } else if (kit == null) {
+            return;
+        } else if (request == IMPORT) {
             operation(new Intent(this, SessionService.class).setAction(SessionService.BUILD_KIT_IMPORT)
                 .putExtra(SessionService.KIT_ID, kit.kitId).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } else if (request == EXPORT) {
@@ -410,6 +687,22 @@ public final class BuildActivity extends Activity {
 
     private void operation(Intent intent) { startForegroundService(intent); }
 
+    private LinearLayout card(LinearLayout page, int fill, int rim) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setBackground(Ui.plate(this, fill, rim, 2, 6));
+        card.setVisibility(View.GONE);
+        page.addView(card, margins(0, 8, 0, 4));
+        return card;
+    }
+
+    private LinearLayout.LayoutParams margins(int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.setMargins(dp(left), dp(top), dp(right), dp(bottom));
+        return layout;
+    }
+
     private Button button(LinearLayout layout, String label, Runnable action, boolean primary) {
         Button button = new Button(this);
         button.setText(label);
@@ -427,18 +720,11 @@ public final class BuildActivity extends Activity {
         return view;
     }
 
-    private TextView text(String value, int size, int color) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        view.setGravity(Gravity.START);
-        return view;
-    }
+    private TextView text(String value, int size, int color) { return Ui.text(this, value, size, color); }
 
     private static void setText(TextView view, CharSequence value) {
         if (view != null && !TextUtils.equals(view.getText(), value)) view.setText(value);
     }
 
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return Ui.dp(this, value); }
 }

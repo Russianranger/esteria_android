@@ -65,6 +65,15 @@ public final class MainActivity extends Activity {
     // Options page entries; each shows its current choice.
     private Button frameLimit,prootAcceleration,controllerLayoutOption,lookSensitivity,sustainedPerformance,bottomScreenOption;
     private TextView profileLabel;
+    /** Setup's step cards and each step's main action (the controller lands on the highlighted step's). */
+    private final Ui.StepCard[] steps=new Ui.StepCard[5];
+    private final Button[] stepPrimary=new Button[5];
+    private Button useBundled,monitorSetup,monitorOption,extrasReviewed;
+    private TextView readyChecklist;
+    /** The interruption count the "Android stopped the build" question was shown for (once each). */
+    private long comebackShownFor=-1;
+    /** Set on a fresh start (no saved page): the first snapshot decides between Setup and Play. */
+    private boolean openSetupIfNotReady;
     private final List<View> esteriaOnly=new ArrayList<>();
     private boolean resumed;
     private static final String[] CLIENT_LOCALES={"enUS","enGB","ruRU","deDE","esES","esMX","frFR","koKR","zhCN","zhTW","enCN","enTW"};
@@ -89,6 +98,17 @@ public final class MainActivity extends Activity {
                 if(!android.text.TextUtils.equals(profileLabel.getText(),profileText))profileLabel.setText(profileText);
                 launcher.showRealm("Local realm   ·   "+(named==null?profile.label:named.name),realmDetails(profile,service.clientFiles()));
                 for(View view:esteriaOnly)view.setVisibility(profile.isStock()?View.GONE:View.VISIBLE);
+                SetupReadiness ready=service.readiness();
+                if(ready!=null){
+                    showSteps(ready,service.busy());
+                    // A fresh start opens on Setup until the profile is ready to play, then on Play.
+                    if(openSetupIfNotReady){openSetupIfNotReady=false;
+                        if(!ready.ready()&&launcher.selectedPage()==RealmLauncher.PLAY){launcher.selectAndHighlight(RealmLauncher.SETUP);focusNextStep();}}
+                    if(ready.buildStoppedByAndroid&&resumed&&comebackShownFor!=ready.buildInterruptions&&!service.busy())comebackPrompt(ready);
+                }
+                showStrip(service,ready);
+                BuildMonitor.sync(MainActivity.this,service.building(),
+                    io.github.russianranger.esteria.serverbuild.BuildStatus.CURRENT.startedAt,service::note);
                 cancel.setEnabled(service.busy());
                 cancel.setVisibility(service.busy()?View.VISIBLE:View.GONE);
                 ClientLaunchSetup.UiReview review=service.uiReview();
@@ -120,16 +140,47 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         launcher = new RealmLauncher(this,savedState==null?0:savedState.getInt("realmPage",0));
+        openSetupIfNotReady=savedState==null;
         linkAfterAccess = savedState != null && savedState.getBoolean("linkAfterAccess", false);
         LinearLayout layout = launcher.setup;
         profileLabel=text("Profile: …",15,RealmLauncher.GOLD);layout.addView(profileLabel);
         button(layout,"Profiles · switch, add, rename",this::chooseProfile);
-        layout.addView(text("Each profile has its own client, database, world and settings. Switching keeps the other profile exactly as it was.",13,Color.rgb(145,163,177)));
-        layout.addView(text("Import your 3.3.5a client folder or ZIP (a custom client with its own executable is fine), or link a client folder on an SD card to use it where it is. Then prepare the local world.",15,RealmLauncher.PAPER));
-        button(layout, "Import client folder", () -> chooseFolder(BASE_FOLDER));
-        button(layout, "Import client ZIP", () -> chooseArchive(BASE));
-        button(layout, "Link client folder · SD card, no copy", this::explainLinkedFolder);
-        layout.addView(text("A linked folder is read in place: it saves app storage, and the card must stay inserted while you prepare and play.",13,Color.rgb(145,163,177)));
+        layout.addView(text("Set up the active profile in five steps, in any order. The next step is highlighted and finished "
+            +"steps show ✓.",13,Ui.MUTED));
+        button(layout,"Guide · the whole process",()->GuideActivity.open(this,GuideActivity.PROCESS));
+        // 1 · Server: the bundled server by default; building it on this device is the alternative.
+        steps[SetupReadiness.SERVER]=new Ui.StepCard(this,layout,1,"Server · bundled or other",launcher.display());
+        LinearLayout step=steps[SetupReadiness.SERVER].body;
+        step.addView(text("The bundled server comes with the app and is ready to use: nothing to download or compile.",13,Ui.MUTED));
+        useBundled=button(step,"Use the bundled server",this::confirmUseBundled);
+        // The call-out for the other choice: building the same server here.
+        LinearLayout callout=new LinearLayout(this);callout.setOrientation(LinearLayout.VERTICAL);
+        callout.setPadding(dp(10),dp(8),dp(10),dp(6));
+        callout.setBackground(Ui.plate(this,0x332c2a1f,0xffb8975a,1,6));
+        LinearLayout.LayoutParams calloutLayout=new LinearLayout.LayoutParams(-1,-2);calloutLayout.setMargins(0,dp(6),0,dp(4));
+        step.addView(callout,calloutLayout);
+        callout.addView(text("Or build it yourself",15,RealmLauncher.GOLD));
+        callout.addView(text("Compile the same server on this device from a build kit, with no network: hours of heavy work, best "
+            +"while charging. For profiles made from the Esteria custom template. The bundled server stays ready meanwhile.",13,RealmLauncher.PAPER));
+        stepPrimary[SetupReadiness.SERVER]=button(callout,"Build the server on this device",()->startActivity(new Intent(this,BuildActivity.class)));
+        actions.remove(stepPrimary[SetupReadiness.SERVER]);   // stays enabled while a build runs: the build screen shows it
+        button(callout,"Guide · bundled or device-built server",()->GuideActivity.open(this,GuideActivity.SERVER));
+        Button guideBelow=button(callout,"Show the guide on the bottom screen",()->GuideActivity.openBelow(this,GuideActivity.SERVER));
+        actions.remove(guideBelow);
+        if(!BuildMonitor.twoScreens(this))guideBelow.setVisibility(View.GONE);
+        // 2 · Client.
+        steps[SetupReadiness.CLIENT]=new Ui.StepCard(this,layout,2,"Client",launcher.display());
+        step=steps[SetupReadiness.CLIENT].body;
+        step.addView(text("Link your 3.3.5a client folder on the SD card, or import a folder or ZIP.",13,Ui.MUTED));
+        stepPrimary[SetupReadiness.CLIENT]=button(step, "Link client folder · SD card, no copy", this::explainLinkedFolder);
+        button(step, "Import client folder", () -> chooseFolder(BASE_FOLDER));
+        button(step, "Import client ZIP", () -> chooseArchive(BASE));
+        Ui.about(this,step,"A linked folder is read in place: it saves app storage, and the card must stay inserted while you "
+            +"prepare and play. Importing copies the client into the app. A custom client with its own executable is fine.");
+        // 3 · World.
+        steps[SetupReadiness.WORLD]=new Ui.StepCard(this,layout,3,"World",launcher.display());
+        step=steps[SetupReadiness.WORLD].body;
+        layout=step;
         layout.addView(text("World preparation speed",14,Color.rgb(184,199,211)));
         preparationSpeed=new Spinner(this);preparationSpeed.setId(R.id.preparation_speed);
         PreparationSpeed[] speeds=PreparationSpeed.values();
@@ -147,7 +198,6 @@ public final class MainActivity extends Activity {
             public void onNothingSelected(AdapterView<?> parent){ }
         });
         layout.addView(preparationSpeed);
-        layout.addView(text("Controls preparation speed. Completed work is reused.",13,Color.rgb(145,163,177)));
         if(BuildConfig.SERVER_DATA_TOOLS_PACKAGED&&BuildConfig.SERVER_PROGRAMS_PACKAGED&&BuildConfig.SERVER_CONTENT_PACKAGED&&BuildConfig.SHADER_TOOLS_PACKAGED) {
             layout.addView(text("Imported client language",14,Color.rgb(184,199,211)));
             clientLanguage=new Spinner(this);
@@ -156,11 +206,14 @@ public final class MainActivity extends Activity {
             String selected=getPreferences(MODE_PRIVATE).getString("clientLanguage","enUS");
             for(int i=0;i<CLIENT_LOCALES.length;i++)if(CLIENT_LOCALES[i].equals(selected))clientLanguage.setSelection(i);
             layout.addView(clientLanguage);
-            button(layout,"Prepare / fully verify local runtime and world",()->{
+            stepPrimary[SetupReadiness.WORLD]=button(layout,"Prepare / fully verify local runtime and world",()->{
                 String locale=(String)clientLanguage.getSelectedItem();
                 getPreferences(MODE_PRIVATE).edit().putString("clientLanguage",locale).apply();
                 operation(new Intent(this,SessionService.class).setAction(SessionService.PREPARE_WORLD).putExtra(SessionService.WORLD_LOCALE,locale));
             });
+            Ui.about(this,layout,"Preparation reads the client, prepares the world data and the database, and verifies them; "
+                +"completed work is reused, and the speed above only controls how fast it reads. Every game start verifies "
+                +"again. For Esteria it also installs the Esteria client and translates its shaders, so the first start is quick.");
 
             button(launcher.tools,"Repair local component",()->{
                 io.github.russianranger.esteria.runtime.LocalWorldSetup.Component[] components=io.github.russianranger.esteria.runtime.LocalWorldSetup.Component.values();
@@ -174,24 +227,39 @@ public final class MainActivity extends Activity {
             });
 
         }
-        TextView maps=text("Maps for the Esteria server · terrain is installed once and kept with this profile",14,Color.rgb(184,199,211));
+        TextView maps=text("Maps for the Esteria server · installed once and kept with this profile",14,Color.rgb(184,199,211));
         layout.addView(maps);esteriaOnly.add(maps);
         esteriaOnly.add(button(layout,"Generate maps from the linked Esteria client (custom zones included)",()->{
             Intent intent=new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_MAPS).putExtra(SessionService.MAP_SOURCE,"client");
             if(clientLanguage!=null)intent.putExtra(SessionService.WORLD_LOCALE,(String)clientLanguage.getSelectedItem());
             operation(intent);
         }));
-        TextView generateHelp=text("Reads this profile's client (link it above first) with the map extractors and builds navigation with Esteria's generator, which handles the custom maps numbered 1000 and up. Maps whose files match your Stock 3.3.5a world copy its navigation instead of rebuilding it. This takes hours the first time; keep the device charging. It resumes where it stopped if interrupted.",13,Color.rgb(145,163,177));
-        layout.addView(generateHelp);esteriaOnly.add(generateHelp);
+        esteriaOnly.add(Ui.about(this,layout,"Reads this profile's client (link it in step 2 first) with the map extractors and builds navigation with Esteria's generator, which handles the custom maps numbered 1000 and up. Maps whose files match your Stock 3.3.5a world copy its navigation instead of rebuilding it. This takes hours the first time; keep the device charging. It resumes where it stopped if interrupted."));
         esteriaOnly.add(button(layout,"Quick test maps: terrain from Stock 3.3.5a (no custom zones)",()->operation(new Intent(this,SessionService.class)
             .setAction(SessionService.ESTERIA_MAPS).putExtra(SessionService.MAP_SOURCE,"stock"))));
         esteriaOnly.add(button(layout,"Quick test maps: AzerothCore v20 Data.zip (no custom zones)",this::chooseTerrainArchive));
-        TextView mapsHelp=text("The quick options reuse the world your Stock 3.3.5a profile already prepared, or the official client-data v20.0 Data.zip (github.com/wowgaming/client-data, 1.2 GB). They have no terrain for Esteria's custom maps, so use them only to test the server. The Esteria DBCs come with this build.",13,Color.rgb(145,163,177));
-        layout.addView(mapsHelp);esteriaOnly.add(mapsHelp);
+        esteriaOnly.add(Ui.about(this,layout,"The quick options reuse the world a Stock 3.3.5a profile already prepared, or the official client-data v20.0 Data.zip (github.com/wowgaming/client-data, 1.2 GB). They have no terrain for Esteria's custom maps, so use them only to test the server. The Esteria DBCs come with this build."));
+        // 4 · Extras (optional).
+        layout=launcher.setup;
+        steps[SetupReadiness.EXTRAS]=new Ui.StepCard(this,layout,4,"Extras · optional",launcher.display());
+        step=steps[SetupReadiness.EXTRAS].body;
+        button(step,"Server settings · world and modules",()->startActivity(new Intent(this,ServerSettingsActivity.class)));
+        monitorSetup=button(step,"Bottom-screen monitor during builds",this::toggleBuildMonitor);
+        button(step,"Game options · frame limit, controller, bottom screen in game",()->launcher.selectAndHighlight(RealmLauncher.OPTIONS));
+        extrasReviewed=button(step,"Mark the extras as reviewed",this::toggleExtrasReviewed);
+        Ui.about(this,step,"Server settings change rates, gameplay and the options of every server module; they apply at the next "
+            +"game start. The bottom-screen monitor shows a running build's progress on a second screen and keeps that screen "
+            +"for "+BuildConfig.APP_NAME+" (recommended on two-screen devices; the guide explains why). Nothing here is required to play.");
+        // 5 · Ready to Play.
+        steps[SetupReadiness.READY]=new Ui.StepCard(this,layout,5,"Ready to Play",launcher.display());
+        step=steps[SetupReadiness.READY].body;
+        readyChecklist=text("",14,RealmLauncher.PAPER);step.addView(readyChecklist);
+        stepPrimary[SetupReadiness.READY]=button(step,"Go to Play",()->launcher.selectAndHighlight(RealmLauncher.PLAY));
         layout=launcher.play;
-        TextView esteriaStart=text("Start local game launches Esteria with its own client. The first start installs the Esteria client and translates "
-            +"its shaders from your linked client, which takes a while; later starts reuse them. Setup → Prepare does the same in advance.",13,Color.rgb(145,163,177));
+        TextView esteriaStart=text("Start local game launches Esteria with its own client.",13,Ui.MUTED);
         layout.addView(esteriaStart);esteriaOnly.add(esteriaStart);
+        esteriaOnly.add(Ui.about(this,layout,"The first start installs the Esteria client and translates its shaders from your linked "
+            +"client, which takes a while; later starts reuse them. Setup → step 3 (Prepare) does the same in advance."));
         esteriaOnly.add(button(layout,"Test-start Esteria servers",()->operation(new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_SERVER_TEST))));
         uiReview=text("",14,Color.rgb(220,186,113)); uiReview.setTextIsSelectable(true);
         uiReview.setPadding(0,dp(16),0,dp(8)); uiReview.setVisibility(View.GONE); layout.addView(uiReview);
@@ -212,21 +280,19 @@ public final class MainActivity extends Activity {
         lookSensitivity=button(layout,"Right-stick sensitivity",this::showLookSettings);
         sustainedPerformance=button(layout,"Sustained performance",this::toggleSustainedPerformance);
         bottomScreenOption=button(layout,"Bottom screen in game",this::toggleBottomScreen);
-        layout.addView(text("The gear in the game opens the same choices while you play. On a second screen (the Thor's bottom "
-            +"screen) "+BuildConfig.APP_NAME+" keeps the screen while a session runs, so Android does not close the game when it relaunches "
-            +"the launcher there. Companion shows the Esteria profile's map, bags and quest log there, from the game itself "
-            +"and with its own icons; tap an item or a quest to open it, use it out of combat or track it. "+BuildConfig.APP_NAME+" panel "
-            +"shows a plain panel instead. A change applies from the next game start. In the game, the gear menu shows the "
-            +"bottom screen again after it was closed, or closes it.",13,Color.rgb(145,163,177)));
+        layout.addView(text("The gear in the game opens the same choices while you play.",13,Ui.MUTED));
+        Ui.about(this,layout,"On a second screen (the Thor's bottom screen) "+BuildConfig.APP_NAME+" keeps the screen while a session "
+            +"runs, so Android does not close the game when it relaunches the launcher there. Companion shows the Esteria profile's "
+            +"map, bags and quest log there, from the game itself and with its own icons; tap an item or a quest to open it, use it "
+            +"out of combat or track it. "+BuildConfig.APP_NAME+" panel shows a plain panel instead. A change applies from the next "
+            +"game start. In the game, the gear menu shows the bottom screen again after it was closed, or closes it.");
         layout.addView(heading("Server"));
         button(layout,"Server settings · world and modules",()->startActivity(new Intent(this,ServerSettingsActivity.class)));
-        layout.addView(text("Rates, gameplay and the options of every server module (worldserver.conf and each module's .conf). "
+        Ui.about(this,layout,"Rates, gameplay and the options of every server module (worldserver.conf and each module's .conf). "
             +"Change them here at any time without starting the server; they apply the next time you start the local game. "
-            +"Database, paths, network and logging stay managed by "+BuildConfig.APP_NAME+".",13,Color.rgb(145,163,177)));
-        // Stays enabled while a build runs: the build screen shows it and can stop it.
-        actions.remove(button(layout,"Server builds · compile on this device",()->startActivity(new Intent(this,BuildActivity.class))));
-        layout.addView(text("Build a server from a build kit (pinned source, patches, the files its build would download and a "
-            +"pinned Linux build environment) here on the device, with no network. Set Max allowed workers there.",13,Color.rgb(145,163,177)));
+            +"Database, paths, network and logging stay managed by "+BuildConfig.APP_NAME+". Building the server on this device "
+            +"is in Setup → step 1.");
+        monitorOption=button(layout,"Bottom-screen monitor during builds",this::toggleBuildMonitor);
         refreshOptionLabels();
         layout=launcher.tools;
         exportSupport=button(layout,"Export support bundle",this::chooseExport);
@@ -245,8 +311,8 @@ public final class MainActivity extends Activity {
         rootView=new FrameLayout(this);rootView.addView(launcher,new FrameLayout.LayoutParams(-1,-1));setContentView(rootView);
         // Controller: d-pad / left stick move, A selects, B goes back, LB/RB switch pages (launcher only, never the game).
         navigation=new ControllerNavigation(this,launcher,new ControllerNavigation.Sections(){
-            @Override public void previous(){int n=launcher.pageCount();launcher.selectAndHighlight((launcher.selectedPage()+n-1)%n);}
-            @Override public void next(){launcher.selectAndHighlight((launcher.selectedPage()+1)%launcher.pageCount());}
+            @Override public void previous(){int n=launcher.pageCount();launcher.selectAndHighlight((launcher.selectedPage()+n-1)%n);focusNextStep();}
+            @Override public void next(){launcher.selectAndHighlight((launcher.selectedPage()+1)%launcher.pageCount());focusNextStep();}
         },this::controllerBack);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 20);
@@ -287,6 +353,89 @@ public final class MainActivity extends Activity {
         relabel(lookSensitivity,"Right-stick sensitivity · "+lookPercent()+"%");
         relabel(sustainedPerformance,sustainedLabel());
         relabel(bottomScreenOption,"Bottom screen in game · "+BottomScreenHold.mode(this).label);
+        String monitor="Bottom-screen monitor during builds · "+BuildMonitor.label(this);
+        if(monitorOption!=null)relabel(monitorOption,monitor);
+        if(monitorSetup!=null)relabel(monitorSetup,monitor);
+    }
+    private void toggleBuildMonitor() {
+        if(!BuildMonitor.twoScreens(this)){
+            android.widget.Toast.makeText(this,"This device has no second screen for the monitor.",android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        BuildMonitor.setEnabled(this,!BuildMonitor.enabled(this));
+        refreshOptionLabels();
+    }
+    private void toggleExtrasReviewed() {
+        boolean reviewed=getSharedPreferences(SetupReadiness.PREFERENCES,MODE_PRIVATE).getBoolean(SetupReadiness.EXTRAS_REVIEWED,false);
+        SetupReadiness.markExtrasReviewed(this,!reviewed);
+        if(service!=null)service.refreshReadiness();
+    }
+    private void confirmUseBundled() {
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Use the bundled server?")
+            .setMessage("This profile goes back to the server that comes with the app (built by CI). The build on this device "
+                +"stays in its build folder, so you can use it again later. The database, world and settings do not change.")
+            .setPositiveButton("Use the bundled server",(dialog,which)->operation(new Intent(this,SessionService.class)
+                .setAction(SessionService.BUILD_USE_BUNDLED)))
+            .setNegativeButton("Keep the device build",null).show();
+    }
+    /** Setup's cards from the latest snapshot; the highlighted step is the next to do. */
+    private void showSteps(SetupReadiness ready,boolean busy) {
+        for(int i=0;i<steps.length;i++)if(steps[i]!=null)steps[i].show(ready.steps[i],i==ready.next);
+        if(useBundled!=null)useBundled.setVisibility(ready.deviceBuildInUse?View.VISIBLE:View.GONE);
+        if(extrasReviewed!=null)relabel(extrasReviewed,ready.steps[SetupReadiness.EXTRAS].done()?"Reviewed ✓ · tap to undo":"Mark the extras as reviewed");
+        if(readyChecklist!=null){
+            String[] names={"Server","Client","World"};
+            StringBuilder text=new StringBuilder();
+            for(int i=0;i<names.length;i++){
+                SetupReadiness.Step item=ready.steps[i];
+                text.append(item.done()?"✓  ":item.state==SetupReadiness.State.RUNNING?"…  ":"○  ").append(names[i]).append(" · ").append(item.text).append('\n');
+            }
+            text.append(ready.steps[SetupReadiness.EXTRAS].done()?"✓  Extras · reviewed":"·  Extras · optional");
+            if(!android.text.TextUtils.equals(readyChecklist.getText(),text))readyChecklist.setText(text);
+        }
+        if(stepPrimary[SetupReadiness.READY]!=null)stepPrimary[SetupReadiness.READY].setEnabled(!busy||ready.ready());
+    }
+    /** On the Setup page, the controller starts on the highlighted step's main action. */
+    private void focusNextStep() {
+        if(launcher.selectedPage()!=RealmLauncher.SETUP||service==null)return;
+        SetupReadiness ready=service.readiness();
+        if(ready==null)return;
+        Button target=stepPrimary[ready.next];
+        if(target!=null&&target.isShown()&&target.isEnabled())target.requestFocus();
+    }
+    /** The status strip: a running build or operation, or a build Android stopped; tap opens it. */
+    private void showStrip(SessionService bound,SetupReadiness ready) {
+        if(bound.building()){
+            io.github.russianranger.esteria.serverbuild.BuildStatus build=io.github.russianranger.esteria.serverbuild.BuildStatus.CURRENT;
+            int percent=build.percent();String eta=build.etaText();
+            launcher.showStrip("⚙  "+(build.label.isEmpty()?"Building the server":build.label)+" · "+build.step+(percent>=0?" "+percent+"%":"")
+                +(eta.isEmpty()?"":" · "+eta)+"   ›",()->startActivity(new Intent(this,BuildActivity.class)));
+        }else if(bound.busy()){
+            String line=bound.status();int cut=line.indexOf('\n');
+            launcher.showStrip("⏳  "+(cut>0?line.substring(0,cut):line),null);
+        }else if(ready!=null&&ready.buildStoppedByAndroid){
+            launcher.showStrip("⚠  Android stopped the server build"+(ready.buildProgressAtStop.isEmpty()?"":" at "+ready.buildProgressAtStop)
+                +" · tap to resume   ›",()->comebackPrompt(ready));
+        }else launcher.showStrip(null,null);
+    }
+    /** Once per stop: Android ended the app during a build; offer to resume one worker lower. */
+    private void comebackPrompt(SetupReadiness ready) {
+        comebackShownFor=ready.buildInterruptions;
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Android stopped the server build")
+            .setMessage("Android ended "+BuildConfig.APP_NAME+" while the server was building"+(ready.buildProgressAtStop.isEmpty()?""
+                :" (compile at "+ready.buildProgressAtStop+")")+", usually because memory ran short. Finished steps and compiled "
+                +"objects are kept.\n\nResume with "+ready.resumeWorkers+" worker"+(ready.resumeWorkers==1?"":"s")+", one fewer than it "
+                +"had? Close other apps and games first.")
+            .setPositiveButton("Resume the build",(dialog,which)->{
+                SetupReadiness.acknowledge(this,ready.buildInterruptions);
+                operation(new Intent(this,SessionService.class).setAction(SessionService.BUILD_SERVER).putExtra(SessionService.KIT_ID,ready.kitId));
+                BuildMonitor.show(this,line->{SessionService bound=service;if(bound!=null)bound.note(line);});
+            })
+            .setNeutralButton("Open the build screen",(dialog,which)->{
+                SetupReadiness.acknowledge(this,ready.buildInterruptions);
+                startActivity(new Intent(this,BuildActivity.class));
+            })
+            .setNegativeButton("Later",(dialog,which)->SetupReadiness.acknowledge(this,ready.buildInterruptions)).show();
     }
     private void toggleBottomScreen() {
         BottomScreenHold.setMode(this,BottomScreenHold.mode(this).next());

@@ -115,7 +115,7 @@ finishes is not gameplay evidence.
   (prepare, configure, compile, install, check, measure; each resumable), `azm-slot` (the
   compiler and linker launcher: worker slots, requeue), `azm-revision` (AzerothCore's git
   revision answers from the pin).
-- **In the app**: Setup → Server · "Server builds" (`BuildActivity`): import or export the kit
+- **In the app**: Setup → step 1 → Build the server on this device (`BuildActivity`): import or export the kit
   (a ZIP; the app checks every file against the pinned kit.json and downloads nothing), where to
   get the kit (the CI run's link), the downloads the source declares, Max allowed workers, Build /
   Resume / Stop / Start over, Measure workers 1–4, Use this build for the Esteria profile / Use the
@@ -182,6 +182,47 @@ each keeps its own files, and a template travels as a small JSON file.
   strict UTF-8 JSON, unknown fields refused.
 - Support bundles list the profiles by slot and template (names are the owner's labels and stay
   out), and which keep files.
+
+## Setup, guide and build screens (v5)
+
+The user's direction (2026-12-10): Setup as easy steps, the server first; the bundled server by
+default with a call-out for building on the device; an integrated guide; on two-screen devices a
+recommended bottom-screen monitor during builds, as the person's choice; screen pinning offered
+with its benefits and caveats, the person decides; steps open in any order with the next one
+highlighted and finished ones checked.
+
+- **Setup steps** (`MainActivity`, `SetupReadiness`, `Ui.StepCard`): 1 Server · bundled or other
+  (the bundled server is the default and shows ✓; "Or build it yourself" opens the build screen;
+  "Use the bundled server" appears while a device build is in use), 2 Client, 3 World, 4 Extras ·
+  optional, 5 Ready to Play. States come from the app's records, read off the UI thread every few
+  seconds: the server the profile runs (bundled or `state/built-server`), how its client is
+  present, the last world preparation's recorded result (and the Esteria map pack), operations in
+  progress. The next required step is highlighted (Ready to Play once all are done); the
+  controller lands on its main action; a fresh start opens on Setup until the profile is ready.
+- **Guide** (`GuideActivity`): the bundled server and a device build compared, the whole process,
+  the build step by step, the bottom-screen monitor (benefits), screen pinning (benefits and
+  caveats), troubleshooting. Opens at a section; "Show the guide on the bottom screen" moves it to
+  the second display.
+- **Bottom-screen monitor** (`BuildMonitor`, `BuildMonitorActivity`): on by default (recommended)
+  on two-screen devices, switchable in the pre-build check, Setup step 4, Options and the build
+  screen. Holds the second display during a build or measurement (same mechanism as the game's
+  bottom screen, never focusable): steps, progress, time left, workers, memory, processes,
+  storage, battery, temperature, the latest output; stop needs a 2-second hold and close a
+  1.5-second hold; dims after 10 minutes and drifts a few pixels; shows the result until closed.
+- **Notifications**: the ongoing notification shows the step, a progress bar, the time left and
+  the workers during a build; a separate audible notification ("Server build results") says when
+  a build or measurement finishes, stops or fails.
+- **Build screen** (`BuildActivity`): the pre-build check (charging, battery, storage with a fix,
+  memory, temperature; the monitor and pinning choices; Start stays disabled below 1 GB free);
+  one failure card with what happened and the action that helps (resume, free storage, export the
+  support bundle, troubleshooting); the comeback card when Android stopped a build (resume one
+  worker lower; the launcher asks once and its status strip offers it too); the measurement chart
+  (`MeasurementChart`, fastest count with 1 GB free marked) and the build history from receipts,
+  copyable; the screen stays on while building; pinning (`startLockTask`) after the monitor
+  starts, unpinned when the build ends.
+- **Launcher**: a status strip on every page (a build's step, percent and time left; another
+  operation; a build Android stopped), long help behind "About this" toggles on Setup, Options,
+  Play and the build screen.
 
 ## Phase 3: source store and intake (design, first parts built)
 

@@ -26,6 +26,9 @@ final class RealmLauncher extends FrameLayout {
     private final Typeface display;
     // The active profile's realm: its name, then the server and client it runs.
     private final TextView realm, realmDetails;
+    /** The status strip: what runs now (a build, a preparation), on every page; tap opens it. */
+    private final TextView strip;
+    private Runnable stripTap;
     private int selected;
 
     RealmLauncher(Activity activity, int initialPage) {
@@ -55,6 +58,20 @@ final class RealmLauncher extends FrameLayout {
         realmDetails = label("", 12, MUTED);
         realmDetails.setVisibility(View.GONE);
         column.addView(realmDetails);
+        strip = label("", 14, GOLD);
+        strip.setFocusable(true);
+        strip.setClickable(true);
+        strip.setPadding(dp(10), dp(8), dp(10), dp(8));
+        GradientDrawable stripPlate = new GradientDrawable();
+        stripPlate.setColor(0xee2c2a1f);
+        stripPlate.setStroke(Math.max(1, dp(1)), 0xffb8975a);
+        stripPlate.setCornerRadius(dp(6));
+        strip.setBackground(stripPlate);
+        strip.setVisibility(View.GONE);
+        strip.setOnClickListener(view -> { Runnable tap = stripTap; if (tap != null) tap.run(); });
+        LinearLayout.LayoutParams stripSize = new LinearLayout.LayoutParams(-1, -2);
+        stripSize.setMargins(0, dp(10), 0, 0);
+        column.addView(strip, stripSize);
         LinearLayout navigation = new LinearLayout(activity);
         LinearLayout.LayoutParams navSize = new LinearLayout.LayoutParams(-1,-2);
         navSize.setMargins(0,dp(14),0,dp(8));
@@ -83,6 +100,13 @@ final class RealmLauncher extends FrameLayout {
         select(page);
         ControllerNavigation.highlightFirst(pages[selected], tabs[selected]);
     }
+    /** Shows the status strip with {@code text} (tap runs {@code tap}), or hides it for null. */
+    void showStrip(String text, Runnable tap) {
+        stripTap = tap;
+        boolean shown = text != null && !text.isEmpty();
+        if (shown && !android.text.TextUtils.equals(strip.getText(), text)) strip.setText(text);
+        strip.setVisibility(shown ? View.VISIBLE : View.GONE);
+    }
     /** The realm under the title: the active profile, then the server and client it runs. */
     void showRealm(String name,String details) {
         if (!android.text.TextUtils.equals(realm.getText(),name)) realm.setText(name);
@@ -107,7 +131,9 @@ final class RealmLauncher extends FrameLayout {
         super.onMeasure(w,h);
     }
     void style(Button button,boolean primary) { styleButton(button,primary,display); }
-    /** The launcher's button look, for other screens (Server builds) too. */
+    /** The launcher's display face (Cinzel), for step titles. */
+    Typeface display() { return display; }
+    /** The launcher's button look, for other screens (the build screen, the guide) too. */
     static void styleButton(Button button,boolean primary,Typeface display) {
         float density=button.getResources().getDisplayMetrics().density;
         button.setAllCaps(false);

@@ -1,0 +1,177 @@
+package io.github.russianranger.esteria;
+
+import android.content.Context;
+import io.github.russianranger.esteria.core.profile.ServerProfile;
+import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
+import io.github.russianranger.esteria.core.serverbuild.KitManifest;
+import io.github.russianranger.esteria.runtime.EsteriaServer;
+import io.github.russianranger.esteria.serverbuild.BuildKits;
+import io.github.russianranger.esteria.serverbuild.BuildStatus;
+import io.github.russianranger.esteria.serverbuild.ServerBuild;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Properties;
+
+/**
+ * The active profile's setup steps (Setup → 1 Server, 2 Client, 3 World, 4 Extras, 5 Ready to Play),
+ * each from the app's own records rather than from which buttons were tapped: the server the profile
+ * runs (bundled, or a build on this device), how its client is present, the last world preparation's
+ * recorded result (and, for Esteria, its installed map pack), and whether a build Android stopped
+ * waits to be resumed. Read by the session service off the UI thread; the launcher shows the snapshot.
+ */
+final class SetupReadiness {
+    enum State { TODO, RUNNING, DONE, ATTENTION, OPTIONAL }
+
+    static final class Step {
+        final State state;
+        final String text;
+        Step(State state, String text) { this.state = state; this.text = text; }
+        boolean done() { return state == State.DONE; }
+    }
+
+    static final int SERVER = 0, CLIENT = 1, WORLD = 2, EXTRAS = 3, READY = 4;
+    static final String PREFERENCES = "setup-steps", EXTRAS_REVIEWED = "extrasReviewed", ACKNOWLEDGED = "acknowledgedInterruptions";
+
+    final Step[] steps;
+    /** The step to highlight: the first required one not done, else Ready to Play. */
+    final int next;
+    /** A server build Android stopped (and nobody answered the prompt for yet). */
+    final boolean buildStoppedByAndroid;
+    final long buildInterruptions;
+    final String buildProgressAtStop, kitId;
+    final int resumeWorkers;
+    final boolean deviceBuildInUse;
+
+    private SetupReadiness(Step[] steps, boolean stopped, long interruptions, String progress, String kitId, int resume, boolean deviceBuild) {
+        this.steps = steps;
+        int highlight = READY;
+        for (int index : new int[]{SERVER, CLIENT, WORLD}) if (!steps[index].done()) { highlight = index; break; }
+        this.next = highlight;
+        buildStoppedByAndroid = stopped; buildInterruptions = interruptions; buildProgressAtStop = progress;
+        this.kitId = kitId; resumeWorkers = resume; deviceBuildInUse = deviceBuild;
+    }
+
+    boolean ready() { return steps[READY].done(); }
+
+    /** {@code runningAction}: the session service's operation in progress, or null when idle. */
+    static SetupReadiness read(Context context, Path root, ServerProfile profile, String clientFiles, boolean building,
+            boolean runtimeComplete, String runningAction) {
+        Step server, client, world, extras, ready;
+        boolean deviceBuild = false, stopped = false;
+        long interruptions = 0;
+        String progress = "", kitId = "";
+        int resume = 0;
+        // 1. Server: the bundled one unless the profile uses a build from this device.
+        KitManifest kit = null;
+        try { List<KitManifest> kits = BuildKits.pinned(context); kit = kits.isEmpty() ? null : kits.get(0); }
+        catch (IOException invalid) { kit = null; }
+        boolean packaged = profile.isStock() ? BuildConfig.SERVER_PROGRAMS_PACKAGED : BuildConfig.ESTERIA_PROFILE_PACKAGED;
+        String revision = profile.isStock() ? BuildConfig.SERVER_REVISION : BuildConfig.ESTERIA_SERVER_REVISION;
+        if (!profile.isStock()) {
+            try { deviceBuild = root != null && ServerBuild.programsOverride(root, revision) != null; }
+            catch (IOException invalid) { deviceBuild = false; }
+        }
+        if (building) {
+            BuildStatus status = BuildStatus.CURRENT;
+            int percent = status.percent();
+            server = new Step(State.RUNNING, "Building on this device · " + status.step + (percent >= 0 ? " " + percent + "%" : "")
+                + (status.etaText().isEmpty() ? "" : " · " + status.etaText()) + (packaged ? ". The bundled server stays ready." : ""));
+        } else if (deviceBuild) {
+            server = new Step(State.DONE, "Uses the server built on this device (" + shortRevision(revision) + ")");
+        } else if (packaged) {
+            server = new Step(State.DONE, "Uses the bundled server (" + shortRevision(revision) + ", built by CI)");
+        } else {
+            server = new Step(State.ATTENTION, "This build does not include a server for " + profile.label);
+        }
+        if (kit != null && root != null) {
+            kitId = kit.kitId;
+            // Read only: the build screen (or the next build) records the stop; this snapshot never writes.
+            BuildJournal journal = ServerBuild.peekJournal(root, kit);
+            boolean endedUnseen = journal.running && !building;
+            interruptions = journal.interruptions + (endedUnseen ? 1 : 0);
+            long acknowledged = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getLong(ACKNOWLEDGED, 0);
+            stopped = !building && (endedUnseen || "stopped by Android".equals(journal.result)) && interruptions > acknowledged;
+            if (stopped) {
+                progress = ServerBuild.lastProgress(root, kit);
+                int max = ServerBuild.maxWorkers(context);
+                resume = journal.lastAllowed > 0 ? Math.max(1, Math.min(max, journal.lastAllowed - 1)) : max;
+                if (!building && !deviceBuild && server.state == State.DONE)
+                    server = new Step(State.DONE, server.text + ". A build on this device was stopped by Android; it can resume.");
+            }
+        }
+        // 2. Client (running while a folder is linked or a client imported).
+        boolean clientWork = runningAction != null && (runningAction.endsWith(".IMPORT") || runningAction.endsWith(".LINK_CLIENT"));
+        if (clientWork) client = new Step(State.RUNNING, runningAction.endsWith(".LINK_CLIENT") ? "Checking the linked folder…" : "Importing…");
+        else switch (clientFiles == null ? "" : clientFiles) {
+            case "linked folder": client = new Step(State.DONE, "Linked folder (read in place)"); break;
+            case "imported": client = new Step(State.DONE, "Imported into the app"); break;
+            case "no client yet": client = new Step(State.TODO, "No client yet: link a folder or import one"); break;
+            case "client unreadable": client = new Step(State.ATTENTION, "The client cannot be read: is the SD card inserted?"); break;
+            default: client = new Step(State.TODO, "Checking…");
+        }
+        // 3. World: the last preparation's recorded result; Esteria also needs its map pack.
+        String result = "", action = "";
+        if (root != null) {
+            Path record = root.resolve("state/world-preparation-last.properties");
+            if (Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)) {
+                Properties values = new Properties();
+                try (InputStream input = Files.newInputStream(record)) { values.load(input); result = values.getProperty("result", ""); action = values.getProperty("action", ""); }
+                catch (IOException | IllegalArgumentException unreadable) { result = "unreadable"; }
+            }
+        }
+        boolean maps = true;
+        if (!profile.isStock() && root != null) {
+            try { maps = EsteriaServer.currentMapPack(root) != null; } catch (IOException invalid) { maps = false; }
+        }
+        boolean preparing = runningAction != null && (runningAction.endsWith(".PREPARE_WORLD") || runningAction.endsWith(".ESTERIA_MAPS")
+            || runningAction.endsWith(".START"));
+        if (preparing) {
+            world = new Step(State.RUNNING, runningAction.endsWith(".ESTERIA_MAPS") ? "Installing the Esteria maps…"
+                : runningAction.endsWith(".START") ? "Verifying at game start…" : "Preparing…");
+        } else if (!client.done()) {
+            world = new Step(State.TODO, "Needs the client first (step 2)");
+        } else if ("review-required".equals(result)) {
+            world = new Step(State.ATTENTION, "Review the imported UI changes on the Play page, then prepare again");
+        } else if ("running".equals(result) && runningAction == null) {
+            world = new Step(State.ATTENTION, "The last preparation did not finish: prepare again");
+        } else if ("complete".equals(result) && maps) {
+            world = new Step(State.DONE, action.endsWith("START") ? "Prepared and verified at the last game start" : "Prepared and verified");
+        } else if ("complete".equals(result)) {
+            world = new Step(State.TODO, "Prepared; the Esteria server still needs maps (below)");
+        } else if ("failed".equals(result) || "unreadable".equals(result)) {
+            world = new Step(State.ATTENTION, "The last preparation failed: prepare again (Tools → Export support bundle has the details)");
+        } else if (result.startsWith("paused")) {
+            world = new Step(State.ATTENTION, "The last preparation paused: prepare again to continue where it stopped");
+        } else {
+            world = new Step(State.TODO, maps ? "Not prepared yet" : "Not prepared yet; the Esteria server also needs maps");
+        }
+        // 4. Extras: optional choices, checked once reviewed.
+        boolean reviewed = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(EXTRAS_REVIEWED, false);
+        extras = new Step(reviewed ? State.DONE : State.OPTIONAL, reviewed ? "Reviewed" : "Optional: nothing here is required to play");
+        // 5. Ready to Play.
+        boolean all = runtimeComplete && server.done() && client.done() && world.done();
+        String missing = !runtimeComplete ? "This installation has an incomplete runtime profile"
+            : !server.done() ? "Waiting for step 1 · Server" : !client.done() ? "Waiting for step 2 · Client"
+            : !world.done() ? "Waiting for step 3 · World" : "";
+        if (building && all) all = false;
+        ready = new Step(all ? State.DONE : State.TODO, all ? "Ready to play" : building ? "Waiting for the server build to finish" : missing);
+        return new SetupReadiness(new Step[]{server, client, world, extras, ready}, stopped, interruptions, progress, kitId, resume, deviceBuild);
+    }
+
+    /** The person answered the "Android stopped the build" prompt for this stop. */
+    static void acknowledge(Context context, long interruptions) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putLong(ACKNOWLEDGED, interruptions).apply();
+    }
+
+    static void markExtrasReviewed(Context context, boolean reviewed) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putBoolean(EXTRAS_REVIEWED, reviewed).apply();
+    }
+
+    private static String shortRevision(String revision) {
+        return revision != null && revision.matches("[0-9a-f]{40}") ? revision.substring(0, 7) : "unpinned";
+    }
+}

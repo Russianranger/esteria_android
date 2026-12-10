@@ -123,7 +123,9 @@ public final class SessionService extends Service {
     static final String MAP_SOURCE = "mapSource";
     static final String UI_REVIEW_DIGEST = "uiReviewDigest";
     private static final String CHANNEL = "esteria-session";
-    private static final int NOTIFICATION = 1001;
+    private static final int NOTIFICATION = 1001, BUILD_RESULT_NOTIFICATION = 1002;
+    /** A finished or failed server build or measurement: heard and seen even when the screen is off. */
+    private static final String RESULT_CHANNEL = "azm-build-results";
     final class LocalBinder extends Binder { SessionService service() { return SessionService.this; } }
     private final IBinder binder = new LocalBinder();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -258,6 +260,9 @@ public final class SessionService extends Service {
         } catch (IOException e) { status = "Storage unavailable: " + e.getMessage(); }
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Local game and imports", NotificationManager.IMPORTANCE_LOW));
+        NotificationChannel results=new NotificationChannel(RESULT_CHANNEL,"Server build results",NotificationManager.IMPORTANCE_HIGH);
+        results.setDescription("When a server build or worker measurement finishes or stops");
+        manager.createNotificationChannel(results);
         PowerManager power=getSystemService(PowerManager.class);
         if(power!=null){operationWake=power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,BuildConfig.APPLICATION_ID+":local-operation");operationWake.setReferenceCounted(false);}
         registerMediaRemoval();
@@ -333,12 +338,14 @@ public final class SessionService extends Service {
         log("Operation began id="+operationId+" action="+activeAction);
         getSharedPreferences("session", MODE_PRIVATE).edit().putString("operation", operationId)
                 .putString("operationAction", intent.getAction()).putBoolean("interrupted", true).commit();
+        boolean buildAction=BUILD_SERVER.equals(activeAction)||BUILD_MEASURE.equals(activeAction);
+        if(buildAction){main.removeCallbacks(buildNotification);main.postDelayed(buildNotification,3000);}
         worker.execute(() -> {
-            boolean fatalFailure = false;
+            boolean fatalFailure = false, succeeded = false;
             try {
                 if (root == null) throw new IOException("App storage is unavailable");
                 refreshLinkedClient();
-                try { runOperation(intent); } finally { refreshLinkedClient(); }
+                try { runOperation(intent); succeeded = true; } finally { refreshLinkedClient(); }
             } catch (ClientLaunchSetup.ReviewRequired review) {
                 pendingUiReview=review.review;
                 status="Review the imported UI changes below. Your current UI and saved variables are retained.";
@@ -370,6 +377,8 @@ public final class SessionService extends Service {
                 fatalFailure = true;
                 throw fatal;
             } finally {
+                if(buildAction){main.removeCallbacks(buildNotification);buildFinished(BUILD_MEASURE.equals(intent.getAction()),succeeded,cancelled.get());}
+                readinessAt=0;
                 log("Operation worker finished id="+operationId+" action="+intent.getAction()+" cancelled="+cancelled.get()
                     +" fatal="+fatalFailure+" elapsedSeconds="+java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-operationBeganNanos));
                 // Serialize completion with onStartCommand. Publishing idle before stopSelf
@@ -1368,7 +1377,7 @@ public final class SessionService extends Service {
         status="Installing the build environment…";
         io.github.russianranger.esteria.serverbuild.BuildKits.prepareEnvironment(root,kit,store.installed(kit),
             (phase,path,done,total)->status="Installing the build environment…"+(total>0?" "+(done>>20)+" of "+(total>>20)+" MB":""),cancelled::get);
-        status="Build kit ready: "+kit.label+". Open Server builds to build it on this device.";
+        status="Build kit ready: "+kit.label+". Build the server from Setup → step 1 → Build the server on this device.";
         log("Build kit imported kit="+kit.kitId+" label="+kit.label);
     }
     private void exportBuildKit(String kitId,android.net.Uri destination)throws IOException {
@@ -2257,6 +2266,70 @@ public final class SessionService extends Service {
             selectedLogsEncoded="";rememberLogs(Map.of());
         }
     }
+    // Setup steps: a snapshot read off the UI thread, at most every 2.5 seconds while a screen asks for it.
+    private final java.util.concurrent.ExecutorService readinessWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile SetupReadiness readiness;
+    private volatile long readinessAt;
+    private final java.util.concurrent.atomic.AtomicBoolean readinessPending=new java.util.concurrent.atomic.AtomicBoolean();
+    /** The latest snapshot (null before the first read); asks for a fresh one when it is older than 2.5 seconds. */
+    SetupReadiness readiness() {
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(now-readinessAt>2500&&root!=null&&readinessPending.compareAndSet(false,true)) {
+            try {
+                readinessWorker.execute(()->{
+                    try {
+                        boolean before=building();
+                        SetupReadiness read=SetupReadiness.read(this,root,activeProfile,clientFiles,before,
+                            BuildConfig.PROOT_PACKAGED&&BuildConfig.CLIENT_RUNTIME_PACKAGED&&BuildConfig.GUEST_BRIDGES_PACKAGED&&
+                            BuildConfig.TURNIP_PACKAGED&&BuildConfig.SERVER_RUNTIME_PACKAGED&&BuildConfig.SERVER_PROGRAMS_PACKAGED&&
+                            BuildConfig.SERVER_CONTENT_PACKAGED&&BuildConfig.SERVER_DATA_TOOLS_PACKAGED&&BuildConfig.SHADER_TOOLS_PACKAGED,
+                            busy.get()?activeAction:null);
+                        // A build that started or ended while this was read is read again next time.
+                        if(building()==before){readiness=read;readinessAt=android.os.SystemClock.elapsedRealtime();}
+                    } catch(RuntimeException unreadable) {
+                        log("Setup steps unreadable: "+unreadable.getClass().getSimpleName());
+                    } finally { readinessPending.set(false); }
+                });
+            } catch(java.util.concurrent.RejectedExecutionException closing){readinessPending.set(false);}
+        }
+        return readiness;
+    }
+    void refreshReadiness(){readinessAt=0;}
+    /** While a build runs, the ongoing notification shows its step, progress and time left. */
+    private final Runnable buildNotification=new Runnable(){public void run(){
+        if(!building())return;
+        io.github.russianranger.esteria.serverbuild.BuildStatus build=io.github.russianranger.esteria.serverbuild.BuildStatus.CURRENT;
+        int percent=build.percent();
+        String eta=build.etaText();
+        String title=(BUILD_MEASURE.equals(activeAction)?"Measuring workers":"Building the server")+(build.step.isEmpty()?"":" · "+build.step);
+        String text=(percent>=0?percent+"%"+(eta.isEmpty()?"":" · "+eta):"Working…")+(build.workers.isEmpty()?"":" · "+build.workers);
+        Notification.Builder builder=new Notification.Builder(SessionService.this,CHANNEL).setContentTitle(title).setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_media_play).setOnlyAlertOnce(true).setOngoing(true)
+            .setContentIntent(PendingIntent.getActivity(SessionService.this,2,new Intent(SessionService.this,BuildActivity.class),
+                PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT))
+            .addAction(new Notification.Action.Builder(null,"Stop",PendingIntent.getService(SessionService.this,1,
+                new Intent(SessionService.this,SessionService.class).setAction(CANCEL),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT)).build());
+        if(build.total>0)builder.setProgress(1000,(int)Math.min(1000,build.finished*1000/Math.max(1,build.total)),false);
+        else builder.setProgress(0,0,true);
+        NotificationManager manager=getSystemService(NotificationManager.class);
+        if(manager!=null)try{manager.notify(NOTIFICATION,builder.build());}catch(RuntimeException refused){/* the next update tries again */}
+        main.postDelayed(this,5000);
+    }};
+    /** A separate, audible notification when a build or measurement ends, so a person away from the device hears it. */
+    private void buildFinished(boolean measurement,boolean succeeded,boolean cancelledByPerson) {
+        io.github.russianranger.esteria.serverbuild.BuildStatus build=io.github.russianranger.esteria.serverbuild.BuildStatus.CURRENT;
+        String what=measurement?"Worker measurement":"Server build";
+        String title=succeeded?what+" finished":cancelledByPerson?what+" stopped":what+" did not finish";
+        String text=build.outcome.isEmpty()?status:build.outcome;
+        if(text!=null&&text.length()>240)text=text.substring(0,240)+"…";
+        Notification notification=new Notification.Builder(this,RESULT_CHANNEL).setContentTitle(title).setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setSmallIcon(succeeded?android.R.drawable.stat_sys_download_done:android.R.drawable.stat_notify_error).setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(this,3,new Intent(this,BuildActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT))
+            .build();
+        NotificationManager manager=getSystemService(NotificationManager.class);
+        if(manager!=null)try{manager.notify(BUILD_RESULT_NOTIFICATION,notification);}catch(RuntimeException refused){log("Build result notification refused");}
+    }
     private void foreground(String text,String action) {
         Intent open = new Intent(this, MainActivity.class);
         Intent cancel = new Intent(this, SessionService.class).setAction(CANCEL);
@@ -2411,7 +2484,8 @@ public final class SessionService extends Service {
             catch(IOException failure){log("Wine prefix repair cleanup retained: "+failure.getMessage());}
         });
         if(mediaReceiverRegistered){unregisterReceiver(mediaRemoval);mediaReceiverRegistered=false;}
-        worker.shutdown();supportWorker.shutdown();if(!busy.get())releaseWake();super.onDestroy();
+        worker.shutdown();supportWorker.shutdown();readinessWorker.shutdownNow();main.removeCallbacks(buildNotification);
+        if(!busy.get())releaseWake();super.onDestroy();
     }
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);

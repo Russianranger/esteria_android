@@ -24,8 +24,17 @@
         </activity>
         <activity android:name=".ServerSettingsActivity" android:exported="false" android:label="Server settings"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".BuildActivity" android:exported="false" android:label="Server builds"
+        <activity android:name=".BuildActivity" android:exported="false" android:label="Build the server"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
+        <!-- The guide: on the screen it is opened from, or in its own task on the second display. -->
+        <activity android:name=".GuideActivity" android:exported="false" android:label="Guide"
+            android:taskAffinity="${applicationId}.guide" android:resizeableActivity="true"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode" />
+        <!-- While a server build runs: the bottom-screen monitor on the second display, its own task, never focusable. -->
+        <activity android:name=".BuildMonitorActivity" android:exported="false" android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.buildmonitor" android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode" />
         <!-- While a game session runs: the second display (bottom screen), its own task, never focusable. -->
         <activity android:name=".BottomScreenActivity" android:exported="false" android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.bottomscreen" android:launchMode="singleTask"

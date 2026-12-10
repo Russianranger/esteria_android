@@ -103,7 +103,7 @@ public final class ServerBuild {
             RuntimeWork.Cancellation cancelled) throws IOException {
         BuildStatus status = BuildStatus.CURRENT;
         Path kitFolder = BuildKits.store(root).installed(kit);
-        if (kitFolder == null) throw new IOException("Import the build kit first (Server builds → Import build kit)");
+        if (kitFolder == null) throw new IOException("Import the build kit first (Setup → step 1 → Build the server on this device → Import build kit)");
         status.begin(kit.label);
         try {
             status.step("Preparing the build environment");
@@ -239,6 +239,7 @@ public final class ServerBuild {
             else if (line.startsWith("azm-measure ")) run.marked.add(line);
             else if (line.startsWith("azm: some jobs failed or were stopped")) status.notice(line.substring(5));
             else if (line.startsWith("azm: ")) status.detail(line.substring(5));
+            else if (line.startsWith("FAILED: ") || line.contains(" error: ") || line.startsWith("ninja: ")) status.line(line);
         }
     }
 
@@ -325,7 +326,7 @@ public final class ServerBuild {
             RuntimeWork.Cancellation cancelled) throws IOException {
         BuildStatus status = BuildStatus.CURRENT;
         Path kitFolder = BuildKits.store(root).installed(kit);
-        if (kitFolder == null) throw new IOException("Import the build kit first (Server builds → Import build kit)");
+        if (kitFolder == null) throw new IOException("Import the build kit first (Setup → step 1 → Build the server on this device → Import build kit)");
         status.begin(kit.label + " · measuring workers");
         try {
             status.step("Preparing the build environment");
@@ -745,6 +746,72 @@ public final class ServerBuild {
         catch (IOException ignored) { return; }
         Collections.sort(all);
         for (int i = 0; i < all.size() - keep; i++) try { delete(all.get(i)); } catch (IOException ignored) { /* best effort */ }
+    }
+
+    /** The journal as stored, without marking a running build as stopped (for readers that must not write). */
+    public static BuildJournal peekJournal(Path root, KitManifest kit) {
+        try { return BuildJournal.read(folder(root, kit).resolve("journal.json")); }
+        catch (IOException unreadable) { return new BuildJournal(); }
+    }
+
+    /** "1,234 of 2,611 (47%)" from the newest step's output, or "" when it has no compile progress. */
+    public static String lastProgress(Path root, KitManifest kit) {
+        Path sessions = folder(root, kit).resolve("sessions");
+        List<Path> all = new ArrayList<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(sessions)) { for (Path entry : entries) all.add(entry); }
+        catch (IOException none) { return ""; }
+        Collections.sort(all);
+        for (int i = all.size() - 1; i >= 0; i--) {
+            List<String> lines = tail(all.get(i).resolve("logs/stdout.log"), 400);
+            for (int j = lines.size() - 1; j >= 0; j--) {
+                long[] ninja = BuildText.ninjaProgress(lines.get(j));
+                if (ninja != null && ninja[1] > 0)
+                    return String.format(Locale.ROOT, "%,d of %,d (%d%%)", ninja[0], ninja[1], ninja[0] * 100 / ninja[1]);
+            }
+        }
+        return "";
+    }
+
+    /** One past build or measurement, newest first in {@link #history}. */
+    public static final class Record {
+        public final String kind, outcome;
+        public final long finishedAt, millis, peakBuildBytes;
+        public final int maxWorkers, passes, peakProcesses;
+        Record(String kind, String outcome, long finishedAt, long millis, long peakBuildBytes, int maxWorkers, int passes, int peakProcesses) {
+            this.kind = kind; this.outcome = outcome; this.finishedAt = finishedAt; this.millis = millis;
+            this.peakBuildBytes = peakBuildBytes; this.maxWorkers = maxWorkers; this.passes = passes; this.peakProcesses = peakProcesses;
+        }
+    }
+
+    /** Receipts of finished builds, newest first (at most {@code limit}). */
+    public static List<Record> history(Path root, KitManifest kit, int limit) {
+        Path receipts = folder(root, kit).resolve("receipts");
+        List<Path> all = new ArrayList<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(receipts, "*.json")) { for (Path entry : entries) all.add(entry); }
+        catch (IOException none) { return Collections.emptyList(); }
+        Collections.sort(all, Collections.reverseOrder());
+        List<Record> records = new ArrayList<>();
+        for (Path file : all) {
+            if (records.size() >= limit) break;
+            try {
+                if (Files.size(file) > 256 * 1024) continue;
+                Object value = io.github.russianranger.esteria.core.companion.CompanionJson.parse(
+                    new String(Files.readAllBytes(file), StandardCharsets.UTF_8), 256 * 1024, "Receipt");
+                if (!(value instanceof Map)) continue;
+                @SuppressWarnings("unchecked") Map<String, Object> receipt = (Map<String, Object>) value;
+                records.add(new Record("build", "built", Files.getLastModifiedTime(file).toMillis(),
+                    number(receipt, "totalMillis"), number(receipt, "peakBuildBytes"), (int) number(receipt, "maxWorkers"),
+                    (int) Math.max(1, number(receipt, "compilePasses")), (int) number(receipt, "peakProcesses")));
+            } catch (IOException | RuntimeException unreadable) {
+                // A receipt this version cannot read is left out of the history, not deleted.
+            }
+        }
+        return records;
+    }
+
+    private static long number(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        return value instanceof Double ? Math.round((Double) value) : 0;
     }
 
     /** The newest receipt's text, or null. */
