@@ -279,7 +279,10 @@ public final class BuildActivity extends Activity {
                 + "its receipt stays. " : "")
                 + "Before you start: close every other app and game, stop downloads and anything else running in the background, "
                 + "keep the screen on and the device charging. A full build takes hours on a phone and uses as much memory as "
-                + "it is allowed. You can stop it at any time; finished steps are kept and Resume continues from there.")
+                + "it is allowed. You can stop it at any time; finished steps are kept and Resume continues from there.\n\n"
+                + "Free storage now: " + io.github.russianranger.esteria.core.serverbuild.BuildText.gib(ServerBuild.freeStorage(getFilesDir().toPath()))
+                + ". A full build uses a few GB; it stops by itself (resumable) if storage drops below "
+                + io.github.russianranger.esteria.core.serverbuild.BuildText.gib(ServerBuild.STORAGE_STOP_BYTES) + ".")
             .setPositiveButton("Start the build", (dialog, which) -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_SERVER).putExtra(SessionService.KIT_ID, kit.kitId)))
             .setNegativeButton("Not now", null).show();

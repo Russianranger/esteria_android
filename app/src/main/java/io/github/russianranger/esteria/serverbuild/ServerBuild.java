@@ -115,6 +115,7 @@ public final class ServerBuild {
             Path folder = Files.createDirectories(folder(root, kit));
             Path work = Files.createDirectories(folder.resolve("work"));
             Path journalFile = folder.resolve("journal.json");
+            requireStorage(folder);
             BuildJournal journal = BuildJournal.read(journalFile);
             journal.recoverAfterRestart();
             // Android ended the last compile: resume it one worker lower than it had.
@@ -163,6 +164,7 @@ public final class ServerBuild {
     static final class Measurements {
         long minAvailable = Long.MAX_VALUE, peakBuildBytes, peakJobBytes, memTotal;
         int requeues, peakAllowed, peakProcesses;
+        long minFreeStorage = Long.MAX_VALUE;
         final List<String> timeline = new ArrayList<>();
     }
 
@@ -170,6 +172,8 @@ public final class ServerBuild {
     private static final class GuestRun {
         int exit;
         boolean stopped;
+        /** Why the app stopped it by itself (storage), or null when the person stopped it. */
+        String stopReason;
         Path session;
         long millis;
         final List<String> marked = new ArrayList<>();
@@ -199,6 +203,11 @@ public final class ServerBuild {
             while (process.isAlive()) {
                 if (cancelled != null && cancelled.isCancelled()) {
                     run.stopped = true;
+                    break;
+                }
+                if (governor != null && governor.stopReason != null) {
+                    run.stopped = true;
+                    run.stopReason = governor.stopReason;
                     break;
                 }
                 relay(stdout, status, run);
@@ -270,8 +279,9 @@ public final class ServerBuild {
         journal.running = false;
         if (run.stopped) {
             record.status = "stopped";
-            journal.result = "stopped";
+            journal.result = run.stopReason != null ? run.stopReason : "stopped";
             journal.write(journalFile);
+            if (run.stopReason != null) throw new IOException(run.stopReason);
             throw new RuntimeWork.CancelledException();
         }
         if (run.exit != 0) {
@@ -288,6 +298,23 @@ public final class ServerBuild {
 
     /** Objects compiled at each worker count by {@link #measure}. */
     public static final int MEASURE_OBJECTS = 12;
+
+    /**
+     * Storage: a build does not start with less than {@link #STORAGE_START_BYTES} free, warns below
+     * {@link #STORAGE_WARN_BYTES} and stops (resumable) below {@link #STORAGE_STOP_BYTES}, before
+     * the device itself runs out: a full phone misbehaves well beyond this app.
+     */
+    public static final long STORAGE_START_BYTES = 1L << 30, STORAGE_WARN_BYTES = 1536L << 20, STORAGE_STOP_BYTES = 600L << 20;
+
+    /** Free storage where builds are kept. */
+    public static long freeStorage(Path root) { return root.toFile().getUsableSpace(); }
+
+    private static void requireStorage(Path folder) throws IOException {
+        long free = freeStorage(folder);
+        if (free < STORAGE_START_BYTES)
+            throw new IOException("Only " + BuildText.gib(free) + " of storage is free; a build needs at least "
+                + BuildText.gib(STORAGE_START_BYTES) + " to start (a full build of this server uses a few GB). Free some space first.");
+    }
 
     /**
      * Phase 1's comparison: the same sample of objects compiled at each worker count, with the time and
@@ -307,6 +334,7 @@ public final class ServerBuild {
             Path folder = Files.createDirectories(folder(root, kit));
             Path work = Files.createDirectories(folder.resolve("work"));
             Path journalFile = folder.resolve("journal.json");
+            requireStorage(folder);
             BuildJournal journal = BuildJournal.read(journalFile);
             journal.recoverAfterRestart();
             if (!kit.kitId.equals(journal.kitId)) {
@@ -334,6 +362,7 @@ public final class ServerBuild {
                 environment.put("AZM_MEASURE_OBJECTS", Integer.toString(MEASURE_OBJECTS));
                 GuestRun run = runGuest(context, root, kit, kitFolder, folder, work, "measure", environment, sampler, 0,
                     "server-build-measure", progress, cancelled);
+                if (run.stopped && run.stopReason != null) throw new IOException(run.stopReason);
                 if (run.stopped) throw new RuntimeWork.CancelledException();
                 if (run.exit != 0 || run.marked.isEmpty())
                     throw new IOException("Measuring " + jobs + " workers failed: " + failureText(run.session, run.exit));
@@ -409,6 +438,9 @@ public final class ServerBuild {
         private final Deque<long[]> largestJobs = new ArrayDeque<>();
         private final Map<Long, Long> launcherStarts = new HashMap<>();
         private volatile boolean running = true;
+        /** Set when the governor stops the build by itself (storage running out); the run loop ends it. */
+        volatile String stopReason;
+        private long storageAt = Long.MIN_VALUE;
         private Thread thread;
         private long threshold, thresholdAt = Long.MIN_VALUE, journalAt;
         private final long began = SystemClock.elapsedRealtime();
@@ -454,6 +486,21 @@ public final class ServerBuild {
             if (policy != null) {
                 int setting = maxWorkers(context);
                 if (setting != policy.max()) policy.setMax(setting);
+            }
+            if (storageAt == Long.MIN_VALUE || now - storageAt >= 10_000) {
+                storageAt = now;
+                long free = freeStorage(journalFile.getParent());
+                measured.minFreeStorage = Math.min(measured.minFreeStorage, free);
+                if (free < STORAGE_STOP_BYTES && stopReason == null) {
+                    stopReason = "Stopped: only " + BuildText.gib(free) + " of storage is left. Free some space, then Resume; "
+                        + "the finished objects are kept.";
+                    status.storage(stopReason);
+                } else if (free < STORAGE_WARN_BYTES) {
+                    status.storage("Storage is low: " + BuildText.gib(free) + " left (the build stops below "
+                        + BuildText.gib(STORAGE_STOP_BYTES) + ")");
+                } else {
+                    status.storage("");
+                }
             }
             long[] memory = BuildText.memInfo(new String(Files.readAllBytes(Paths.get("/proc/meminfo")), StandardCharsets.US_ASCII));
             if (memory == null) return;
@@ -631,6 +678,7 @@ public final class ServerBuild {
             + "  \"lowestAvailableBytes\": " + (measured.minAvailable == Long.MAX_VALUE ? -1 : measured.minAvailable) + ",\n"
             + "  \"peakBuildBytes\": " + measured.peakBuildBytes + ",\n  \"peakJobBytes\": " + measured.peakJobBytes + ",\n"
             + "  \"peakProcesses\": " + measured.peakProcesses + ",\n  \"compilePasses\": " + compilePasses(work) + ",\n"
+            + "  \"lowestFreeStorageBytes\": " + (measured.minFreeStorage == Long.MAX_VALUE ? -1 : measured.minFreeStorage) + ",\n"
             + "  \"workerTimeline\": [\n    " + timeline + "\n  ],\n"
             + "  \"workerTimelineColumns\": \"seconds, allowed, running, state, availableMiB, jobsMiB[, requeue]\",\n"
             + "  \"outputs\": [\n    " + outputs + "\n  ],\n"
