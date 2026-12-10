@@ -149,7 +149,12 @@ public final class BuildTests {
     }
 
     private static void suggestedMaximum() {
-        check(WorkerGovernor.suggestedMax(8, 16 * GIB, 600 * MIB) == 8, "16 GB and 8 cores: every core");
+        check(WorkerGovernor.suggestedMax(8, 16 * GIB, 600 * MIB) == WorkerGovernor.PROCESS_BUDGET_WORKERS,
+            "16 GB and 8 cores: Android's child process limit, not the cores");
+        check(WorkerGovernor.suggestedMax(4, 16 * GIB, 600 * MIB) == 4, "16 GB and 4 cores: every core");
+        check(WorkerGovernor.expectedProcesses(WorkerGovernor.PROCESS_BUDGET_WORKERS, WorkerGovernor.PROCESS_BUDGET_WORKERS)
+            < WorkerGovernor.PROCESS_LIMIT, "the suggested maximum stays under Android's limit");
+        check(WorkerGovernor.expectedProcesses(8, 8) > WorkerGovernor.PROCESS_LIMIT, "8 workers can pass it");
         int twelve = WorkerGovernor.suggestedMax(8, 12 * GIB, 600 * MIB);
         check(twelve >= 5 && twelve <= 6, "12 GB: memory limits it: " + twelve);
         check(WorkerGovernor.suggestedMax(8, 4 * GIB, 600 * MIB) == 1, "4 GB: one");

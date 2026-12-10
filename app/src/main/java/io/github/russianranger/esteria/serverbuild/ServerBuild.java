@@ -119,6 +119,13 @@ public final class ServerBuild {
             journal.recoverAfterRestart();
             // Android ended the last compile: resume it one worker lower than it had.
             boolean resumedAfterKill = "stopped by Android".equals(journal.result) && journal.lastAllowed > 0;
+            if (kit.kitId.equals(journal.kitId) && journal.started() && journal.next() == null) {
+                // Build again: a finished build starts over from the pristine source (receipts stay).
+                startOver(root, kit);
+                work = Files.createDirectories(folder.resolve("work"));
+                journal = new BuildJournal();
+                resumedAfterKill = false;
+            }
             if (!kit.kitId.equals(journal.kitId)) {
                 journal = new BuildJournal();
                 journal.kitId = kit.kitId;
@@ -155,7 +162,7 @@ public final class ServerBuild {
     /** Peak and timeline measurements of the compile, for the receipt. */
     static final class Measurements {
         long minAvailable = Long.MAX_VALUE, peakBuildBytes, peakJobBytes, memTotal;
-        int requeues, peakAllowed;
+        int requeues, peakAllowed, peakProcesses;
         final List<String> timeline = new ArrayList<>();
     }
 
@@ -221,6 +228,7 @@ public final class ServerBuild {
             long[] ninja = BuildText.ninjaProgress(line);
             if (ninja != null) status.progress(ninja[0], ninja[1], BuildText.ninjaWhat(line));
             else if (line.startsWith("azm-measure ")) run.marked.add(line);
+            else if (line.startsWith("azm: some jobs failed or were stopped")) status.notice(line.substring(5));
             else if (line.startsWith("azm: ")) status.detail(line.substring(5));
         }
     }
@@ -337,9 +345,9 @@ public final class ServerBuild {
                 long millis = Long.parseLong(fields.getOrDefault("millis", "0"));
                 int objects = Integer.parseInt(fields.getOrDefault("objects", "0"));
                 rows.add(String.format(Locale.ROOT, "{\"workers\": %d, \"objects\": %d, \"millis\": %d, \"lowestAvailableBytes\": %d, "
-                    + "\"peakBuildBytes\": %d, \"peakJobBytes\": %d, \"memTotalBytes\": %d}", jobs, objects, millis,
+                    + "\"peakBuildBytes\": %d, \"peakJobBytes\": %d, \"memTotalBytes\": %d, \"peakProcesses\": %d}", jobs, objects, millis,
                     measured.minAvailable == Long.MAX_VALUE ? -1 : measured.minAvailable, measured.peakBuildBytes, measured.peakJobBytes,
-                    measured.memTotal));
+                    measured.memTotal, measured.peakProcesses));
                 String line = String.format(Locale.ROOT, "%d worker%s: %d objects in %s · lowest free %s · jobs peak %s", jobs,
                     jobs == 1 ? "" : "s", objects, BuildText.duration(millis),
                     measured.minAvailable == Long.MAX_VALUE ? "?" : BuildText.gib(measured.minAvailable), BuildText.gib(measured.peakBuildBytes));
@@ -466,6 +474,11 @@ public final class ServerBuild {
             measured.minAvailable = Math.min(measured.minAvailable, memory[1]);
             measured.peakBuildBytes = Math.max(measured.peakBuildBytes, total);
             measured.peakJobBytes = Math.max(measured.peakJobBytes, largest);
+            // Every process the app has started (PRoot and the build below it): Android 12 and later stop
+            // an app's child processes beyond its limit, so the receipt keeps the peak.
+            int processes = tree.descendants(android.os.Process.myPid()).size();
+            measured.peakProcesses = Math.max(measured.peakProcesses, processes);
+            status.processes(processes);
             if (policy == null) {
                 // Measuring: the worker count is fixed; only memory is recorded.
                 int allowed = slots.allowed();
@@ -616,6 +629,7 @@ public final class ServerBuild {
             + "  \"interruptions\": " + journal.interruptions + ",\n  \"requeues\": " + measured.requeues + ",\n"
             + "  \"lowestAvailableBytes\": " + (measured.minAvailable == Long.MAX_VALUE ? -1 : measured.minAvailable) + ",\n"
             + "  \"peakBuildBytes\": " + measured.peakBuildBytes + ",\n  \"peakJobBytes\": " + measured.peakJobBytes + ",\n"
+            + "  \"peakProcesses\": " + measured.peakProcesses + ",\n  \"compilePasses\": " + compilePasses(work) + ",\n"
             + "  \"workerTimeline\": [\n    " + timeline + "\n  ],\n"
             + "  \"workerTimelineColumns\": \"seconds, allowed, running, state, availableMiB, jobsMiB[, requeue]\",\n"
             + "  \"outputs\": [\n    " + outputs + "\n  ],\n"
@@ -624,6 +638,13 @@ public final class ServerBuild {
         Path receipt = receipts.resolve(System.currentTimeMillis() + ".json");
         Files.write(receipt, text.getBytes(StandardCharsets.UTF_8));
         return receipt;
+    }
+
+    /** How many compile passes the last compile needed (azm-build writes a line per extra pass). */
+    private static int compilePasses(Path work) {
+        Path state = work.resolve(".azm/state/compile.passes");
+        try { return Integer.parseInt(new String(Files.readAllBytes(state), StandardCharsets.US_ASCII).trim()); }
+        catch (IOException | NumberFormatException unknown) { return 1; }
     }
 
     private static Path newSession(Path folder, String name) throws IOException {

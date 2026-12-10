@@ -134,7 +134,8 @@ public final class BuildActivity extends Activity {
             page.addView(row);
             page.addView(text("The build starts with this many jobs, opened over about 30 seconds. When memory runs short it runs "
                 + "fewer and shows why; after about 45 seconds of headroom it goes back up one at a time. If memory drops sharply the "
-                + "newest job is stopped and run again later. You can change this while a build runs.", 13, MUTED));
+                + "newest job is stopped and run again later. You can change this while a build runs. A job that fails or that "
+                + "Android stops does not stop the others; up to two more compile passes build what is left.", 13, MUTED));
 
             page.addView(heading("Build"));
             build = button(page, "Build the server on this device", this::startBuild, true);
@@ -201,7 +202,12 @@ public final class BuildActivity extends Activity {
         setText(kitState, !imported ? "Not imported on this device" : environmentReady ? "Imported · build environment installed"
             : "Imported · the build environment installs when you build");
         int max = ServerBuild.maxWorkers(this), cores = ServerBuild.cores(), suggested = ServerBuild.suggestedMax(this);
-        setText(workers, String.format(Locale.ROOT, "%d of %d cores · suggested for this device: %d", max, cores, suggested));
+        setText(workers, String.format(Locale.ROOT, "%d of %d cores · suggested for this device: %d", max, cores, suggested)
+            + (max > io.github.russianranger.esteria.core.serverbuild.WorkerGovernor.PROCESS_BUDGET_WORKERS
+                ? String.format(Locale.ROOT, "\nAbove %d workers a build can pass Android's limit of %d background processes for an app "
+                    + "(Android 12 and later); jobs Android stops run again in the next compile pass, which takes longer.",
+                    io.github.russianranger.esteria.core.serverbuild.WorkerGovernor.PROCESS_BUDGET_WORKERS,
+                    io.github.russianranger.esteria.core.serverbuild.WorkerGovernor.PROCESS_LIMIT) : ""));
         fewer.setEnabled(max > 1);
         more.setEnabled(max < cores);
         boolean complete = journal.started() && journal.next() == null;
@@ -266,8 +272,12 @@ public final class BuildActivity extends Activity {
 
     private void startBuild() {
         if (kit == null) return;
-        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Build on this device")
-            .setMessage("Before you start: close every other app and game, stop downloads and anything else running in the background, "
+        BuildJournal current = journal;
+        boolean again = current.started() && current.next() == null;
+        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle(again ? "Build again" : "Build on this device")
+            .setMessage((again ? "The finished build's objects are removed and the server is built again from the pristine source; "
+                + "its receipt stays. " : "")
+                + "Before you start: close every other app and game, stop downloads and anything else running in the background, "
                 + "keep the screen on and the device charging. A full build takes hours on a phone and uses as much memory as "
                 + "it is allowed. You can stop it at any time; finished steps are kept and Resume continues from there.")
             .setPositiveButton("Start the build", (dialog, which) -> operation(new Intent(this, SessionService.class)

@@ -4,7 +4,7 @@
 #
 #   azm-build prepare    pristine source -> patched copy in /work/src; declared downloads -> /work/deps
 #   azm-build configure  CMake (Ninja) with the kit's recipe; no network, no git
-#   azm-build compile    ninja -j $AZM_JOBS; every compile and link waits for a worker slot (azm-slot)
+#   azm-build compile    ninja -j $AZM_JOBS -k 0, up to 3 passes; every compile and link waits for a worker slot (azm-slot)
 #   azm-build install    cmake --install into /work/stage
 #   azm-build check      the recipe's programs exist, are ARM64 ELF and answer their version option
 #   azm-build measure    the same sample of objects at $AZM_JOBS workers (time and memory comparisons)
@@ -96,10 +96,22 @@ compile)
     rm -f "$CTL/slots/stop"
     AZM_SLOTS=$CTL/slots
     export AZM_SLOTS
-    http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 \
-    HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
-    NINJA_STATUS='[%f/%t] ' \
-        ninja -C "$BUILD" -j "$jobs"
+    # -k 0: a job that fails or that Android stops (its limit on an app's background processes, or
+    # the kernel out of memory) does not stop the others. Up to three passes: the next pass builds
+    # only what is left, so a stopped job runs again and a real error is reported after it repeats.
+    passes=${AZM_COMPILE_PASSES:-3}
+    case $passes in ''|*[!0-9]*|0) passes=3 ;; esac
+    pass=1
+    until http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 \
+        HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
+        NINJA_STATUS='[%f/%t] ' \
+        ninja -C "$BUILD" -j "$jobs" -k 0; do
+        [ -e "$CTL/slots/stop" ] && fail "the build was stopped"
+        [ "$pass" -lt "$passes" ] || fail "the compile failed in $pass passes (the errors above repeat in each)"
+        pass=$((pass + 1))
+        say "some jobs failed or were stopped; compile pass $pass of $passes builds what is left"
+    done
+    echo "$pass" > "$STATE/compile.passes"
     mark compile
     say "compiled"
     ;;

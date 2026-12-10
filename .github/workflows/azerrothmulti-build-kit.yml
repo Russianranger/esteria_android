@@ -168,8 +168,9 @@ jobs:
             'message(STATUS "download status: ${status}")' > "$work/.azm/download-check.cmake"
           docker run --rm --network none -v "$work:/work" -e LD_PRELOAD=/usr/lib/azm/azm-nonet.so \
             -e AZM_NETWORK_LOG=/work/.azm/network-check.log azm-build-env cmake -P /work/.azm/download-check.cmake | tee out/bench/network-check.txt
-          grep -P '^lookup\twww.lua.org\t' "$work/.azm/network-check.log" | tee -a out/bench/network-check.txt
-          [ ! -s "$work/.azm/network.log" ] || { echo "The build itself tried the network:"; cat "$work/.azm/network.log"; exit 1; }
+          # The container (root) writes the logs 0600, as the app's own user does on the device.
+          sudo grep -P '^lookup\twww.lua.org\t' "$work/.azm/network-check.log" | tee -a out/bench/network-check.txt
+          [ ! -s "$work/.azm/network.log" ] || { echo "The build itself tried the network:"; sudo cat "$work/.azm/network.log"; exit 1; }
           cp "$work/.azm/outputs.sha256" out/bench/
           cp "$work/build/.ninja_log" out/bench/ninja_log.txt
           [ ! -e "$work/.azm/slots/requeued.log" ] || cp "$work/.azm/slots/requeued.log" out/bench/

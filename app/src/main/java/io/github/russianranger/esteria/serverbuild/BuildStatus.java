@@ -8,21 +8,24 @@ public final class BuildStatus {
     public static final BuildStatus CURRENT = new BuildStatus();
 
     public volatile boolean active;
-    public volatile String label = "", step = "", what = "", detail = "", workers = "", outcome = "";
+    public volatile String label = "", step = "", what = "", detail = "", notice = "", workers = "", outcome = "";
     public volatile long finished, total, elapsedMillis, availableBytes, buildBytes, startedAt;
-    public volatile int allowed, max, running, requeues;
+    public volatile int allowed, max, running, requeues, processes;
 
     void begin(String label) {
         this.label = label;
-        step = what = detail = workers = outcome = "";
+        step = what = detail = notice = workers = outcome = "";
         finished = total = elapsedMillis = availableBytes = buildBytes = 0;
-        allowed = max = running = requeues = 0;
+        allowed = max = running = requeues = processes = 0;
         startedAt = SystemClock.elapsedRealtime();
         active = true;
     }
     void step(String step) { this.step = step; what = ""; finished = total = 0; }
     void progress(long finished, long total, String what) { this.finished = finished; this.total = total; this.what = what; }
     void detail(String detail) { this.detail = detail; }
+    /** A line that stays visible while the progress runs (a compile pass that runs what Android stopped). */
+    void notice(String notice) { this.notice = notice; }
+    void processes(int processes) { this.processes = processes; }
     void elapsed(long millis) { elapsedMillis = millis; }
     void workers(int allowed, int max, String display, int running) { this.allowed = allowed; this.max = max; workers = display; this.running = running; }
     void memory(long available, long build, int requeues) { availableBytes = available; buildBytes = build; this.requeues = requeues; }
@@ -52,6 +55,9 @@ public final class BuildStatus {
         if (availableBytes > 0) text.append("\nFree memory ").append(BuildText.gib(availableBytes))
             .append(" · build jobs ").append(BuildText.gib(buildBytes));
         if (requeues > 0) text.append(" · requeued ").append(requeues);
+        if (processes > 0) text.append(String.format(java.util.Locale.ROOT, "\nProcesses %d (Android's limit for an app: %d)",
+            processes, io.github.russianranger.esteria.core.serverbuild.WorkerGovernor.PROCESS_LIMIT));
+        if (!notice.isEmpty()) text.append('\n').append(notice);
         if (!detail.isEmpty() && total == 0) text.append('\n').append(detail);
         return text.toString();
     }

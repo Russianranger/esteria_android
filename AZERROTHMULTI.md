@@ -125,6 +125,15 @@ finishes is not gameplay evidence.
 - **Max allowed workers** (`core/.../serverbuild/WorkerGovernor`): see revision 11 above;
   memory is read from /proc/meminfo and Android's low-memory threshold every second, each job's
   memory from /proc (its launcher's process tree).
+- **Android's limit on child processes**: Android 12 and later stop an app's child ("phantom")
+  processes beyond 32. Ninja runs one job per worker, each two shells plus the compiler driver and
+  compiler (or a waiting flock), so a build runs about 3 + 3 × workers + running jobs: 27 at 6.
+  The suggested maximum is therefore at most 6 (the person may choose more, up to the cores, and
+  the screen says what that risks); the live status and the receipt show the process count.
+  Waiting jobs do not poll: one at a time looks for a slot, the rest sleep in flock, because
+  under PRoot every process start goes through the one tracer the compiles need. The compile
+  runs `ninja -k 0` with up to three passes, so a job Android or the kernel stops does not stop
+  the others and runs again in the next pass; a real error repeats and is reported.
 - **No network**: the kit provides every download the recipe uses, the environment has no
   resolver, and `azm-nonet.so` (preloaded in every step) refuses lookups and connections off the
   device and records them; a failed step names what it tried to reach.

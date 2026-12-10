@@ -174,10 +174,27 @@ public final class WorkerGovernor {
         }
     }
 
-    /** A sensible maximum for this device: every core, but no more jobs than memory can hold at once. */
+    /**
+     * Android 12 and later stop an app's child processes beyond 32 in all (its "phantom process"
+     * limit). A build runs PRoot, the build script and Ninja, then for each of Ninja's jobs two
+     * shells (Ninja's and the slot launcher) plus the compiler driver and the compiler while it
+     * compiles, or a flock while it waits: 3 + 3 * workers + running jobs, 27 at 6 workers.
+     */
+    public static final int PROCESS_LIMIT = 32, PROCESS_BUDGET_WORKERS = 6;
+
+    /** The processes a build is expected to run at this maximum (and this many compiling). */
+    public static int expectedProcesses(int maxWorkers, int running) {
+        return 3 + 3 * maxWorkers + Math.min(running, maxWorkers);
+    }
+
+    /**
+     * A sensible maximum for this device: every core, but no more jobs than memory can hold at
+     * once, and few enough that the build stays under Android's limit on child processes. The
+     * person may choose more (up to the cores); stopped jobs then run again in the next pass.
+     */
     public static int suggestedMax(int cores, long memTotal, long lowMemoryThreshold) {
         long room = memTotal - reserve(memTotal, lowMemoryThreshold) - 2 * GIB; // the app, PRoot, Android
         int byMemory = (int) Math.max(1, Math.min(64, room / (DEFAULT_JOB_BYTES + DEFAULT_JOB_BYTES / 2)));
-        return Math.max(1, Math.min(Math.max(1, cores), byMemory));
+        return Math.max(1, Math.min(Math.min(Math.max(1, cores), byMemory), PROCESS_BUDGET_WORKERS));
     }
 }

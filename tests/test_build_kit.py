@@ -171,6 +171,39 @@ class GuestBuildScripts(unittest.TestCase):
         self.assertFalse((self.work / 'src').exists())
         self.assertNotEqual(self.step('configure', check=False).returncode, 0)
 
+    def compiler_that_fails(self, when):
+        # A C++ compiler that is SIGKILLed (as Android stops a background process) while compiling
+        # extra.cpp: once, or every time.
+        mark = self.work.parent / 'killed-once'
+        wrapper = self.work.parent / 'failing-c++'
+        test = f'[ ! -e {mark} ] && : > {mark} && kill -9 $$' if when == 'once' else 'kill -9 $$'
+        wrapper.write_text(f'#!/bin/sh\ncase "$*" in *extra.cpp*) {test} ;; esac\nexec {shutil.which("c++")} "$@"\n')
+        wrapper.chmod(0o755)
+        args = self.kit / 'recipe/configure.args'
+        args.write_text(args.read_text() + f'-DCMAKE_CXX_COMPILER={wrapper}\n')
+
+    def test_a_job_stopped_by_android_runs_again_in_the_next_pass(self):
+        self.compiler_that_fails('once')
+        for name in ('prepare', 'configure'):
+            self.step(name)
+        result = self.step('compile')
+        self.assertIn('compile pass 2 of 3', result.stdout)
+        self.assertTrue((self.work / '.azm/state/compile.done').exists())
+        for name in ('install', 'check'):
+            self.step(name)
+
+    def test_a_failure_that_repeats_ends_the_compile(self):
+        self.compiler_that_fails('always')
+        for name in ('prepare', 'configure'):
+            self.step(name)
+        environment = dict(os.environ, AZM_KIT=str(self.kit), AZM_WORK=str(self.work), AZM_JOBS='2', AZM_COMPILE_PASSES='2')
+        result = subprocess.run(['dash', str(self.work / '.azm/bin/azm-build'), 'compile'], env=environment,
+                                capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('the compile failed in 2 passes', result.stderr)
+        self.assertEqual(result.stdout.count('FAILED:'), 2)
+        self.assertFalse((self.work / '.azm/state/compile.done').exists())
+
     def test_slot_gate_limits_concurrency_and_requeues(self):
         slots = self.work / '.azm/slots'
         slots.mkdir(parents=True)
@@ -194,6 +227,39 @@ class GuestBuildScripts(unittest.TestCase):
         self.assertEqual(text.count('start'), 4)      # three jobs plus the requeued one again
         self.assertEqual(text.count('done'), 3)
         self.assertEqual((slots / 'requeued.log').read_text().count('requeued'), 1)
+        self.assertFalse(list(slots.glob('job.*')))
+
+    def test_only_one_waiting_job_looks_for_a_slot(self):
+        # Under PRoot every process start is traced, so waiting jobs must not poll: one looks
+        # (holding the gate) and the rest sleep in flock until it has a slot.
+        slots = self.work / '.azm/slots'
+        slots.mkdir(parents=True)
+        (slots / 'allowed').write_text('1\n')
+        log = self.work / 'runs.log'
+        command = ['dash', '-c', f'echo start >> {log}; sleep 2.5']
+        environment = dict(os.environ, AZM_SLOTS=str(slots))
+        launcher = str(self.work / '.azm/bin/azm-slot')
+        jobs = [subprocess.Popen(['dash', launcher, *command], env=environment)]
+        time.sleep(0.5)
+        jobs += [subprocess.Popen(['dash', launcher, *command], env=environment) for _ in range(3)]
+        time.sleep(1.2)
+
+        def children(pid):
+            names = []
+            for child in subprocess.run(['pgrep', '-P', str(pid)], capture_output=True, text=True).stdout.split():
+                try:
+                    names.append(Path(f'/proc/{child}/comm').read_text().strip())
+                except OSError:
+                    pass
+            return names
+
+        blocked = sum(1 for job in jobs[1:] if children(job.pid) == ['flock'])
+        self.assertGreaterEqual(blocked, 2)              # two of the three waiters sleep in flock
+        self.assertEqual(log.read_text().count('start'), 1)
+        (slots / 'allowed').write_text('4\n')            # more workers: every waiter gets a slot
+        statuses = [job.wait(timeout=30) for job in jobs]
+        self.assertEqual(statuses, [0, 0, 0, 0])
+        self.assertEqual(log.read_text().count('start'), 4)
         self.assertFalse(list(slots.glob('job.*')))
 
     def test_stop_marker_ends_waiting_jobs(self):
