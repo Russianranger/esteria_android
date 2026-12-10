@@ -150,12 +150,13 @@ public final class BuildActivity extends Activity {
             page.addView(heading("Use the build"));
             programs = text("", 14, RealmLauncher.PAPER);
             page.addView(programs);
-            deploy = button(page, "Use this build for the Esteria profile", this::confirmDeploy, false);
+            deploy = button(page, "Use this build for the active profile", this::confirmDeploy, false);
             bundled = button(page, "Use the bundled server", () -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_USE_BUNDLED)), false);
             page.addView(text("Using the build swaps only the server programs (authserver, worldserver, dbimport and their "
-                + "configuration templates) of the Esteria profile. Its database, world, maps and settings stay as they are, and the "
-                + "bundled programs stay installed, so going back is instant.", 13, MUTED));
+                + "configuration templates) of the active profile, which must be made from the Esteria custom template. Each profile "
+                + "keeps its own choice. Its database, world, maps and settings stay as they are, and the bundled programs stay "
+                + "installed, so going back is instant.", 13, MUTED));
         }
         serviceStatus = text("", 13, MUTED);
         page.addView(serviceStatus);
@@ -325,7 +326,8 @@ public final class BuildActivity extends Activity {
     private void confirmDeploy() {
         if (kit == null) return;
         new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Use this build?")
-            .setMessage("The Esteria profile will start the authserver, worldserver and dbimport built on this device, from the "
+            .setMessage("The active profile (Esteria custom template) will start the authserver, worldserver and dbimport built on "
+                + "this device, from the "
                 + "same server commit (" + kit.shortCommit() + ") as its bundled ones. The database, world and settings are not "
                 + "changed. You can go back to the bundled server at any time.")
             .setPositiveButton("Use this build", (dialog, which) -> operation(new Intent(this, SessionService.class)

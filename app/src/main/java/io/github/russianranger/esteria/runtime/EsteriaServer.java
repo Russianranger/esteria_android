@@ -76,9 +76,21 @@ public final class EsteriaServer {
         return generation;
     }
 
-    /** Terrain of the stock profile's prepared world, read where the stock profile is parked. */
+    /**
+     * Terrain of a Stock 3.3.5a profile's prepared world, read where that profile is parked: the first
+     * named profile made from the stock template (in slot order) whose prepared world is complete.
+     */
     public static Path parkedStockTerrain(Path root) throws IOException {
-        Path store = root.resolve("profiles/stock-3.3.5a/server-data-work/server-data");
+        for (io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile :
+                new io.github.russianranger.esteria.core.profile.ProfileRegistry(root).list()) {
+            if (!profile.template().isStock()) continue;
+            Path data = stockTerrain(root.resolve("profiles").resolve(profile.slot).resolve("server-data-work/server-data"));
+            if (data != null) return data;
+        }
+        return null;
+    }
+
+    private static Path stockTerrain(Path store) throws IOException {
         Path current = store.resolve("current");
         if (!EsteriaProfileSetup.regular(current) || Files.size(current) != 65) return null;
         String key = new String(Files.readAllBytes(current), StandardCharsets.US_ASCII).trim();
@@ -89,7 +101,7 @@ public final class EsteriaServer {
         return data;
     }
 
-    /** The stock profile's prepared world generation (its data and receipt), read where that profile is parked. */
+    /** A Stock 3.3.5a profile's prepared world generation (its data and receipt), read where that profile is parked. */
     public static Path parkedStockGeneration(Path root) throws IOException {
         Path data = parkedStockTerrain(root);
         return data == null || !EsteriaProfileSetup.regular(data.getParent().resolve("receipt.json")) ? null : data.getParent();

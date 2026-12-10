@@ -34,7 +34,10 @@ import java.util.List;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
-    private static final int BASE = 10, OVERLAY = 11, EXPORT = 12, BASE_FOLDER = 13, OVERLAY_FOLDER = 14, LINK_FOLDER = 15, TERRAIN_ARCHIVE = 16;
+    private static final int BASE = 10, OVERLAY = 11, EXPORT = 12, BASE_FOLDER = 13, OVERLAY_FOLDER = 14, LINK_FOLDER = 15, TERRAIN_ARCHIVE = 16,
+        PROFILE_TEMPLATE_EXPORT = 17, PROFILE_TEMPLATE_IMPORT = 18;
+    /** The profile whose template the document picker is saving. */
+    private String templateExportSlot;
     // Set while the person is in Android's All files access screen for a folder link.
     private boolean linkAfterAccess;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -81,9 +84,10 @@ public final class MainActivity extends Activity {
                 trimStorage.setEnabled(service.storageTrimAvailable());
                 if(!android.text.TextUtils.equals(storageSummary.getText(),service.storageStatus()))storageSummary.setText(service.storageStatus());
                 io.github.russianranger.esteria.core.profile.ServerProfile profile=service.activeProfile();
-                String profileText="Server profile: "+profile.label+" · "+profile.summary;
+                io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=service.activeNamedProfile();
+                String profileText="Profile: "+(named==null?profile.label:named.name+" · "+profile.label)+" · "+profile.summary;
                 if(!android.text.TextUtils.equals(profileLabel.getText(),profileText))profileLabel.setText(profileText);
-                launcher.showRealm("Local realm   ·   "+profile.label,realmDetails(profile,service.clientFiles()));
+                launcher.showRealm("Local realm   ·   "+(named==null?profile.label:named.name),realmDetails(profile,service.clientFiles()));
                 for(View view:esteriaOnly)view.setVisibility(profile.isStock()?View.GONE:View.VISIBLE);
                 cancel.setEnabled(service.busy());
                 cancel.setVisibility(service.busy()?View.VISIBLE:View.GONE);
@@ -118,8 +122,8 @@ public final class MainActivity extends Activity {
         launcher = new RealmLauncher(this,savedState==null?0:savedState.getInt("realmPage",0));
         linkAfterAccess = savedState != null && savedState.getBoolean("linkAfterAccess", false);
         LinearLayout layout = launcher.setup;
-        profileLabel=text("Server profile: …",15,RealmLauncher.GOLD);layout.addView(profileLabel);
-        button(layout,"Switch server profile",this::chooseProfile);
+        profileLabel=text("Profile: …",15,RealmLauncher.GOLD);layout.addView(profileLabel);
+        button(layout,"Profiles · switch, add, rename",this::chooseProfile);
         layout.addView(text("Each profile has its own client, database, world and settings. Switching keeps the other profile exactly as it was.",13,Color.rgb(145,163,177)));
         layout.addView(text("Import your 3.3.5a client folder or ZIP (a custom client with its own executable is fine), or link a client folder on an SD card to use it where it is. Then prepare the local world.",15,RealmLauncher.PAPER));
         button(layout, "Import client folder", () -> chooseFolder(BASE_FOLDER));
@@ -593,31 +597,123 @@ public final class MainActivity extends Activity {
         } else if (request == EXPORT) operation(new Intent(this, SessionService.class).setAction(SessionService.EXPORT).setData(uri));
         else if (request == TERRAIN_ARCHIVE) operation(new Intent(this, SessionService.class).setAction(SessionService.ESTERIA_MAPS)
                 .putExtra(SessionService.MAP_SOURCE,"archive").setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        else if (request == PROFILE_TEMPLATE_EXPORT && templateExportSlot != null) operation(new Intent(this, SessionService.class)
+                .setAction(SessionService.EXPORT_PROFILE_TEMPLATE).putExtra(SessionService.PROFILE_ID, templateExportSlot).setData(uri)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+        else if (request == PROFILE_TEMPLATE_IMPORT) operation(new Intent(this, SessionService.class)
+                .setAction(SessionService.IMPORT_PROFILE_TEMPLATE).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
     }
     private void chooseTerrainArchive() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE);
         startActivityForResult(intent, TERRAIN_ARCHIVE);
     }
+    /** Named profiles (up to five): switch, add from a template or a template file, rename, export, remove an empty one. */
     private void chooseProfile() {
         if(service==null)return;
-        java.util.List<io.github.russianranger.esteria.core.profile.ServerProfile> all=io.github.russianranger.esteria.core.profile.ServerProfile.ALL;
-        String[] labels=new String[all.size()];
-        for(int i=0;i<labels.length;i++) {
-            io.github.russianranger.esteria.core.profile.ServerProfile profile=all.get(i);
-            boolean included=profile.isStock()||BuildConfig.ESTERIA_PROFILE_PACKAGED;
-            labels[i]=profile.label+(profile==service.activeProfile()?" (active)":"")+(included?"":" · not included in this build");
+        java.util.List<io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile> all=service.namedProfiles();
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile active=service.activeNamedProfile();
+        java.util.List<String> labels=new java.util.ArrayList<>();
+        for(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile:all) {
+            boolean included=profile.template().isStock()||BuildConfig.ESTERIA_PROFILE_PACKAGED;
+            labels.add(profile.name+" · "+profile.template().label+(active!=null&&profile.slot.equals(active.slot)?"  (active)":"")
+                +(included?"":" · not included in this build"));
         }
-        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Choose a server profile")
-            .setItems(labels,(dialog,index)->{
-                io.github.russianranger.esteria.core.profile.ServerProfile target=all.get(index);
-                if(service==null||target==service.activeProfile())return;
-                if(!service.profileSwitchAvailable()){android.widget.Toast.makeText(this,"Stop the game and any preparation first.",android.widget.Toast.LENGTH_LONG).show();return;}
-                new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Switch to "+target.label+"?")
-                    .setMessage(target.summary+".\n\nThe current profile's client link, database, world and settings are set aside, unchanged, and come back when you switch back. Nothing is deleted.")
-                    .setPositiveButton("Switch",(confirm,which)->operation(new Intent(this,SessionService.class)
-                        .setAction(SessionService.SWITCH_PROFILE).putExtra(SessionService.PROFILE_ID,target.id)))
-                    .setNegativeButton("Cancel",null).show();
+        int listed=labels.size();
+        boolean room=all.size()<io.github.russianranger.esteria.core.profile.ProfileRegistry.SLOTS.size();
+        if(room){labels.add("+  Add a profile…");labels.add("+  Add a profile from a template file…");}
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog)
+            .setTitle("Profiles · "+all.size()+" of "+io.github.russianranger.esteria.core.profile.ProfileRegistry.SLOTS.size())
+            .setItems(labels.toArray(new String[0]),(dialog,index)->{
+                if(index<listed)profileActions(all.get(index));
+                else if(index==listed)addProfile();
+                else chooseProfileTemplateFile();
+            }).setNegativeButton("Close",null).show();
+    }
+    private void profileActions(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile) {
+        if(service==null)return;
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile active=service.activeNamedProfile();
+        boolean isActive=active!=null&&active.slot.equals(profile.slot), files=service.profileHasFiles(profile.slot);
+        java.util.List<String> labels=new java.util.ArrayList<>();
+        java.util.List<Runnable> actions=new java.util.ArrayList<>();
+        if(!isActive){labels.add("Switch to this profile");actions.add(()->switchTo(profile));}
+        labels.add("Rename…");actions.add(()->renameProfile(profile));
+        labels.add("Export template…");actions.add(()->exportProfileTemplate(profile));
+        if(!isActive&&!files){labels.add("Remove (it keeps no files)");actions.add(()->removeProfile(profile));}
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle(profile.name)
+            .setItems(labels.toArray(new String[0]),(dialog,index)->actions.get(index).run())
+            .setNegativeButton("Back",(dialog,which)->chooseProfile()).show();
+    }
+    private void switchTo(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile target) {
+        if(service==null)return;
+        if(!service.profileSwitchAvailable()){android.widget.Toast.makeText(this,"Stop the game and any preparation first.",android.widget.Toast.LENGTH_LONG).show();return;}
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Switch to "+target.name+"?")
+            .setMessage(target.template().label+": "+target.template().summary+".\n\nThe current profile's client link, database, world and "
+                +"settings are set aside, unchanged, and come back when you switch back. Nothing is copied or deleted.")
+            .setPositiveButton("Switch",(confirm,which)->operation(new Intent(this,SessionService.class)
+                .setAction(SessionService.SWITCH_PROFILE).putExtra(SessionService.PROFILE_ID,target.slot)))
+            .setNegativeButton("Cancel",null).show();
+    }
+    private android.widget.EditText nameField(String preset) {
+        android.widget.EditText field=new android.widget.EditText(this);
+        field.setSingleLine(true);
+        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(
+            2*io.github.russianranger.esteria.core.profile.ProfileRegistry.MAX_NAME_CODE_POINTS)});
+        field.setHint("Profile name (1 to "+io.github.russianranger.esteria.core.profile.ProfileRegistry.MAX_NAME_CODE_POINTS+" characters)");
+        if(preset!=null){field.setText(preset);field.setSelection(preset.length());}
+        return field;
+    }
+    private void addProfile() {
+        if(service==null)return;
+        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(18),dp(8),dp(18),0);
+        android.widget.EditText name=nameField(null);form.addView(name);
+        form.addView(text("Server template",13,RealmLauncher.GOLD));
+        android.widget.RadioGroup templates=new android.widget.RadioGroup(this);
+        java.util.List<io.github.russianranger.esteria.core.profile.ServerProfile> offered=new java.util.ArrayList<>();
+        for(io.github.russianranger.esteria.core.profile.ServerProfile template:io.github.russianranger.esteria.core.profile.ServerProfile.ALL) {
+            if(!template.isStock()&&!BuildConfig.ESTERIA_PROFILE_PACKAGED)continue;
+            android.widget.RadioButton option=new android.widget.RadioButton(this);
+            option.setId(View.generateViewId());option.setText(template.label+" · "+template.summary);
+            templates.addView(option);offered.add(template);
+            if(offered.size()==1)templates.check(option.getId());
+        }
+        form.addView(templates);
+        form.addView(text("A new profile has its own client, database, world and settings, all empty until you set it up.",12,RealmLauncher.PAPER));
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Add a profile").setView(form)
+            .setPositiveButton("Add",(dialog,which)->{
+                int checked=templates.indexOfChild(templates.findViewById(templates.getCheckedRadioButtonId()));
+                if(checked<0||checked>=offered.size())return;
+                operation(new Intent(this,SessionService.class).setAction(SessionService.CREATE_PROFILE)
+                    .putExtra(SessionService.PROFILE_NAME,name.getText().toString())
+                    .putExtra(SessionService.PROFILE_FAMILY,offered.get(checked).id));
             }).setNegativeButton("Cancel",null).show();
+    }
+    private void renameProfile(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile) {
+        android.widget.EditText name=nameField(profile.name);
+        LinearLayout form=new LinearLayout(this);form.setPadding(dp(18),dp(8),dp(18),0);form.addView(name,new LinearLayout.LayoutParams(-1,-2));
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Rename "+profile.name).setView(form)
+            .setPositiveButton("Rename",(dialog,which)->operation(new Intent(this,SessionService.class)
+                .setAction(SessionService.RENAME_PROFILE).putExtra(SessionService.PROFILE_ID,profile.slot)
+                .putExtra(SessionService.PROFILE_NAME,name.getText().toString())))
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void removeProfile(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile) {
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Remove "+profile.name+"?")
+            .setMessage("It keeps no files, so nothing is deleted but its name and slot. Profiles with files can be removed once backups exist.")
+            .setPositiveButton("Remove",(dialog,which)->operation(new Intent(this,SessionService.class)
+                .setAction(SessionService.REMOVE_PROFILE).putExtra(SessionService.PROFILE_ID,profile.slot)))
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void exportProfileTemplate(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile) {
+        templateExportSlot=profile.slot;
+        String file=profile.name.replaceAll("[^A-Za-z0-9._-]+","-").replaceAll("^-+|-+$","");
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+            .putExtra(Intent.EXTRA_TITLE,(file.isEmpty()?"profile":file)+".azerrothmulti-profile.json");
+        startActivityForResult(intent,PROFILE_TEMPLATE_EXPORT);
+    }
+    private void chooseProfileTemplateFile() {
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/json","text/plain","application/octet-stream"});
+        startActivityForResult(intent,PROFILE_TEMPLATE_IMPORT);
     }
     private void reviewDecision(String action) {
         String digest=displayedUiDigest;

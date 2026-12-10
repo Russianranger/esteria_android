@@ -100,6 +100,14 @@ public final class SessionService extends Service {
     static final String ACCEPT_UI = "io.github.russianranger.esteria.ACCEPT_UI";
     static final String KEEP_UI = "io.github.russianranger.esteria.KEEP_UI";
     static final String SWITCH_PROFILE = "io.github.russianranger.esteria.SWITCH_PROFILE";
+    /** Named profiles (AzeRRothMulti): create from a template, rename, remove an empty one, export or import a template file. */
+    static final String CREATE_PROFILE = "io.github.russianranger.esteria.CREATE_PROFILE";
+    static final String RENAME_PROFILE = "io.github.russianranger.esteria.RENAME_PROFILE";
+    static final String REMOVE_PROFILE = "io.github.russianranger.esteria.REMOVE_PROFILE";
+    static final String EXPORT_PROFILE_TEMPLATE = "io.github.russianranger.esteria.EXPORT_PROFILE_TEMPLATE";
+    static final String IMPORT_PROFILE_TEMPLATE = "io.github.russianranger.esteria.IMPORT_PROFILE_TEMPLATE";
+    static final String PROFILE_NAME = "profileName";
+    static final String PROFILE_FAMILY = "profileFamily";
     static final String ESTERIA_MAPS = "io.github.russianranger.esteria.ESTERIA_MAPS";
     static final String ESTERIA_SERVER_TEST = "io.github.russianranger.esteria.ESTERIA_SERVER_TEST";
     /** On-device server builds (AzeRRothMulti): import or export a build kit, build, or start a build over. */
@@ -158,6 +166,8 @@ public final class SessionService extends Service {
     private volatile io.github.russianranger.esteria.core.profile.ProfileStore profiles;
     private volatile io.github.russianranger.esteria.core.profile.ServerProfile activeProfile=
         io.github.russianranger.esteria.core.profile.ServerProfile.STOCK;
+    /** The active named profile (slot, name); activeProfile is its server template. */
+    private volatile io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile activeNamed;
     private volatile String profileStatus="";
     private volatile GamePresentationPanel.SessionEvents gameEvents;
     private volatile boolean lastRecoveryRequired,lastClientExitAcknowledged;
@@ -187,6 +197,18 @@ public final class SessionService extends Service {
     }
     boolean busy() { return busy.get(); }
     io.github.russianranger.esteria.core.profile.ServerProfile activeProfile() { return activeProfile; }
+    io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile activeNamedProfile() { return activeNamed; }
+    /** The named profiles as stored (the service adopted older storage when it started). */
+    java.util.List<io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile> namedProfiles() {
+        io.github.russianranger.esteria.core.profile.ProfileStore store=profiles;
+        if(store==null)return java.util.Collections.emptyList();
+        try{return store.registry().list();}catch(IOException unreadable){return java.util.Collections.emptyList();}
+    }
+    /** True when the profile keeps files (its live state while active, its parked folder otherwise). */
+    boolean profileHasFiles(String slot) {
+        io.github.russianranger.esteria.core.profile.ProfileStore store=profiles;
+        try{return store!=null&&store.hasFiles(slot);}catch(IOException unreadable){return true;}
+    }
     /** "linked folder", "imported" or "no client yet" for the active profile; empty before storage is read. */
     String clientFiles() { return clientFiles; }
     String profileStatus() { return profileStatus; }
@@ -206,7 +228,8 @@ public final class SessionService extends Service {
             root = getFilesDir().getCanonicalFile().toPath();
             // Finish an interrupted profile switch before anything reads or creates profile state.
             profiles=new io.github.russianranger.esteria.core.profile.ProfileStore(root);
-            activeProfile=profiles.active();
+            activeNamed=profiles.activeProfile();
+            activeProfile=activeNamed.template();
             ContentProfile.select(activeProfile.id);
             Files.createDirectories(root.resolve("state/logs"));
             lastImport = new ImportDiagnostics(root.resolve("state/import-last.properties"));
@@ -437,6 +460,11 @@ public final class SessionService extends Service {
                 else if (ACCEPT_UI.equals(intent.getAction())) acceptUiReview(intent.getStringExtra(UI_REVIEW_DIGEST));
                 else if (KEEP_UI.equals(intent.getAction())) keepCurrentUi(intent.getStringExtra(UI_REVIEW_DIGEST));
                 else if (SWITCH_PROFILE.equals(intent.getAction())) switchProfile(intent.getStringExtra(PROFILE_ID));
+                else if (CREATE_PROFILE.equals(intent.getAction())) createProfile(intent.getStringExtra(PROFILE_NAME),intent.getStringExtra(PROFILE_FAMILY));
+                else if (RENAME_PROFILE.equals(intent.getAction())) renameProfile(intent.getStringExtra(PROFILE_ID),intent.getStringExtra(PROFILE_NAME));
+                else if (REMOVE_PROFILE.equals(intent.getAction())) removeProfile(intent.getStringExtra(PROFILE_ID));
+                else if (EXPORT_PROFILE_TEMPLATE.equals(intent.getAction())) exportProfileTemplate(intent.getStringExtra(PROFILE_ID),intent.getData());
+                else if (IMPORT_PROFILE_TEMPLATE.equals(intent.getAction())) importProfileTemplate(intent.getData(),intent.getStringExtra(PROFILE_NAME));
                 else if (ESTERIA_MAPS.equals(intent.getAction())) installEsteriaMaps(intent.getStringExtra(MAP_SOURCE),intent.getData(),intent.getStringExtra(WORLD_LOCALE));
                 else if (ESTERIA_SERVER_TEST.equals(intent.getAction())) testEsteriaServers();
                 else if (BUILD_KIT_IMPORT.equals(intent.getAction())) importBuildKit(intent.getStringExtra(KIT_ID),intent.getData());
@@ -1054,31 +1082,108 @@ public final class SessionService extends Service {
         log("UI review dismissed; existing UI pointer preserved");
     }
     /** Parks this profile's private state and restores the other's; nothing is copied or deleted. */
-    private void switchProfile(String id) throws IOException {
-        io.github.russianranger.esteria.core.profile.ServerProfile target=io.github.russianranger.esteria.core.profile.ServerProfile.byId(id);
-        if(target==activeProfile){status=target.label+" is already the active profile.";return;}
+    private void switchProfile(String slot) throws IOException {
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile target=profiles.registry().get(slot);
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile from=activeNamed;
+        if(from!=null&&target.slot.equals(from.slot)){status=target.name+" is already the active profile.";return;}
+        if(target.template().isStock()==false&&!EsteriaProfileSetup.packaged())
+            throw new IOException("This build does not include the Esteria custom template that "+target.name+" uses.");
         android.content.SharedPreferences session=getSharedPreferences("session",MODE_PRIVATE);
         if(session.getBoolean("lastRecoveryRequired",false))
             throw new IOException("The last local session needs its recovery checks first. Start the current profile once, then switch.");
-        status="Switching to "+target.label+"…";
-        io.github.russianranger.esteria.core.profile.ServerProfile from=activeProfile;
+        status="Switching to "+target.name+"…";
+        // The outgoing profile's own choices (its client language) are kept in its state and parked with it.
+        saveProfilePreferences();
         // busy is held by this operation; the guard rechecks every other owner.
-        profiles.activate(target,()->{
+        profiles.activate(target.slot,()->{
             if(game!=null||worldSetup!=null||stockSetup!=null||graphicsProbe!=null||exporting.get())
                 throw new IOException("Stop the game, preparation and support export before switching profiles");
         });
-        activeProfile=target;ContentProfile.select(target.id);
+        activeNamed=target;activeProfile=target.template();ContentProfile.select(activeProfile.id);
+        restoreProfilePreferences();
         Files.createDirectories(root.resolve("state/logs"));
         lastImport=new ImportDiagnostics(root.resolve("state/import-last.properties"));
         lastPreparation=new WorldPreparationDiagnostics(root.resolve("state/world-preparation-last.properties"));
         preparedWorld=null;pendingUiReview=null;
         session.edit().remove("lastSessionMemory").remove("lastSessionThermal").remove("lastSessionObservations")
             .remove("liveSessionMemory").remove("interruptedSessionMemory").putBoolean("lastClientExitAcknowledged",false).commit();
-        log("Profile switched from="+from.id+" to="+target.id+" parked="+profiles.parked(from));
+        String fromSlot=from==null?"?":from.slot;
+        log("Profile switched from="+fromSlot+" to="+target.slot+" template="+activeProfile.id+" parked="+profiles.parked(fromSlot.equals("?")?target.slot:fromSlot));
         Path current=refreshLinkedClient();
-        status=target.label+" is active. "+from.label+" is kept as it was and returns when you switch back."+
+        status=target.name+" is active ("+activeProfile.label+")."+(from==null?"":" "+from.name+" is kept as it was and returns when you switch back.")+
             (current==null?" This profile has no client yet: open Setup to link or import one.":"");
         profileStatus=status;
+    }
+    /** The profile's own choices, kept in its state so they park and return with it: the client language. */
+    private static final String PROFILE_PREFERENCES="state/profile-preferences.properties";
+    private void saveProfilePreferences() throws IOException {
+        java.util.Properties values=new java.util.Properties();
+        String locale=getSharedPreferences("world",MODE_PRIVATE).getString("locale",null);
+        if(locale!=null&&locale.matches("[a-z]{2}[A-Z]{2}"))values.setProperty("world.locale",locale);
+        Path file=root.resolve(PROFILE_PREFERENCES);
+        Files.createDirectories(file.getParent());
+        Path temporary=file.resolveSibling("profile-preferences.properties.new");
+        try(java.io.OutputStream output=Files.newOutputStream(temporary)){values.store(output,"AzeRRothMulti profile choices");}
+        Files.move(temporary,file,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+    private void restoreProfilePreferences() {
+        java.util.Properties values=new java.util.Properties();
+        Path file=root.resolve(PROFILE_PREFERENCES);
+        if(Files.isRegularFile(file,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try(java.io.InputStream input=Files.newInputStream(file)){values.load(input);}
+            catch(IOException|IllegalArgumentException unreadable){values.clear();}
+        }
+        String locale=values.getProperty("world.locale");
+        android.content.SharedPreferences.Editor world=getSharedPreferences("world",MODE_PRIVATE).edit();
+        if(locale!=null&&locale.matches("[a-z]{2}[A-Z]{2}"))world.putString("locale",locale);else world.remove("locale");
+        world.commit();
+    }
+    private void createProfile(String name,String family) throws IOException {
+        io.github.russianranger.esteria.core.profile.ServerProfile template=io.github.russianranger.esteria.core.profile.ServerProfile.byId(family);
+        if(!template.isStock()&&!EsteriaProfileSetup.packaged())throw new IOException("This build does not include the Esteria custom template.");
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile created=profiles.create(name,template.id,
+            template.isStock()?io.github.russianranger.esteria.core.profile.ProfileRegistry.STOCK_CLIENT:io.github.russianranger.esteria.core.profile.ProfileRegistry.ESTERIA_CLIENT);
+        log("Profile created slot="+created.slot+" template="+created.family);
+        status=created.name+" was created from the "+template.label+" template. Switch to it to set it up; it starts with its own empty client, database and settings.";
+        profileStatus=status;
+    }
+    private void renameProfile(String slot,String name) throws IOException {
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile renamed=profiles.rename(slot,name);
+        if(activeNamed!=null&&activeNamed.slot.equals(slot))activeNamed=renamed;
+        log("Profile renamed slot="+slot);
+        status="The profile is now called "+renamed.name+".";
+        profileStatus=status;
+    }
+    private void removeProfile(String slot) throws IOException {
+        String name=profiles.registry().get(slot).name;
+        profiles.remove(slot,()->{
+            if(game!=null||worldSetup!=null||stockSetup!=null||graphicsProbe!=null||exporting.get())
+                throw new IOException("Stop the game, preparation and support export first");
+        });
+        log("Profile removed slot="+slot);
+        status=name+" was removed; it kept no files.";
+        profileStatus=status;
+    }
+    /** The profile's public settings as a small JSON file (the same format as Trasc's world templates). */
+    private void exportProfileTemplate(String slot,android.net.Uri uri) throws IOException {
+        if(uri==null)throw new IOException("Choose where to save the profile template");
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile=profiles.registry().get(slot);
+        byte[] bytes=io.github.russianranger.esteria.core.profile.ProfileRegistry.templateJson(profile).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try(java.io.OutputStream output=getContentResolver().openOutputStream(uri,"wt")){
+            if(output==null)throw new IOException("Cannot write the profile template there");
+            output.write(bytes);
+        }
+        status="Saved the template of "+profile.name+" (its name, template and client; no files or passwords).";
+        profileStatus=status;
+    }
+    private void importProfileTemplate(android.net.Uri uri,String name) throws IOException {
+        if(uri==null)throw new IOException("Choose a profile template file");
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Template template;
+        try(java.io.InputStream input=getContentResolver().openInputStream(uri)){
+            template=io.github.russianranger.esteria.core.profile.ProfileRegistry.readTemplate(input);
+        }
+        String chosen=name!=null&&!name.trim().isEmpty()?name.trim():template.name;
+        createProfile(chosen,template.family);
     }
     private EsteriaProfileSetup esteriaProfile() throws IOException {
         if(!EsteriaProfileSetup.packaged())
@@ -1125,7 +1230,7 @@ public final class SessionService extends Service {
         Path terrain=null,zip=null;
         if("stock".equals(source)) {
             terrain=EsteriaServer.parkedStockTerrain(root);
-            if(terrain==null)throw new IOException("Stock 3.3.5a has no prepared world on this device. Prepare it in the stock profile, or install maps from Data.zip.");
+            if(terrain==null)throw new IOException("No Stock 3.3.5a profile has a prepared world on this device. Prepare one in a profile made from the Stock 3.3.5a template, or install maps from Data.zip.");
             status="Copying terrain from the Stock 3.3.5a world (no download) and adding the Esteria DBCs…";
         } else if("archive".equals(source)&&archive!=null) {
             Path staging=EsteriaServer.terrainImport(root);
@@ -1296,6 +1401,8 @@ public final class SessionService extends Service {
     /** The Esteria profile's server programs from the build on this device; the bundled ones stay installed. */
     private void deployBuild(String kitId)throws IOException {
         io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        if(activeProfile.isStock())
+            throw new IOException("This build is the Esteria custom server: switch to a profile made from the Esteria custom template first.");
         EsteriaProfileSetup profile=esteriaProfile();
         Path bundled=profile.current(EsteriaProfileSetup.Component.PROGRAMS);
         if(bundled==null)throw new IOException("Prepare the Esteria server first (Esteria profile → Setup → Prepare)");
@@ -1304,7 +1411,7 @@ public final class SessionService extends Service {
     }
     private void useBundledServer()throws IOException {
         io.github.russianranger.esteria.serverbuild.ServerBuild.useBundled(root);
-        status="The Esteria profile runs the bundled server again.";
+        status=(activeNamed==null?"This profile":activeNamed.name)+" runs the bundled server again.";
         log("Server build override removed");
     }
     /** The same sample of objects at 1, 2, 3 and 4 workers (or as many as there are cores): time and memory. */
@@ -1760,6 +1867,14 @@ public final class SessionService extends Service {
         String layout=clientLayout();
         if(layout!=null)facts.put("client.layout",layout);
         facts.put("content.label",profile==null?ContentProfile.LABEL:profile.label);
+        // Named profiles by slot and template (names are the owner's own labels and stay out of bundles).
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=activeNamed;
+        facts.put("profiles.active",named==null?"unknown":named.slot);
+        StringBuilder registered=new StringBuilder();
+        for(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile item:namedProfiles())
+            registered.append(registered.length()==0?"":",").append(item.slot).append(':').append(item.family)
+                .append(profileHasFiles(item.slot)?":files":":empty");
+        facts.put("profiles.registered",registered.toString());
         if(profile!=null&&!profile.isStock()) {
             facts.put("buildPin.esteriaServer",BuildConfig.ESTERIA_SERVER_REVISION);
             facts.put("buildPin.esteriaClient",BuildConfig.ESTERIA_CLIENT_REVISION);

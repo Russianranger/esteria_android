@@ -148,3 +148,37 @@ finishes is not gameplay evidence.
 
 Still open in Phase 1: the device run itself (import, build, measure on the Thor) and the
 comparison with Trasc's build on the same device.
+
+## Phase 2: named profiles (in progress)
+
+Aligned with Trasc's named worlds (TRASC Android 0.10.0): profiles are made from templates,
+each keeps its own files, and a template travels as a small JSON file.
+
+- **Profiles and templates** (`core/.../profile/ProfileRegistry`): up to five named profiles in
+  fixed slots p1 to p5 (a slot never changes with the name). Each records its name (1 to 40
+  characters, one line, unique), a stable identity, the server template it was made from (Stock
+  3.3.5a or Esteria custom, the two former fixed profiles), its client, and a repository and
+  revision (empty for these templates, which build the app's pinned sources; later phases add
+  templates that name an exact commit, never a branch). Stored in `named-profiles.properties`
+  with Trasc's keys (`pN.name`, `pN.uuid`, `pN.family`, `pN.client`, `pN.repo`, `pN.ref`).
+- **Switching** (`ProfileStore`): unchanged mechanism, now by slot. The active profile's state
+  stays at the app's usual paths (so every reader and guard keeps its canonical-storage rules);
+  a switch renames each component of the current profile into `profiles/<slot>/` and the
+  target's back, journaled and crash-safe. Nothing is copied or deleted. This deviates from the
+  plan's wording ("switching moves a pointer"): a rename moves only directory entries, never
+  data, and keeping the active state at fixed paths avoids changing every path in the app.
+- **Adoption**: storage from the two-profile launcher (v1 to v3) is adopted once at the first
+  start: Stock 3.3.5a becomes p1 and Esteria custom p2, their parked folders are renamed to the
+  slots, an interrupted switch of the old launcher is finished first, and the selection is
+  rewritten last so an interrupted adoption runs again. A fresh install starts with the same two.
+- **Profile choices**: the client language follows the profile (kept in its state, parked with
+  it). A server built on the device is used per profile: "Use this build" copies it into the
+  active profile's state (`state/built-server/`), so each profile keeps its own choice.
+- **Screen**: Profiles · switch, add (name and template), add from a template file, rename,
+  export template, remove (only an inactive profile that keeps no files; removing one with files
+  waits for Phase 5's backups so nothing is lost by accident).
+- **Templates**: `{"version": 1, "name", "family", "client"[, "repo", "ref"]}`, the same shape as
+  Trasc's world templates; public settings only (no files, accounts or passwords), at most 16 KiB,
+  strict UTF-8 JSON, unknown fields refused.
+- Support bundles list the profiles by slot and template (names are the owner's labels and stay
+  out), and which keep files.

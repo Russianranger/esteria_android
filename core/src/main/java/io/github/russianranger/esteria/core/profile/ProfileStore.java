@@ -21,15 +21,20 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Which server profile is active, and a crash-safe switch between them.
+ * Which named profile is active, and a crash-safe switch between them.
  *
- * The active profile's private state stays at the app's usual paths, so every reader and
+ * <p>The active profile's private state stays at the app's usual paths, so every reader and
  * guard keeps its canonical-storage rules. Switching parks each component of the current
- * profile under {@code profiles/<id>/} with one rename, then moves the target's parked
- * components back. Nothing is copied or deleted. A journal records the phase; an
- * interrupted switch is finished from that phase before anything else reads the storage.
- * A component found at both a live and a parked path is never merged or overwritten: the
- * switch stops and both copies stay for review.
+ * profile under {@code profiles/<slot>/} with one rename, then moves the target's parked
+ * components back. Nothing is copied or deleted. A journal records the phase; an interrupted
+ * switch is finished from that phase before anything else reads the storage. A component found
+ * at both a live and a parked path is never merged or overwritten: the switch stops and both
+ * copies stay for review.
+ *
+ * <p>Profiles are the {@link ProfileRegistry}'s named slots p1 to p5. Storage from the two-profile
+ * launcher (selection format 1, parking by template id) is adopted once, before anything else:
+ * Stock 3.3.5a becomes p1 and Esteria custom p2, their parked folders are renamed to the slots,
+ * and the selection is rewritten last, so an interrupted adoption simply runs again.
  */
 public final class ProfileStore {
     public interface Guard { void requireIdle() throws IOException; }
@@ -44,10 +49,14 @@ public final class ProfileStore {
             "runtimes/server-programs-arm64", "runtimes/server-content-arm64", "runtimes/server-extractors-arm64",
             "runtimes/server-data-tools-arm64", "runtimes/client-arm64"));
     private static final Set<String> JOURNAL_KEYS = new TreeSet<>(Arrays.asList("format", "from", "to", "phase"));
+    private static final Set<String> SELECTION_KEYS = new TreeSet<>(Arrays.asList("format", "active"));
+    /** The two-profile launcher's parking names and the slots they become. */
+    private static final String[][] ADOPTED = {{ServerProfile.STOCK.id, "p1"}, {ServerProfile.ESTERIA.id, "p2"}};
     private static final int MAX_SMALL_FILE = 4096;
 
     private final Path root;
     private final Hook hook;
+    private final ProfileRegistry registry;
 
     public ProfileStore(Path root) throws IOException { this(root, (phase, component) -> { }); }
 
@@ -55,105 +64,225 @@ public final class ProfileStore {
         if (root == null || !root.isAbsolute() || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) ||
                 !root.toRealPath().equals(root)) throw new IOException("Canonical private storage required for profiles");
         this.root = root; this.hook = hook;
+        this.registry = new ProfileRegistry(root);
     }
 
-    /** The active profile; finishes an interrupted switch first. Stock when nothing was ever selected. */
-    public synchronized ServerProfile active() throws IOException {
+    /** The registry as stored now (read-only use; {@link #list()} and the operations below adopt older storage first). */
+    public ProfileRegistry registry() { return registry; }
+
+    /** Every named profile, after finishing an interrupted switch and adopting older storage. */
+    public synchronized List<ProfileRegistry.Profile> list() throws IOException {
         recover();
-        return selected();
+        return registry.list();
     }
+
+    public synchronized ProfileRegistry.Profile rename(String slot, String name) throws IOException {
+        recover();
+        return registry.rename(slot, name);
+    }
+
+    /** The active named profile; finishes an interrupted switch (and adopts older storage) first. */
+    public synchronized ProfileRegistry.Profile activeProfile() throws IOException {
+        recover();
+        return registry.get(selectedSlot());
+    }
+
+    /** The active profile's server template. */
+    public synchronized ServerProfile active() throws IOException { return activeProfile().template(); }
 
     /**
-     * The active profile for a reader outside the session service, such as a settings screen: it
-     * never moves anything, so it refuses while a switch journal waits for recover().
+     * The active profile's template for a reader outside the session service, such as a settings
+     * screen: it never moves anything, so it refuses while a switch journal waits for recover().
+     * Storage the session service has not adopted yet reads as its older selection.
      */
     public synchronized ServerProfile peek() throws IOException {
         if (exists(root.resolve(JOURNAL))) throw new IOException("A server profile switch is still being finished");
-        return selected();
+        Properties selection = selection();
+        if (selection == null) return ServerProfile.STOCK;
+        if ("1".equals(selection.getProperty("format"))) return ServerProfile.byId(selection.getProperty("active"));
+        return registry.get(selection.getProperty("active")).template();
     }
 
     /** True when a switch journal is present (an interrupted switch that recover() finishes). */
     public synchronized boolean switchPending() { return exists(root.resolve(JOURNAL)); }
 
     /** Components of a profile that are currently parked (empty for the active profile). */
-    public synchronized List<String> parked(ServerProfile profile) {
+    public synchronized List<String> parked(String slot) throws IOException {
+        requireSlot(slot);
         List<String> found = new ArrayList<>();
-        for (String component : COMPONENTS) if (exists(parked(profile, component))) found.add(component);
+        for (String component : COMPONENTS) if (exists(parked(slot, component))) found.add(component);
         return found;
     }
 
-    /** Switches to {@code target}; a no-op when it is already active. */
-    public synchronized ServerProfile activate(ServerProfile target, Guard guard) throws IOException {
-        if (target == null || guard == null) throw new IOException("Profile and idle guard required");
+    /** True when anything is stored for this slot: its live state while active, its parked folder otherwise. */
+    public synchronized boolean hasFiles(String slot) throws IOException {
+        requireSlot(slot);
+        Path folder = root.resolve(PARKING).resolve(slot);
+        if (exists(folder)) {
+            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return true;
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) { if (entries.iterator().hasNext()) return true; }
+        }
+        if (registry.registered(slot) && slot.equals(selectedSlotOrNull()))
+            for (String component : COMPONENTS) if (exists(root.resolve(component))) return true;
+        return false;
+    }
+
+    /** A new named profile in the first slot that is free (no registration and no files). */
+    public synchronized ProfileRegistry.Profile create(String name, String family, String client) throws IOException {
+        recover();
+        return registry.create(name, family, client, "", "", slot -> {
+            try { return hasFiles(slot); } catch (IOException unreadable) { return true; }
+        });
+    }
+
+    /** Forgets an inactive profile that keeps no files (a profile with files needs a backup first). */
+    public synchronized void remove(String slot, Guard guard) throws IOException {
+        if (guard == null) throw new IOException("Idle guard required");
         guard.requireIdle();
         recover();
-        ServerProfile from = selected();
-        if (from == target) return target;
+        ProfileRegistry.Profile profile = registry.get(slot);
+        if (slot.equals(selectedSlot())) throw new IOException(profile.name + " is the active profile; switch to another first");
+        if (hasFiles(slot)) throw new IOException(profile.name + " keeps files (a client, database, world or settings); "
+            + "it can be removed once backups exist, so nothing is lost by accident");
+        registry.remove(slot);
+        Path folder = root.resolve(PARKING).resolve(slot);
+        if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) { Files.delete(folder); sync(folder.getParent()); }
+    }
+
+    /** Switches to the profile in {@code target}; a no-op when it is already active. */
+    public synchronized ProfileRegistry.Profile activate(String target, Guard guard) throws IOException {
+        if (target == null || guard == null) throw new IOException("Profile and idle guard required");
+        requireSlot(target);
+        guard.requireIdle();
+        recover();
+        ProfileRegistry.Profile to = registry.get(target);
+        String from = selectedSlot();
+        if (from.equals(target)) return to;
         for (String component : COMPONENTS) {
             Path live = live(component), parked = parked(from, component);
             requireNotLink(live); requireNotLink(parked); requireNotLink(parked(target, component));
             if (exists(live) && exists(parked))
-                throw new IOException("Parked files for " + from.label + " already exist at " + PARKING + "/" + from.id +
+                throw new IOException("Parked files for " + registry.get(from).name + " already exist at " + PARKING + "/" + from +
                         "/" + component + "; nothing was switched");
         }
-        writeJournal(from, target, "parking");
-        finish(from, target, "parking");
-        return target;
+        writeJournal("2", from, target, "parking");
+        finish(from, target, "parking", "2");
+        return to;
     }
 
-    /** Finishes an interrupted switch from its recorded phase. */
+    /**
+     * Finishes an interrupted switch from its recorded phase, then adopts storage from the
+     * two-profile launcher if this is the first start of this version.
+     */
     public synchronized void recover() throws IOException {
         Path journal = root.resolve(JOURNAL);
-        if (!exists(journal)) return;
-        Properties values = read(journal);
-        if (!values.stringPropertyNames().equals(JOURNAL_KEYS) || !"1".equals(values.getProperty("format")))
-            throw new IOException("Unsupported profile switch journal; nothing was moved");
-        ServerProfile from = ServerProfile.byId(values.getProperty("from")), to = ServerProfile.byId(values.getProperty("to"));
-        String phase = values.getProperty("phase");
-        if (from == to || !Arrays.asList("parking", "restoring").contains(phase))
-            throw new IOException("Invalid profile switch journal; nothing was moved");
-        finish(from, to, phase);
+        if (exists(journal)) {
+            Properties values = read(journal);
+            String format = values.getProperty("format");
+            if (!values.stringPropertyNames().equals(JOURNAL_KEYS) || !("1".equals(format) || "2".equals(format)))
+                throw new IOException("Unsupported profile switch journal; nothing was moved");
+            String from = values.getProperty("from"), to = values.getProperty("to"), phase = values.getProperty("phase");
+            if ("1".equals(format)) { ServerProfile.byId(from); ServerProfile.byId(to); }
+            else { requireSlot(from); requireSlot(to); registry.get(to); }
+            if (from.equals(to) || !Arrays.asList("parking", "restoring").contains(phase))
+                throw new IOException("Invalid profile switch journal; nothing was moved");
+            finish(from, to, phase, format);
+        }
+        adopt();
     }
 
-    private void finish(ServerProfile from, ServerProfile to, String phase) throws IOException {
+    /** Storage from the two-profile launcher (or none yet): register p1 and p2, rename their parking, select last. */
+    private void adopt() throws IOException {
+        Properties selection = selection();
+        if (selection != null && "2".equals(selection.getProperty("format"))) {
+            if (!registry.registered(selection.getProperty("active"))) throw new IOException("The selected profile has no registration");
+            return;
+        }
+        String active = selection == null ? ServerProfile.STOCK.id : selection.getProperty("active");
+        ServerProfile.byId(active);
+        registry.initializeDefaults();
+        for (String[] adopted : ADOPTED) {
+            Path older = root.resolve(PARKING).resolve(adopted[0]), slot = root.resolve(PARKING).resolve(adopted[1]);
+            requireNotLink(older); requireNotLink(slot);
+            if (!exists(older)) continue;
+            if (exists(slot)) {
+                if (!emptyDirectory(slot)) throw new IOException("Both " + PARKING + "/" + adopted[0] + " and " + PARKING + "/" +
+                    adopted[1] + " hold files; nothing was adopted and both are kept for review");
+                Files.delete(slot);
+            }
+            move(older, slot);
+            hook.moved("adopting", adopted[0]);
+        }
+        writeSmall(root.resolve(SELECTION), "format=2\nactive=" + (ServerProfile.ESTERIA.id.equals(active) ? "p2" : "p1") + "\n");
+    }
+
+    private void finish(String from, String to, String phase, String format) throws IOException {
         if (phase.equals("parking")) {
             for (String component : COMPONENTS) {
                 Path live = live(component), parked = parked(from, component);
                 if (!exists(live)) continue;
                 if (exists(parked))
-                    throw new IOException("Both live and parked " + component + " exist for " + from.label +
+                    throw new IOException("Both live and parked " + component + " exist for " + from +
                             "; the switch stopped and both copies are kept");
                 move(live, parked);
                 hook.moved("parking", component);
             }
-            writeJournal(from, to, "restoring");
+            writeJournal(format, from, to, "restoring");
         }
         for (String component : COMPONENTS) {
             Path live = live(component), parked = parked(to, component);
             if (!exists(parked)) continue;
             if (exists(live))
-                throw new IOException("Both live and parked " + component + " exist for " + to.label +
+                throw new IOException("Both live and parked " + component + " exist for " + to +
                         "; the switch stopped and both copies are kept");
             move(parked, live);
             hook.moved("restoring", component);
         }
-        writeSmall(root.resolve(SELECTION), "format=1\nactive=" + to.id + "\n");
+        writeSmall(root.resolve(SELECTION), "format=" + format + "\nactive=" + to + "\n");
         Files.delete(root.resolve(JOURNAL));
         sync(root);
         removeEmptyParking(to);
     }
 
-    private ServerProfile selected() throws IOException {
-        Path selection = root.resolve(SELECTION);
-        if (!exists(selection)) return ServerProfile.STOCK;
-        Properties values = read(selection);
-        if (!values.stringPropertyNames().equals(new TreeSet<>(Arrays.asList("format", "active"))) ||
-                !"1".equals(values.getProperty("format"))) throw new IOException("Unsupported profile selection");
-        return ServerProfile.byId(values.getProperty("active"));
+    /** The selection record, or null when nothing was ever selected. */
+    private Properties selection() throws IOException {
+        Path file = root.resolve(SELECTION);
+        if (!exists(file)) return null;
+        Properties values = read(file);
+        String format = values.getProperty("format");
+        if (!values.stringPropertyNames().equals(SELECTION_KEYS) || !("1".equals(format) || "2".equals(format)))
+            throw new IOException("Unsupported profile selection");
+        return values;
+    }
+
+    private String selectedSlot() throws IOException {
+        Properties values = selection();
+        if (values == null || !"2".equals(values.getProperty("format"))) throw new IOException("Profile storage was not adopted");
+        String slot = values.getProperty("active");
+        requireSlot(slot);
+        return slot;
+    }
+
+    private String selectedSlotOrNull() {
+        try {
+            Properties values = selection();
+            return values != null && "2".equals(values.getProperty("format")) ? values.getProperty("active") : null;
+        } catch (IOException unreadable) {
+            return null;
+        }
+    }
+
+    private static void requireSlot(String slot) throws IOException {
+        if (!ProfileRegistry.SLOTS.contains(slot)) throw new IOException("Unknown profile slot");
     }
 
     private Path live(String component) { return root.resolve(component); }
-    private Path parked(ServerProfile profile, String component) { return root.resolve(PARKING).resolve(profile.id).resolve(component); }
+    private Path parked(String name, String component) { return root.resolve(PARKING).resolve(name).resolve(component); }
+
+    private static boolean emptyDirectory(Path directory) throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return false;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) { return !entries.iterator().hasNext(); }
+    }
 
     private void move(Path from, Path to) throws IOException {
         Path parent = to.getParent();
@@ -176,8 +305,8 @@ public final class ProfileStore {
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Profile parking path is not a directory");
     }
 
-    private void removeEmptyParking(ServerProfile profile) throws IOException {
-        Path base = root.resolve(PARKING).resolve(profile.id);
+    private void removeEmptyParking(String name) throws IOException {
+        Path base = root.resolve(PARKING).resolve(name);
         for (Path directory : Arrays.asList(base.resolve("runtimes"), base)) {
             if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) continue;
             try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
@@ -188,8 +317,8 @@ public final class ProfileStore {
         }
     }
 
-    private void writeJournal(ServerProfile from, ServerProfile to, String phase) throws IOException {
-        writeSmall(root.resolve(JOURNAL), "format=1\nfrom=" + from.id + "\nto=" + to.id + "\nphase=" + phase + "\n");
+    private void writeJournal(String format, String from, String to, String phase) throws IOException {
+        writeSmall(root.resolve(JOURNAL), "format=" + format + "\nfrom=" + from + "\nto=" + to + "\nphase=" + phase + "\n");
     }
 
     private void writeSmall(Path target, String text) throws IOException {
@@ -219,7 +348,7 @@ public final class ProfileStore {
 
     private static boolean exists(Path path) { return Files.exists(path, LinkOption.NOFOLLOW_LINKS); }
 
-    private static void sync(Path directory) {
+    static void sync(Path directory) {
         try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) { channel.force(true); }
         catch (IOException | UnsupportedOperationException ignored) {
             // Some Android filesystems refuse directory fsync; the rename itself is still atomic.

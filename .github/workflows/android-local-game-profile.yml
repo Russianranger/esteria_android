@@ -187,7 +187,7 @@ jobs:
     env:
       # multi-profile test candidates advance over the published v29 so they can be signed as an in-place update.
       # AzeRRothMulti is its own package with its own sequence, starting at 1.
-      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/azerrothmulti' && '3') || (github.ref == 'refs/heads/multi-profile' && '53') || '29' }}
+      RELEASE_VERSION_CODE: ${{ inputs.build_version_code || (github.ref == 'refs/heads/azerrothmulti' && '4') || (github.ref == 'refs/heads/multi-profile' && '53') || '29' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

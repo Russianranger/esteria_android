@@ -762,8 +762,12 @@ public final class ServerBuild {
     // ---------------------------------------------------------------------------------------------
     // Using a build: the Esteria profile's server programs from this device, with a way back.
 
-    /** Points the Esteria profile at server programs built on this device; absent means the bundled ones. */
-    public static final String PROGRAMS_POINTER = "builds/esteria-custom.programs.json";
+    /**
+     * Where the active profile keeps the server programs built on this device that it runs, and the
+     * pointer to them (absent: the bundled ones). Both are in the profile's own state, so each named
+     * profile has its own choice and its copy parks and returns with it when profiles switch.
+     */
+    public static final String BUILT_SERVER = "state/built-server", PROGRAMS_POINTER = BUILT_SERVER + "/programs.json";
     static final String[] SERVER_PROGRAMS = {"bin/authserver", "bin/worldserver", "bin/dbimport"};
     static final String[] SERVER_CONFIGURATIONS = {"etc/authserver.conf.dist", "etc/worldserver.conf.dist", "etc/dbimport.conf.dist"};
 
@@ -784,7 +788,8 @@ public final class ServerBuild {
         Path stage = folder.resolve("work/stage");
         Path lock = bundledPrograms.resolve("provenance/sources.lock.json");
         if (!Files.isRegularFile(lock, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Prepare the Esteria server first");
-        Path deployed = Files.createDirectories(folder.resolve("deployed"));
+        requireStorage(root);
+        Path deployed = Files.createDirectories(root.resolve(BUILT_SERVER));
         String id = Long.toString(System.currentTimeMillis());
         Path partial = deployed.resolve(id + ".partial"), target = deployed.resolve(id);
         delete(partial);
@@ -811,15 +816,16 @@ public final class ServerBuild {
         Files.write(temporary, pointer.getBytes(StandardCharsets.UTF_8));
         Files.move(temporary, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(deployed)) {
-            for (Path entry : entries) if (!entry.equals(target)) delete(entry);
+            for (Path entry : entries) if (!entry.equals(target) && !entry.equals(file)) delete(entry);
         }
-        return "The Esteria profile now runs the server built on this device (" + kit.shortCommit()
+        return "This profile now runs the server built on this device (" + kit.shortCommit()
             + "). The bundled server stays installed; Use the bundled server goes back.";
     }
 
-    /** Back to the bundled (CI-built) Esteria server programs. */
+    /** Back to the bundled (CI-built) Esteria server programs; the profile's copy of the build is removed. */
     public static void useBundled(Path root) throws IOException {
         Files.deleteIfExists(root.resolve(PROGRAMS_POINTER));
+        delete(root.resolve(BUILT_SERVER));
     }
 
     /**
@@ -838,7 +844,8 @@ public final class ServerBuild {
         if (!commit.equals(serverRevision))
             throw new IOException("The server built on this device is another commit than the Esteria profile's; use the bundled server");
         Path folder = root.resolve(io.github.russianranger.esteria.core.companion.CompanionJson.string(pointer, "folder")).normalize();
-        if (!folder.startsWith(root.resolve("builds")) || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS))
+        if (!folder.startsWith(root.resolve(BUILT_SERVER)) || folder.equals(root.resolve(BUILT_SERVER))
+                || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("The server built on this device is missing; use the bundled server or deploy the build again");
         Object files = pointer.get("files");
         if (!(files instanceof Map)) throw new IOException("The Esteria server programs pointer is unreadable");
@@ -856,13 +863,13 @@ public final class ServerBuild {
     /** One line for the build screen: which Esteria server the profile runs. */
     public static String programsState(Path root) {
         Path file = root.resolve(PROGRAMS_POINTER);
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return "The Esteria profile runs the bundled server (built by CI).";
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return "This profile runs the bundled server (built by CI).";
         try {
             Object value = io.github.russianranger.esteria.core.companion.CompanionJson.parse(
                 new String(Files.readAllBytes(file), StandardCharsets.UTF_8), 64 * 1024, "Server programs pointer");
             @SuppressWarnings("unchecked") Map<String, Object> pointer = (Map<String, Object>) value;
             long at = io.github.russianranger.esteria.core.companion.CompanionJson.whole(pointer, "deployedAt");
-            return "The Esteria profile runs the server built on this device ("
+            return "This profile runs the server built on this device ("
                 + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(new java.util.Date(at)) + ").";
         } catch (IOException | RuntimeException unreadable) {
             return "The Esteria server programs pointer is unreadable; use the bundled server to reset it.";
