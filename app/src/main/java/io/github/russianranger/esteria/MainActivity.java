@@ -68,7 +68,9 @@ public final class MainActivity extends Activity {
     /** Setup's step cards and each step's main action (the controller lands on the highlighted step's). */
     private final Ui.StepCard[] steps=new Ui.StepCard[5];
     private final Button[] stepPrimary=new Button[5];
-    private Button useBundled,monitorSetup,monitorOption,extrasReviewed;
+    private Button useBundled,monitorSetup,monitorOption,extrasReviewed,moveClient;
+    private TextView clientNeeds;
+    private String clientNeedsFor="";
     private TextView readyChecklist;
     /** The interruption count the "Android stopped the build" question was shown for (once each). */
     private long comebackShownFor=-1;
@@ -94,7 +96,7 @@ public final class MainActivity extends Activity {
                 if(!android.text.TextUtils.equals(storageSummary.getText(),service.storageStatus()))storageSummary.setText(service.storageStatus());
                 io.github.russianranger.esteria.core.profile.ServerProfile profile=service.activeProfile();
                 io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=service.activeNamedProfile();
-                String profileText="Profile: "+(named==null?profile.label:named.name+" · "+profile.label)+" · "+profile.summary;
+                String profileText="Setting up: "+(named==null?profile.label:named.name+" ("+profile.label+" template)")+" · "+profile.summary;
                 if(!android.text.TextUtils.equals(profileLabel.getText(),profileText))profileLabel.setText(profileText);
                 launcher.showRealm("Local realm   ·   "+(named==null?profile.label:named.name),realmDetails(profile,service.clientFiles()));
                 for(View view:esteriaOnly)view.setVisibility(profile.isStock()?View.GONE:View.VISIBLE);
@@ -171,7 +173,10 @@ public final class MainActivity extends Activity {
         // 2 · Client.
         steps[SetupReadiness.CLIENT]=new Ui.StepCard(this,layout,2,"Client",launcher.display());
         step=steps[SetupReadiness.CLIENT].body;
-        step.addView(text("Link your 3.3.5a client folder on the SD card, or import a folder or ZIP.",13,Ui.MUTED));
+        clientNeeds=text("",13,RealmLauncher.PAPER);step.addView(clientNeeds);
+        // A client that does not fit this profile (the Esteria client in a Stock profile): move it where it belongs.
+        moveClient=button(step,"Move this client to an Esteria custom profile",this::moveClientToEsteria);
+        moveClient.setVisibility(View.GONE);
         stepPrimary[SetupReadiness.CLIENT]=button(step, "Link client folder · SD card, no copy", this::explainLinkedFolder);
         button(step, "Import client folder", () -> chooseFolder(BASE_FOLDER));
         button(step, "Import client ZIP", () -> chooseArchive(BASE));
@@ -382,6 +387,14 @@ public final class MainActivity extends Activity {
     private void showSteps(SetupReadiness ready,boolean busy) {
         for(int i=0;i<steps.length;i++)if(steps[i]!=null)steps[i].show(ready.steps[i],i==ready.next);
         if(useBundled!=null)useBundled.setVisibility(ready.deviceBuildInUse?View.VISIBLE:View.GONE);
+        if(moveClient!=null)moveClient.setVisibility(ready.clientMisfit?View.VISIBLE:View.GONE);
+        io.github.russianranger.esteria.core.profile.ServerProfile template=service==null?null:service.activeProfile();
+        if(clientNeeds!=null&&template!=null&&!template.id.equals(clientNeedsFor)){
+            clientNeedsFor=template.id;
+            clientNeeds.setText(template.isStock()?"This profile needs an unmodified 3.3.5a (build 12340) client: the original Wow.exe with its "
+                +"Data and locale archives. A custom client belongs in a profile made from its own template."
+                :"This profile needs the Esteria client folder (its own Wow.exe and the Esteria patches).");
+        }
         if(extrasReviewed!=null)relabel(extrasReviewed,ready.steps[SetupReadiness.EXTRAS].done()?"Reviewed ✓ · tap to undo":"Mark the extras as reviewed");
         if(readyChecklist!=null){
             String[] names={"Server","Client","World"};
@@ -394,6 +407,42 @@ public final class MainActivity extends Activity {
             if(!android.text.TextUtils.equals(readyChecklist.getText(),text))readyChecklist.setText(text);
         }
         if(stepPrimary[SetupReadiness.READY]!=null)stepPrimary[SetupReadiness.READY].setEnabled(!busy||ready.ready());
+    }
+    /**
+     * The client in this Stock profile is the Esteria client: give it to an Esteria custom profile that has no
+     * client and switch to it (nothing is copied), or add one first.
+     */
+    private void moveClientToEsteria() {
+        if(service==null)return;
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile active=service.activeNamedProfile();
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile target=null,withClient=null;
+        for(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile:service.namedProfiles()){
+            if(profile.template().isStock()||active!=null&&profile.slot.equals(active.slot))continue;
+            if(!service.profileHasClient(profile.slot)){target=profile;break;}
+            if(withClient==null)withClient=profile;
+        }
+        if(target!=null){
+            io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile chosen=target;
+            new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Move this client to "+chosen.name+"?")
+                .setMessage("The linked client goes to "+chosen.name+" (Esteria custom template), which then becomes the active "
+                    +"profile. Nothing is copied or checked again. "+(active==null?"This profile":active.name)+" keeps its other "
+                    +"settings and can get a stock 3.3.5a client later.\n\nThen continue with step 1 (choose the bundled server or "
+                    +"your device build) and step 3 (prepare the world and the Esteria maps).")
+                .setPositiveButton("Move and switch",(dialog,which)->operation(new Intent(this,SessionService.class)
+                    .setAction(SessionService.MOVE_CLIENT).putExtra(SessionService.PROFILE_ID,chosen.slot)))
+                .setNegativeButton("Cancel",null).show();
+        }else if(withClient!=null){
+            io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile chosen=withClient;
+            new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle(chosen.name+" already has a client")
+                .setMessage("Switch to "+chosen.name+" and use its own client, or add another Esteria custom profile for this one.")
+                .setPositiveButton("Switch to "+chosen.name,(dialog,which)->switchTo(chosen))
+                .setNeutralButton("Add a profile",(dialog,which)->addProfile(io.github.russianranger.esteria.core.profile.ServerProfile.ESTERIA.id))
+                .setNegativeButton("Cancel",null).show();
+        }else{
+            android.widget.Toast.makeText(this,"Add a profile made from the Esteria custom template first, then move the client to it.",
+                android.widget.Toast.LENGTH_LONG).show();
+            addProfile(io.github.russianranger.esteria.core.profile.ServerProfile.ESTERIA.id);
+        }
     }
     /** On the Setup page, the controller starts on the highlighted step's main action. */
     private void focusNextStep() {
@@ -811,7 +860,9 @@ public final class MainActivity extends Activity {
         if(preset!=null){field.setText(preset);field.setSelection(preset.length());}
         return field;
     }
-    private void addProfile() {
+    private void addProfile() { addProfile(null); }
+    /** Add a profile; {@code family} preselects its template (null: the first offered). */
+    private void addProfile(String family) {
         if(service==null)return;
         LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(18),dp(8),dp(18),0);
         android.widget.EditText name=nameField(null);form.addView(name);
@@ -823,7 +874,7 @@ public final class MainActivity extends Activity {
             android.widget.RadioButton option=new android.widget.RadioButton(this);
             option.setId(View.generateViewId());option.setText(template.label+" · "+template.summary);
             templates.addView(option);offered.add(template);
-            if(offered.size()==1)templates.check(option.getId());
+            if(offered.size()==1||template.id.equals(family))templates.check(option.getId());
         }
         form.addView(templates);
         form.addView(text("A new profile has its own client, database, world and settings, all empty until you set it up.",12,RealmLauncher.PAPER));

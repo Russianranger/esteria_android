@@ -32,7 +32,19 @@ public final class StockClientCompatibility {
             candidateOverlays = immutable(overlays); archiveEvidence = immutable(archives);
         }
         public void requirePreparationInputs() throws IOException {
-            if (!errors.isEmpty()) throw new IOException("Stock client preparation: " + String.join("; ", errors));
+            if (!errors.isEmpty()) throw new IOException("This client does not fit the Stock 3.3.5a template: " + String.join("; ", errors)
+                + ". A Stock 3.3.5a profile needs an unmodified 3.3.5a (build 12340) client"
+                + (looksLikeEsteria() ? "; this one is the Esteria client, which belongs in a profile made from the Esteria custom template."
+                    : "; a custom client belongs in a profile made from its own template."));
+        }
+
+        /** True when nothing stops stock preparation. */
+        public boolean fits() { return errors.isEmpty(); }
+
+        /** True when the overlays include Esteria's archives (by name only: a hint for the person, not identity). */
+        public boolean looksLikeEsteria() {
+            for (String overlay : candidateOverlays) if (overlay.toLowerCase(java.util.Locale.ROOT).contains("esteria")) return true;
+            return false;
         }
         public String toText() {
             StringBuilder out = new StringBuilder("Esteria Stock 3.3.5a / non-custom import compatibility report\n")

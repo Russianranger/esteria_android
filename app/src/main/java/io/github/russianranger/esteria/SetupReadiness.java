@@ -45,8 +45,12 @@ final class SetupReadiness {
     final String buildProgressAtStop, kitId;
     final int resumeWorkers;
     final boolean deviceBuildInUse;
+    /** The client does not fit this profile's template (a custom client in a Stock profile); esteriaClient: it looks like Esteria's. */
+    final boolean clientMisfit, esteriaClient;
 
-    private SetupReadiness(Step[] steps, boolean stopped, long interruptions, String progress, String kitId, int resume, boolean deviceBuild) {
+    private SetupReadiness(Step[] steps, boolean stopped, long interruptions, String progress, String kitId, int resume, boolean deviceBuild,
+            boolean misfit, boolean esteria) {
+        clientMisfit = misfit; esteriaClient = esteria;
         this.steps = steps;
         int highlight = READY;
         for (int index : new int[]{SERVER, CLIENT, WORLD}) if (!steps[index].done()) { highlight = index; break; }
@@ -114,14 +118,42 @@ final class SetupReadiness {
             default: client = new Step(State.TODO, "Checking…");
         }
         // 3. World: the last preparation's recorded result; Esteria also needs its map pack.
-        String result = "", action = "";
+        String result = "", action = "", failure = "";
         if (root != null) {
             Path record = root.resolve("state/world-preparation-last.properties");
             if (Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)) {
                 Properties values = new Properties();
-                try (InputStream input = Files.newInputStream(record)) { values.load(input); result = values.getProperty("result", ""); action = values.getProperty("action", ""); }
+                try (InputStream input = Files.newInputStream(record)) {
+                    values.load(input); result = values.getProperty("result", ""); action = values.getProperty("action", "");
+                    failure = reason(values.getProperty("failure", ""));
+                }
                 catch (IOException | IllegalArgumentException unreadable) { result = "unreadable"; }
             }
+        }
+        // Does the client fit this profile's template? Recorded when it was linked or imported; a stock
+        // preparation that failed on it says so too (storage from before the record existed).
+        boolean misfit = false, esteria = false;
+        String misfitReason = "";
+        if (root != null && profile.isStock() && client.done()) {
+            Path fit = root.resolve(SessionService.CLIENT_FIT);
+            if (Files.isRegularFile(fit, LinkOption.NOFOLLOW_LINKS)) {
+                Properties values = new Properties();
+                try (InputStream input = Files.newInputStream(fit)) { values.load(input); } catch (IOException | IllegalArgumentException unreadable) { values.clear(); }
+                if (profile.id.equals(values.getProperty("template")) && "false".equals(values.getProperty("fits"))) {
+                    misfit = true; misfitReason = values.getProperty("reason", ""); esteria = "true".equals(values.getProperty("esteria"));
+                }
+            }
+            if (!misfit && "failed".equals(result) && (failure.startsWith("This client does not fit") || failure.startsWith("Stock client preparation:"))) {
+                misfit = true;
+                misfitReason = failure.replaceFirst("^(This client does not fit the Stock 3.3.5a template: |Stock client preparation: )", "");
+                int end = misfitReason.indexOf(". A Stock");
+                if (end > 0) misfitReason = misfitReason.substring(0, end);
+                esteria = failure.contains("Esteria client");
+            }
+            if (misfit) client = new Step(State.ATTENTION, "This client does not fit the Stock 3.3.5a template"
+                + (misfitReason.isEmpty() ? "" : " (" + misfitReason + ")") + (esteria
+                    ? ". It is the Esteria client: move it to an Esteria custom profile (below)."
+                    : ". Link an unmodified 3.3.5a (build 12340) client, or move this one to a profile made from its own template."));
         }
         boolean maps = true;
         if (!profile.isStock() && root != null) {
@@ -129,7 +161,9 @@ final class SetupReadiness {
         }
         boolean preparing = runningAction != null && (runningAction.endsWith(".PREPARE_WORLD") || runningAction.endsWith(".ESTERIA_MAPS")
             || runningAction.endsWith(".START"));
-        if (preparing) {
+        if (misfit && !preparing) {
+            world = new Step(State.TODO, "Needs a client that fits this profile (step 2)");
+        } else if (preparing) {
             world = new Step(State.RUNNING, runningAction.endsWith(".ESTERIA_MAPS") ? "Installing the Esteria maps…"
                 : runningAction.endsWith(".START") ? "Verifying at game start…" : "Preparing…");
         } else if (!client.done()) {
@@ -143,7 +177,8 @@ final class SetupReadiness {
         } else if ("complete".equals(result)) {
             world = new Step(State.TODO, "Prepared; the Esteria server still needs maps (below)");
         } else if ("failed".equals(result) || "unreadable".equals(result)) {
-            world = new Step(State.ATTENTION, "The last preparation failed: prepare again (Tools → Export support bundle has the details)");
+            world = new Step(State.ATTENTION, "The last preparation failed" + (failure.isEmpty() ? "" : ": " + failure)
+                + ". Prepare again once it is fixed (Tools → Export support bundle has the details).");
         } else if (result.startsWith("paused")) {
             world = new Step(State.ATTENTION, "The last preparation paused: prepare again to continue where it stopped");
         } else {
@@ -159,7 +194,8 @@ final class SetupReadiness {
             : !world.done() ? "Waiting for step 3 · World" : "";
         if (building && all) all = false;
         ready = new Step(all ? State.DONE : State.TODO, all ? "Ready to play" : building ? "Waiting for the server build to finish" : missing);
-        return new SetupReadiness(new Step[]{server, client, world, extras, ready}, stopped, interruptions, progress, kitId, resume, deviceBuild);
+        return new SetupReadiness(new Step[]{server, client, world, extras, ready}, stopped, interruptions, progress, kitId, resume, deviceBuild,
+            misfit, esteria);
     }
 
     /** The person answered the "Android stopped the build" prompt for this stop. */
@@ -169,6 +205,15 @@ final class SetupReadiness {
 
     static void markExtrasReviewed(Context context, boolean reviewed) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putBoolean(EXTRAS_REVIEWED, reviewed).apply();
+    }
+
+    /** The message of a recorded failure ("java.io.IOException: message\n at …" → "message"), at most 240 characters. */
+    private static String reason(String failure) {
+        if (failure == null || failure.isEmpty()) return "";
+        String first = failure.split("\n", 2)[0].trim();
+        int colon = first.indexOf(": ");
+        if (colon > 0 && first.substring(0, colon).matches("[A-Za-z0-9_.$]+(Exception|Error)")) first = first.substring(colon + 2);
+        return first.length() > 240 ? first.substring(0, 240) + "…" : first;
     }
 
     private static String shortRevision(String revision) {

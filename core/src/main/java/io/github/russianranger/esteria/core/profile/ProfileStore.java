@@ -149,6 +149,28 @@ public final class ProfileStore {
         if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) { Files.delete(folder); sync(folder.getParent()); }
     }
 
+    /**
+     * Gives one component of the active profile (its client, say, linked to the wrong profile) to another
+     * profile that has none: one rename into that profile's parking, nothing copied. Switching to it
+     * then brings it back to the usual paths.
+     */
+    public synchronized void moveToProfile(String component, String target, Guard guard) throws IOException {
+        if (!COMPONENTS.contains(component)) throw new IOException("Unknown profile component");
+        if (guard == null) throw new IOException("Idle guard required");
+        requireSlot(target);
+        guard.requireIdle();
+        recover();
+        ProfileRegistry.Profile to = registry.get(target);
+        String from = selectedSlot();
+        if (from.equals(target)) throw new IOException("Choose another profile than the active one");
+        Path live = live(component), parked = parked(target, component);
+        requireNotLink(live); requireNotLink(parked);
+        if (!exists(live)) throw new IOException("The active profile has no " + component + " to give");
+        if (exists(parked)) throw new IOException(to.name + " already has its own " + component + "; nothing was moved");
+        move(live, parked);
+        hook.moved("giving", component);
+    }
+
     /** Switches to the profile in {@code target}; a no-op when it is already active. */
     public synchronized ProfileRegistry.Profile activate(String target, Guard guard) throws IOException {
         if (target == null || guard == null) throw new IOException("Profile and idle guard required");

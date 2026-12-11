@@ -84,8 +84,10 @@ public final class GuideActivity extends Activity {
                 + "its own choice. Building on the device is available for profiles made from the Esteria custom template.");
         section(page, index, PROCESS, "Setting up a profile, step by step",
             "1 · Server: the bundled server is ready by default; you can build your own instead.",
-            "2 · Client: link your 3.3.5a client folder on the SD card (read in place, no copy) or import a folder or ZIP, and "
-                + "choose its language.",
+            "2 · Client: link your client folder on the SD card (read in place, no copy) or import a folder or ZIP, and choose its "
+                + "language. The client must fit the profile's template: a Stock 3.3.5a profile needs an unmodified 3.3.5a (build "
+                + "12340) client, an Esteria custom profile the Esteria client. Step 2 says when it does not fit, and can move the "
+                + "client to a profile of the right template (nothing is copied or checked again).",
             "3 · World: prepare and verify the local world from the client. The Esteria server also needs its maps: generate them "
                 + "from the client (hours, with the custom zones) or use a quick test option.",
             "4 · Extras (optional): server settings, the bottom-screen monitor, and the game options.",
@@ -148,6 +150,10 @@ public final class GuideActivity extends Activity {
             "The monitor did not appear: it needs a second screen and to be turned on, and starts with a build or measurement. If "
                 + "Android's home took the bottom screen, it shows again when the build screen opens.",
             "Pinning did not start: turn on App pinning in Android's settings.",
+            "\"This client does not fit the Stock 3.3.5a template\": the active profile is a Stock 3.3.5a profile and the client is "
+                + "a custom one (for example the Esteria client, whose Wow.exe has no 3.3.5a version information). Setup → step 2 → "
+                + "Move this client to an Esteria custom profile, then prepare there; or link an unmodified 3.3.5a client to the Stock "
+                + "profile.",
             "World preparation failed or paused: prepare again; it continues where it stopped. Send the support bundle if it repeats.",
             "The client cannot be read: insert the SD card; link the folder again if it moved.");
         button(page, "Close the guide", this::finish, true);

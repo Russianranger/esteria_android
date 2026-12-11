@@ -106,6 +106,8 @@ public final class SessionService extends Service {
     static final String REMOVE_PROFILE = "io.github.russianranger.esteria.REMOVE_PROFILE";
     static final String EXPORT_PROFILE_TEMPLATE = "io.github.russianranger.esteria.EXPORT_PROFILE_TEMPLATE";
     static final String IMPORT_PROFILE_TEMPLATE = "io.github.russianranger.esteria.IMPORT_PROFILE_TEMPLATE";
+    /** The active profile's client goes to another profile (PROFILE_ID) that has none, which then becomes active. */
+    static final String MOVE_CLIENT = "io.github.russianranger.esteria.MOVE_CLIENT";
     static final String PROFILE_NAME = "profileName";
     static final String PROFILE_FAMILY = "profileFamily";
     static final String ESTERIA_MAPS = "io.github.russianranger.esteria.ESTERIA_MAPS";
@@ -205,6 +207,11 @@ public final class SessionService extends Service {
         io.github.russianranger.esteria.core.profile.ProfileStore store=profiles;
         if(store==null)return java.util.Collections.emptyList();
         try{return store.registry().list();}catch(IOException unreadable){return java.util.Collections.emptyList();}
+    }
+    /** True when an inactive profile has a client of its own (parked), so another cannot be given to it. */
+    boolean profileHasClient(String slot) {
+        io.github.russianranger.esteria.core.profile.ProfileStore store=profiles;
+        try{return store!=null&&store.parked(slot).contains("game");}catch(IOException unreadable){return true;}
     }
     /** True when the profile keeps files (its live state while active, its parked folder otherwise). */
     boolean profileHasFiles(String slot) {
@@ -474,6 +481,7 @@ public final class SessionService extends Service {
                 else if (REMOVE_PROFILE.equals(intent.getAction())) removeProfile(intent.getStringExtra(PROFILE_ID));
                 else if (EXPORT_PROFILE_TEMPLATE.equals(intent.getAction())) exportProfileTemplate(intent.getStringExtra(PROFILE_ID),intent.getData());
                 else if (IMPORT_PROFILE_TEMPLATE.equals(intent.getAction())) importProfileTemplate(intent.getData(),intent.getStringExtra(PROFILE_NAME));
+                else if (MOVE_CLIENT.equals(intent.getAction())) moveClient(intent.getStringExtra(PROFILE_ID));
                 else if (ESTERIA_MAPS.equals(intent.getAction())) installEsteriaMaps(intent.getStringExtra(MAP_SOURCE),intent.getData(),intent.getStringExtra(WORLD_LOCALE));
                 else if (ESTERIA_SERVER_TEST.equals(intent.getAction())) testEsteriaServers();
                 else if (BUILD_KIT_IMPORT.equals(intent.getAction())) importBuildKit(intent.getStringExtra(KIT_ID),intent.getData());
@@ -618,8 +626,10 @@ public final class SessionService extends Service {
             Files.deleteIfExists(archive);
         }
         diagnostics.phase("stock-compatibility");
+        StockClientCompatibility.Report imported = inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false);
+        recordClientFit(activeProfile.isStock() ? imported : null);
         status = "Import complete: " + result.copiedFiles + " copied, " + result.reusedFiles + " resumed.\n"
-            +inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText();
+            + (activeProfile.isStock() && !imported.fits() ? clientMisfitText(imported) + "\n\n" : "") + imported.toText();
         diagnostics.finish("complete", null);
         log("Import complete generation=" + result.generation + " copied=" + result.copiedFiles + " reused=" + result.reusedFiles);
         } catch (GameDataImporter.ImportCancelledException paused) {
@@ -661,10 +671,14 @@ public final class SessionService extends Service {
             refreshLinkedClient();
             diagnostics.phase("stock-compatibility");
             String content;
-            if(!activeProfile.isStock()) content="This is the "+activeProfile.label+" profile's client; the stock content check does not apply.";
+            if(!activeProfile.isStock()){ content="This is the "+activeProfile.label+" profile's client; the stock content check does not apply."; recordClientFit(null); }
             else {
-                // The link is complete either way; the stock check only describes it.
-                try { content=inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false).toText(); }
+                // The link is complete either way; the stock check describes it and Setup's step 2 says whether it fits.
+                try {
+                    StockClientCompatibility.Report report=inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false);
+                    recordClientFit(report);
+                    content=(report.fits()?"":clientMisfitText(report)+"\n\n")+report.toText();
+                }
                 catch(IOException unreadable){ content="Stock content check could not complete: "+unreadable.getMessage(); }
             }
             status = "Client folder linked on " + location.volume + ": " + result.reusedFiles + " files checked in place, nothing copied."
@@ -1171,6 +1185,47 @@ public final class SessionService extends Service {
         });
         log("Profile removed slot="+slot);
         status=name+" was removed; it kept no files.";
+        profileStatus=status;
+    }
+    /** Whether the client fits this profile's template, kept in its state for Setup's step 2 (it parks with the profile). */
+    static final String CLIENT_FIT="state/client-fit.properties";
+    private void recordClientFit(StockClientCompatibility.Report report) {
+        java.util.Properties values=new java.util.Properties();
+        values.setProperty("template",activeProfile.id);
+        values.setProperty("fits",Boolean.toString(report==null||report.fits()));
+        if(report!=null&&!report.fits()){
+            String reason=report.errors.get(0);
+            values.setProperty("reason",reason.length()>300?reason.substring(0,300):reason);
+            values.setProperty("esteria",Boolean.toString(report.looksLikeEsteria()));
+        }
+        try {
+            Path file=root.resolve(CLIENT_FIT);
+            Files.createDirectories(file.getParent());
+            Path temporary=file.resolveSibling("client-fit.properties.new");
+            try(java.io.OutputStream output=Files.newOutputStream(temporary)){values.store(output,"Whether the client fits this profile's template");}
+            Files.move(temporary,file,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch(IOException unwritable){ log("Client fit not recorded: "+unwritable.getClass().getSimpleName()); }
+        readinessAt=0;
+    }
+    private String clientMisfitText(StockClientCompatibility.Report report) {
+        return "This client does not fit the "+activeProfile.label+" template ("+report.errors.get(0)+"). "
+            +(report.looksLikeEsteria()?"It is the Esteria client: Setup → step 2 can move it to an Esteria custom profile."
+                :"A Stock 3.3.5a profile needs an unmodified 3.3.5a (build 12340) client.");
+    }
+    /** The client linked to the wrong profile goes to one made from the right template, which becomes active. */
+    private void moveClient(String slot) throws IOException {
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile target=profiles.registry().get(slot);
+        if(activeNamed!=null&&activeNamed.slot.equals(slot))throw new IOException(target.name+" is already the active profile");
+        if(target.template().isStock()==false&&!EsteriaProfileSetup.packaged())
+            throw new IOException("This build does not include the Esteria custom template that "+target.name+" uses.");
+        String from=activeNamed==null?"the active profile":activeNamed.name;
+        profiles.moveToProfile("game",target.slot,()->{
+            if(game!=null||worldSetup!=null||stockSetup!=null||graphicsProbe!=null||exporting.get())
+                throw new IOException("Stop the game, preparation and support export first");
+        });
+        log("Client moved from="+(activeNamed==null?"?":activeNamed.slot)+" to="+target.slot);
+        switchProfile(target.slot);
+        status="The client moved from "+from+" to "+target.name+", which is now active. Continue with step 3 (World).";
         profileStatus=status;
     }
     /** The profile's public settings as a small JSON file (the same format as Trasc's world templates). */

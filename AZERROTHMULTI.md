@@ -146,8 +146,12 @@ finishes is not gameplay evidence.
   kernel ever refused the filter the step would run with the preload alone and say so (CI
   requires the seal).
 
-Still open in Phase 1: the device run itself (import, build, measure on the Thor) and the
-comparison with Trasc's build on the same device.
+**Device result (Thor, 2026-12-11):** measured 1-4 workers (3 min 47 s, 2 min 04 s, 2 min 05 s,
+1 min 47 s for 12 objects, about 1 GB per job) and built the whole server at 3 workers in
+2 h 09 min 44 s, once resumed after Android stopped it, sealed, with no network attempt; peak
+3.09 GB of build memory, 15 processes, a 1.1 GB build folder; the programs report the pinned
+revision. Still open in Phase 1: the device build deployed to a profile and played, and Trasc's
+numbers on the same device for the comparison.
 
 ## Phase 2: named profiles (in progress)
 

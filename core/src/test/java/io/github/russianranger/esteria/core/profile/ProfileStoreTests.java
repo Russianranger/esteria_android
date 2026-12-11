@@ -34,6 +34,7 @@ public final class ProfileStoreTests {
         adoptionConflictKeepsBoth();
         namedProfilesFollowTheirRules();
         templatesReadBackWhatTheyWrite();
+        aClientLinkedToTheWrongProfileMovesOver();
         System.out.println("ProfileStoreTests passed");
     }
 
@@ -277,6 +278,29 @@ public final class ProfileStoreTests {
         expectFailure(() -> ProfileRegistry.readTemplate(stream("[1]")), "JSON profile template");
         expectFailure(() -> ProfileRegistry.readTemplate(new ByteArrayInputStream(new byte[]{'{', (byte) 0xff, '}'})), "UTF-8");
         expectFailure(() -> ProfileRegistry.readTemplate(stream("{\"version\": 1, \"name\": \"" + "a".repeat(17000) + "\"}")), "16 KiB");
+    }
+
+    /** A client linked to the Stock profile is given to the Esteria profile, then that profile is switched to. */
+    private static void aClientLinkedToTheWrongProfileMovesOver() throws Exception {
+        Path root = temporary();
+        ProfileStore store = new ProfileStore(root);
+        write(root, "game/generations/a/link.properties", "the Esteria client");
+        write(root, "state/world-preparation-last.properties", "result=failed");
+        store.moveToProfile("game", "p2", IDLE);
+        check(!Files.exists(root.resolve("game")) && read(root, "profiles/p2/game/generations/a/link.properties").equals("the Esteria client"),
+            "the client went to p2's parking by rename");
+        check(read(root, "state/world-preparation-last.properties").equals("result=failed"), "nothing else moved");
+        store.activate("p2", IDLE);
+        check(read(root, "game/generations/a/link.properties").equals("the Esteria client") && store.active() == ServerProfile.ESTERIA,
+            "switching to p2 brings the client to the usual paths");
+        check(read(root, "profiles/p1/state/world-preparation-last.properties").equals("result=failed"), "p1 kept its own state");
+        write(root, "profiles/p1/game/x", "p1 has a client again");
+        expectFailure(() -> store.moveToProfile("game", "p1", IDLE), "already has its own game");
+        check(read(root, "game/generations/a/link.properties").equals("the Esteria client"), "a refused move moves nothing");
+        expectFailure(() -> store.moveToProfile("game", "p2", IDLE), "another profile than the active one");
+        expectFailure(() -> store.moveToProfile("wine", "p1", IDLE), "Unknown profile component");
+        expectFailure(() -> store.moveToProfile("game", "p3", IDLE), "There is no profile in slot p3");
+        expectFailure(() -> store.moveToProfile("game", "p1", () -> { throw new IOException("game is running"); }), "game is running");
     }
 
     private static ByteArrayInputStream stream(String text) { return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)); }
