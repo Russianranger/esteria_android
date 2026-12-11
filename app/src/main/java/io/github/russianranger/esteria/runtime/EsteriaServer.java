@@ -112,11 +112,16 @@ public final class EsteriaServer {
 
     /** The published map pack's terrain directory, or null when none was generated yet. */
     public static Path currentMapPack(Path root) throws IOException {
-        Path pointer = mapStore(root).resolve("current");
+        // Only reads: Setup asks this every few seconds, also while profiles switch, and a folder created
+        // then would stop the switch (the incoming profile's own server-data-work could not return).
+        Path store = root.resolve("server-data-work/esteria-maps");
+        if (!Files.isDirectory(store, LinkOption.NOFOLLOW_LINKS)) return null;
+        if (!store.toRealPath().equals(store)) throw new IOException("Invalid Esteria map store");
+        Path pointer = store.resolve("current");
         if (!EsteriaProfileSetup.regular(pointer) || Files.size(pointer) != 65) return null;
         String key = new String(Files.readAllBytes(pointer), StandardCharsets.US_ASCII).trim();
         if (!key.matches("[0-9a-f]{64}")) throw new IOException("Invalid Esteria map pack pointer");
-        Path data = mapStore(root).resolve("generations").resolve(key).resolve("data");
+        Path data = store.resolve("generations").resolve(key).resolve("data");
         return Files.isDirectory(data, LinkOption.NOFOLLOW_LINKS) ? data : null;
     }
 

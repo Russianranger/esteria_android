@@ -449,7 +449,8 @@ public final class MainActivity extends Activity {
         if(launcher.selectedPage()!=RealmLauncher.SETUP||service==null)return;
         SetupReadiness ready=service.readiness();
         if(ready==null)return;
-        Button target=stepPrimary[ready.next];
+        // A client in the wrong profile: moving it is the step's main action.
+        Button target=ready.next==SetupReadiness.CLIENT&&ready.clientMisfit&&moveClient!=null?moveClient:stepPrimary[ready.next];
         if(target!=null&&target.isShown()&&target.isEnabled())target.requestFocus();
     }
     /** The status strip: a running build or operation, or a build Android stopped; tap opens it. */

@@ -35,6 +35,7 @@ public final class ProfileStoreTests {
         namedProfilesFollowTheirRules();
         templatesReadBackWhatTheyWrite();
         aClientLinkedToTheWrongProfileMovesOver();
+        anEmptyParkedClientStoreGivesWay();
         System.out.println("ProfileStoreTests passed");
     }
 
@@ -301,6 +302,42 @@ public final class ProfileStoreTests {
         expectFailure(() -> store.moveToProfile("wine", "p1", IDLE), "Unknown profile component");
         expectFailure(() -> store.moveToProfile("game", "p3", IDLE), "There is no profile in slot p3");
         expectFailure(() -> store.moveToProfile("game", "p1", () -> { throw new IOException("game is running"); }), "game is running");
+    }
+
+    /**
+     * A profile that was active once without a client parks the empty client store a reader created
+     * (folders only). That is no client: a client can still be given to it. Anything with a file is.
+     */
+    private static void anEmptyParkedClientStoreGivesWay() throws Exception {
+        Path root = temporary();
+        ProfileStore store = new ProfileStore(root);
+        store.activate("p2", IDLE);
+        Files.createDirectories(root.resolve("game/generations"));
+        write(root, "state/logs/launcher.log", "p2 was looked at");
+        store.activate("p1", IDLE);
+        check(Files.isDirectory(root.resolve("profiles/p2/game/generations")), "p2 parked its empty client store");
+        check(!store.parkedHasFiles("p2", "game"), "folders alone are no client");
+        check(store.parkedHasFiles("p2", "state") && !store.parkedHasFiles("p1", "game"), "a log is a file; the active profile parks nothing");
+        String generation = "a".repeat(64);
+        write(root, "game/current", generation);
+        write(root, "game/generations/" + generation + "/link.properties", "the Esteria client");
+        store.moveToProfile("game", "p2", IDLE);
+        check(!Files.exists(root.resolve("game")) && read(root, "profiles/p2/game/current").equals(generation)
+            && read(root, "profiles/p2/game/generations/" + generation + "/link.properties").equals("the Esteria client"),
+            "the client took the empty store's place, by rename");
+        check(store.parkedHasFiles("p2", "game"), "p2 has a client now");
+        write(root, "game/generations/b/x", "another client");
+        expectFailure(() -> store.moveToProfile("game", "p2", IDLE), "already has its own game");
+        check(read(root, "game/generations/b/x").equals("another client") && read(root, "profiles/p2/game/current").equals(generation),
+            "a refused move moves nothing");
+        store.activate("p2", IDLE);
+        check(read(root, "game/current").equals(generation) && read(root, "state/logs/launcher.log").equals("p2 was looked at")
+            && read(root, "profiles/p1/game/generations/b/x").equals("another client"), "switching brings each profile's own back");
+        // A link is not an empty folder.
+        Files.createDirectories(root.resolve("profiles/p1/server-data-work"));
+        Files.createSymbolicLink(root.resolve("profiles/p1/server-data-work/elsewhere"), root);
+        check(store.parkedHasFiles("p1", "server-data-work"), "a link counts as a file");
+        expectFailure(() -> store.parkedHasFiles("p1", "wine"), "Unknown profile component");
     }
 
     private static ByteArrayInputStream stream(String text) { return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)); }

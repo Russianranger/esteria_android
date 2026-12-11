@@ -208,10 +208,13 @@ public final class SessionService extends Service {
         if(store==null)return java.util.Collections.emptyList();
         try{return store.registry().list();}catch(IOException unreadable){return java.util.Collections.emptyList();}
     }
-    /** True when an inactive profile has a client of its own (parked), so another cannot be given to it. */
+    /**
+     * True when an inactive profile has a client of its own (parked), so another cannot be given to it. The empty
+     * client store a profile parks when it was active without a client (folders only) is not one.
+     */
     boolean profileHasClient(String slot) {
         io.github.russianranger.esteria.core.profile.ProfileStore store=profiles;
-        try{return store!=null&&store.parked(slot).contains("game");}catch(IOException unreadable){return true;}
+        try{return store!=null&&store.parkedHasFiles(slot,"game");}catch(IOException unreadable){return true;}
     }
     /** True when the profile keeps files (its live state while active, its parked folder otherwise). */
     boolean profileHasFiles(String slot) {
@@ -222,7 +225,7 @@ public final class SessionService extends Service {
     String clientFiles() { return clientFiles; }
     String profileStatus() { return profileStatus; }
     boolean profileSwitchAvailable(){return !busy.get()&&!exporting.get()&&game==null&&worldSetup==null&&stockSetup==null&&graphicsProbe==null;}
-    boolean supportExportAvailable(){return !exporting.get()&&!(busy.get()&&(EXPORT.equals(activeAction)||isStorageAction(activeAction)));}
+    boolean supportExportAvailable(){return !exporting.get()&&!(busy.get()&&(EXPORT.equals(activeAction)||isStorageAction(activeAction)||isProfileMove(activeAction)));}
     String storageStatus(){return storageStatus;}
     boolean storageMaintenanceAvailable(){return !busy.get()&&!exporting.get()&&game==null&&worldSetup==null&&stockSetup==null&&graphicsProbe==null;}
     boolean storageTrimAvailable(){return storageMaintenanceAvailable()&&storageCanTrim;}
@@ -328,6 +331,7 @@ public final class SessionService extends Service {
         foreground("Preparing "+BuildConfig.APP_NAME,busy.get()?activeAction:intent.getAction());
         if(EXPORT.equals(intent.getAction())&&busy.get()) {
             if(isStorageAction(activeAction)){supportStatus="Storage maintenance is active; export support after it finishes.";return START_NOT_STICKY;}
+            if(isProfileMove(activeAction)){supportStatus="Profiles are switching; export support once that finishes.";return START_NOT_STICKY;}
             if(!EXPORT.equals(activeAction)&&exporting.compareAndSet(false,true))supportWorker.execute(()->{
                 try{exportBundle(intent.getData());}catch(Exception error){supportStatus="Support export failed: "+error.getMessage();log(supportStatus);}
                 finally{exporting.set(false);}
@@ -541,6 +545,11 @@ public final class SessionService extends Service {
         return String.format(java.util.Locale.ROOT,bytes>=(1L<<30)?"%.1f GiB":"%.1f MiB",bytes/(double)(bytes>=(1L<<30)?1L<<30:1L<<20));
     }
     private static boolean isStorageAction(String action){return SCAN_STORAGE.equals(action)||TRIM_STORAGE.equals(action);}
+    /**
+     * Operations that rename profile folders. Nothing else may read the profile's paths meanwhile: a reader that
+     * creates a missing folder (the client store, say) between parking and restoring would stop the switch.
+     */
+    private static boolean isProfileMove(String action){return SWITCH_PROFILE.equals(action)||MOVE_CLIENT.equals(action);}
     private void requireMaintenanceIdle()throws IOException {
         if(!isStorageAction(activeAction)||game!=null||worldSetup!=null||stockSetup!=null||graphicsProbe!=null||exporting.get())
             throw new IOException("Stop the local game or preparation and allow cleanup to finish before storage maintenance");
@@ -1207,6 +1216,19 @@ public final class SessionService extends Service {
         } catch(IOException unwritable){ log("Client fit not recorded: "+unwritable.getClass().getSimpleName()); }
         readinessAt=0;
     }
+    /** The active profile's fit record for support bundles, or what the readiness worker found without one. */
+    private String clientFitFact() {
+        Path file=root==null?null:root.resolve(CLIENT_FIT);
+        if(file!=null&&Files.isRegularFile(file,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            java.util.Properties values=new java.util.Properties();
+            try(java.io.InputStream input=Files.newInputStream(file)){values.load(input);}
+            catch(IOException|IllegalArgumentException unreadable){return "record unreadable";}
+            return "template="+values.getProperty("template","?")+" fits="+values.getProperty("fits","?")
+                +" esteria="+values.getProperty("esteria","false")+" reason="+values.getProperty("reason","");
+        }
+        SetupReadiness.ClientFit found=unrecordedFit;
+        return found==null?"no record":"no record; checked: fits="+found.fits+" esteria="+found.esteria+" reason="+found.reason;
+    }
     private String clientMisfitText(StockClientCompatibility.Report report) {
         return "This client does not fit the "+activeProfile.label+" template ("+report.errors.get(0)+"). "
             +(report.looksLikeEsteria()?"It is the Esteria client: Setup → step 2 can move it to an Esteria custom profile."
@@ -1219,12 +1241,21 @@ public final class SessionService extends Service {
         if(target.template().isStock()==false&&!EsteriaProfileSetup.packaged())
             throw new IOException("This build does not include the Esteria custom template that "+target.name+" uses.");
         String from=activeNamed==null?"the active profile":activeNamed.name;
+        // The switch that follows refuses this too; checked first, so a refused switch never leaves the client behind.
+        if(getSharedPreferences("session",MODE_PRIVATE).getBoolean("lastRecoveryRequired",false))
+            throw new IOException("The last local session needs its recovery checks first. Start the current profile once, then move the client.");
         profiles.moveToProfile("game",target.slot,()->{
             if(game!=null||worldSetup!=null||stockSetup!=null||graphicsProbe!=null||exporting.get())
                 throw new IOException("Stop the game, preparation and support export first");
         });
         log("Client moved from="+(activeNamed==null?"?":activeNamed.slot)+" to="+target.slot);
+        // This profile no longer has the client its fit record describes.
+        Files.deleteIfExists(root.resolve(CLIENT_FIT));
         switchProfile(target.slot);
+        if(activeProfile.isStock()) {
+            try{recordClientFit(inspectStockClient(getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),false));}
+            catch(IOException unreadable){log("Client fit not checked after the move: "+unreadable.getClass().getSimpleName());}
+        } else recordClientFit(null);
         status="The client moved from "+from+" to "+target.name+", which is now active. Continue with step 3 (World).";
         profileStatus=status;
     }
@@ -1939,6 +1970,14 @@ public final class SessionService extends Service {
             registered.append(registered.length()==0?"":",").append(item.slot).append(':').append(item.family)
                 .append(profileHasFiles(item.slot)?":files":":empty");
         facts.put("profiles.registered",registered.toString());
+        StringBuilder clients=new StringBuilder();
+        for(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile item:namedProfiles()) {
+            boolean active=named!=null&&item.slot.equals(named.slot);
+            String held=active?clientFiles:profileHasClient(item.slot)?"parked client":"none";
+            clients.append(clients.length()==0?"":",").append(item.slot).append(':').append(held);
+        }
+        facts.put("profiles.clients",clients.toString());
+        facts.put("client.fit",clientFitFact());
         if(profile!=null&&!profile.isStock()) {
             facts.put("buildPin.esteriaServer",BuildConfig.ESTERIA_SERVER_REVISION);
             facts.put("buildPin.esteriaClient",BuildConfig.ESTERIA_CLIENT_REVISION);
@@ -2329,16 +2368,19 @@ public final class SessionService extends Service {
     /** The latest snapshot (null before the first read); asks for a fresh one when it is older than 2.5 seconds. */
     SetupReadiness readiness() {
         long now=android.os.SystemClock.elapsedRealtime();
-        if(now-readinessAt>2500&&root!=null&&readinessPending.compareAndSet(false,true)) {
+        if(now-readinessAt>2500&&root!=null&&!(busy.get()&&isProfileMove(activeAction))&&readinessPending.compareAndSet(false,true)) {
             try {
                 readinessWorker.execute(()->{
                     try {
+                        // While profiles switch the snapshot keeps its last reading (see isProfileMove).
+                        if(busy.get()&&isProfileMove(activeAction))return;
                         boolean before=building();
+                        SetupReadiness.ClientFit unrecorded=unrecordedClientFit();
                         SetupReadiness read=SetupReadiness.read(this,root,activeProfile,clientFiles,before,
                             BuildConfig.PROOT_PACKAGED&&BuildConfig.CLIENT_RUNTIME_PACKAGED&&BuildConfig.GUEST_BRIDGES_PACKAGED&&
                             BuildConfig.TURNIP_PACKAGED&&BuildConfig.SERVER_RUNTIME_PACKAGED&&BuildConfig.SERVER_PROGRAMS_PACKAGED&&
                             BuildConfig.SERVER_CONTENT_PACKAGED&&BuildConfig.SERVER_DATA_TOOLS_PACKAGED&&BuildConfig.SHADER_TOOLS_PACKAGED,
-                            busy.get()?activeAction:null);
+                            busy.get()?activeAction:null,unrecorded);
                         // A build that started or ended while this was read is read again next time.
                         if(building()==before){readiness=read;readinessAt=android.os.SystemClock.elapsedRealtime();}
                     } catch(RuntimeException unreadable) {
@@ -2350,6 +2392,55 @@ public final class SessionService extends Service {
         return readiness;
     }
     void refreshReadiness(){readinessAt=0;}
+    /**
+     * A client linked or imported before v6 has no fit record (state/client-fit.properties), so a Stock profile
+     * holding the Esteria client looked ready until preparation failed. The readiness worker checks such a
+     * client once per profile and client generation, reading only: it creates no folder and writes no record.
+     */
+    private volatile String unrecordedFitKey;
+    private volatile SetupReadiness.ClientFit unrecordedFit;
+    private volatile long unrecordedFitRetryAt;
+    private SetupReadiness.ClientFit unrecordedClientFit() {
+        io.github.russianranger.esteria.core.profile.ServerProfile profile=activeProfile;
+        if(root==null||profile==null||!profile.isStock()||busy.get())return null;
+        if(unrecordedFitKey==null&&android.os.SystemClock.elapsedRealtime()<unrecordedFitRetryAt)return null;
+        if(!"linked folder".equals(clientFiles)&&!"imported".equals(clientFiles))return null;
+        if(Files.isRegularFile(root.resolve(CLIENT_FIT),java.nio.file.LinkOption.NOFOLLOW_LINKS))return null;
+        String key=clientKey();
+        if(key==null)return null;
+        if(key.equals(unrecordedFitKey))return unrecordedFit;
+        unrecordedFit=null;unrecordedFitKey=key;
+        try {
+            Path data=root.resolve("game/generations").resolve(key.substring(key.indexOf(':')+1)).resolve("data");
+            if(!Files.isRegularFile(data.resolveSibling("complete"),java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    ||!Files.isDirectory(data,java.nio.file.LinkOption.NOFOLLOW_LINKS)||!data.toRealPath().equals(data))
+                throw new IOException("The current client generation is incomplete");
+            ImportedClientView view=ImportedClientView.of(data);view.requireAvailable(cancelled::get);
+            StockClientCompatibility.Report report=StockClientCompatibility.inspect(view.root,
+                getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS"),view::visible);
+            // The profile or its client changed while this read: read again next time.
+            if(!key.equals(clientKey())||busy.get()){unrecordedFitKey=null;return null;}
+            unrecordedFit=new SetupReadiness.ClientFit(report.fits(),report.fits()?"":report.errors.get(0),report.looksLikeEsteria());
+            log("Client fit checked (no record from its link or import) template="+profile.id+" fits="+report.fits()
+                +" esteria="+report.looksLikeEsteria()+(report.fits()?"":" reason="+report.errors.get(0)));
+        } catch(IOException|RuntimeException unavailable) {
+            // Only the kind: an unavailable linked folder's message names its path, which stays out of support bundles.
+            log("Client fit check unavailable: "+unavailable.getClass().getSimpleName());
+            // The card may be back in a minute: try again then.
+            unrecordedFitKey=null;unrecordedFitRetryAt=android.os.SystemClock.elapsedRealtime()+60_000;
+        }
+        return unrecordedFit;
+    }
+    /** "slot:generation" of the active profile's current client, read without creating anything; null if none. */
+    private String clientKey() {
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=activeNamed;
+        Path pointer=root.resolve("game/current");
+        try {
+            if(!Files.isRegularFile(pointer,java.nio.file.LinkOption.NOFOLLOW_LINKS)||Files.size(pointer)>80)return null;
+            String id=new String(Files.readAllBytes(pointer),StandardCharsets.UTF_8).trim();
+            return id.matches("[0-9a-f]{64}")?(named==null?"?":named.slot)+":"+id:null;
+        } catch(IOException unreadable){return null;}
+    }
     /** While a build runs, the ongoing notification shows its step, progress and time left. */
     private final Runnable buildNotification=new Runnable(){public void run(){
         if(!building())return;

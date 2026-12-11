@@ -289,6 +289,15 @@ tasks.register('profileStoreTest', JavaExec) {
 }
 check.dependsOn profileStoreTest
 
+// The one line Setup shows for a recorded failure, from every record format the app has written.
+tasks.register('recordedFailureTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.diagnostics.RecordedFailureTests'
+    maxHeapSize = '32m'
+}
+check.dependsOn recordedFailureTest
+
 // Source vault (AzeRRothMulti Phase 3): content-addressed source objects, their index and
 // origins, and family/commit detection from GitHub-shaped ZIP and tar.gz archives (host only).
 tasks.register('sourceVaultTest', JavaExec) {

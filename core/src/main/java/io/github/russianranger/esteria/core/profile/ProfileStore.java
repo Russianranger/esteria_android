@@ -127,6 +127,16 @@ public final class ProfileStore {
         return false;
     }
 
+    /**
+     * True when a profile's parked component holds any file. Folders alone hold nothing: a reader that
+     * found no client creates the empty client store, and switching away parks it with the profile.
+     */
+    public synchronized boolean parkedHasFiles(String slot, String component) throws IOException {
+        requireSlot(slot);
+        if (!COMPONENTS.contains(component)) throw new IOException("Unknown profile component");
+        return holdsFiles(parked(slot, component));
+    }
+
     /** A new named profile in the first slot that is free (no registration and no files). */
     public synchronized ProfileRegistry.Profile create(String name, String family, String client) throws IOException {
         recover();
@@ -166,7 +176,11 @@ public final class ProfileStore {
         Path live = live(component), parked = parked(target, component);
         requireNotLink(live); requireNotLink(parked);
         if (!exists(live)) throw new IOException("The active profile has no " + component + " to give");
-        if (exists(parked)) throw new IOException(to.name + " already has its own " + component + "; nothing was moved");
+        if (exists(parked)) {
+            if (holdsFiles(parked)) throw new IOException(to.name + " already has its own " + component + "; nothing was moved");
+            // Empty folders only (see parkedHasFiles): nothing to keep, and the component can take their place.
+            removeEmptyTree(parked);
+        }
         move(live, parked);
         hook.moved("giving", component);
     }
@@ -304,6 +318,31 @@ public final class ProfileStore {
     private static boolean emptyDirectory(Path directory) throws IOException {
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return false;
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) { return !entries.iterator().hasNext(); }
+    }
+
+    /** True when anything but folders is inside (a link counts as a file); past 4096 entries it says true. */
+    private static boolean holdsFiles(Path path) throws IOException {
+        if (!exists(path)) return false;
+        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) return true;
+        int seen = 0;
+        try (java.util.stream.Stream<Path> walk = Files.walk(path)) {
+            for (java.util.Iterator<Path> entries = walk.iterator(); entries.hasNext(); ) {
+                if (!Files.isDirectory(entries.next(), LinkOption.NOFOLLOW_LINKS) || ++seen > 4096) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Deletes a tree of empty folders, deepest first; a file found on the way stops it with nothing lost. */
+    private void removeEmptyTree(Path path) throws IOException {
+        List<Path> folders = new ArrayList<>();
+        try (java.util.stream.Stream<Path> walk = Files.walk(path)) { walk.forEach(folders::add); }
+        folders.sort((a, b) -> Integer.compare(b.getNameCount(), a.getNameCount()));
+        for (Path folder : folders) {
+            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Expected only empty folders in " + path.getFileName());
+            Files.delete(folder);
+        }
+        sync(path.getParent());
     }
 
     private void move(Path from, Path to) throws IOException {

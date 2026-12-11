@@ -61,9 +61,19 @@ final class SetupReadiness {
 
     boolean ready() { return steps[READY].done(); }
 
-    /** {@code runningAction}: the session service's operation in progress, or null when idle. */
+    /** Whether a client fits its profile's template, when no record says (see {@link SessionService#CLIENT_FIT}). */
+    static final class ClientFit {
+        final boolean fits, esteria;
+        final String reason;
+        ClientFit(boolean fits, String reason, boolean esteria) { this.fits = fits; this.reason = reason == null ? "" : reason; this.esteria = esteria; }
+    }
+
+    /**
+     * {@code runningAction}: the session service's operation in progress, or null when idle.
+     * {@code unrecordedFit}: the service's own check of a client linked or imported before fit records existed.
+     */
     static SetupReadiness read(Context context, Path root, ServerProfile profile, String clientFiles, boolean building,
-            boolean runtimeComplete, String runningAction) {
+            boolean runtimeComplete, String runningAction, ClientFit unrecordedFit) {
         Step server, client, world, extras, ready;
         boolean deviceBuild = false, stopped = false;
         long interruptions = 0;
@@ -130,22 +140,29 @@ final class SetupReadiness {
                 catch (IOException | IllegalArgumentException unreadable) { result = "unreadable"; }
             }
         }
-        // Does the client fit this profile's template? Recorded when it was linked or imported; a stock
-        // preparation that failed on it says so too (storage from before the record existed).
-        boolean misfit = false, esteria = false;
+        // Does the client fit this profile's template? Recorded when it was linked or imported (since v6). Older
+        // storage has no record: the service checks such a client once, and a stock preparation that failed on
+        // it says so too.
+        boolean misfit = false, esteria = false, recorded = false;
         String misfitReason = "";
         if (root != null && profile.isStock() && client.done()) {
             Path fit = root.resolve(SessionService.CLIENT_FIT);
             if (Files.isRegularFile(fit, LinkOption.NOFOLLOW_LINKS)) {
                 Properties values = new Properties();
                 try (InputStream input = Files.newInputStream(fit)) { values.load(input); } catch (IOException | IllegalArgumentException unreadable) { values.clear(); }
-                if (profile.id.equals(values.getProperty("template")) && "false".equals(values.getProperty("fits"))) {
+                recorded = profile.id.equals(values.getProperty("template")) && values.getProperty("fits") != null;
+                if (recorded && "false".equals(values.getProperty("fits"))) {
                     misfit = true; misfitReason = values.getProperty("reason", ""); esteria = "true".equals(values.getProperty("esteria"));
                 }
             }
-            if (!misfit && "failed".equals(result) && (failure.startsWith("This client does not fit") || failure.startsWith("Stock client preparation:"))) {
+            if (!recorded && unrecordedFit != null && !unrecordedFit.fits) {
+                misfit = true; misfitReason = unrecordedFit.reason; esteria = unrecordedFit.esteria;
+            }
+            // Last resort, only without a record or a check: the failure may be an earlier client's.
+            if (!recorded && unrecordedFit == null && "failed".equals(result)
+                    && (failure.startsWith("This client does not fit") || failure.startsWith("Stock client preparation:"))) {
                 misfit = true;
-                misfitReason = failure.replaceFirst("^(This client does not fit the Stock 3.3.5a template: |Stock client preparation: )", "");
+                misfitReason = failure.replaceFirst("^Stock client preparation: ", "").replaceFirst("^This client does not fit the Stock 3.3.5a template: ", "");
                 int end = misfitReason.indexOf(". A Stock");
                 if (end > 0) misfitReason = misfitReason.substring(0, end);
                 esteria = failure.contains("Esteria client");
@@ -207,13 +224,9 @@ final class SetupReadiness {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putBoolean(EXTRAS_REVIEWED, reviewed).apply();
     }
 
-    /** The message of a recorded failure ("java.io.IOException: message\n at …" → "message"), at most 240 characters. */
+    /** The message of a recorded failure ("\nfailure=java.io.IOException: message\n at …" → "message"), at most 240 characters. */
     private static String reason(String failure) {
-        if (failure == null || failure.isEmpty()) return "";
-        String first = failure.split("\n", 2)[0].trim();
-        int colon = first.indexOf(": ");
-        if (colon > 0 && first.substring(0, colon).matches("[A-Za-z0-9_.$]+(Exception|Error)")) first = first.substring(colon + 2);
-        return first.length() > 240 ? first.substring(0, 240) + "…" : first;
+        return io.github.russianranger.esteria.core.diagnostics.RecordedFailure.message(failure, 240);
     }
 
     private static String shortRevision(String revision) {
