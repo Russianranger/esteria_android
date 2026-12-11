@@ -228,6 +228,31 @@ highlighted and finished ones checked.
   operation; a build Android stopped), long help behind "About this" toggles on Setup, Options,
   Play and the build screen.
 
+## A client in the wrong profile (v6, v7)
+
+The owner's first setup (v5 bundle) linked the Esteria client to the Stock 3.3.5a profile (p1);
+stock world preparation needs the original 3.3.5a Wow.exe and stopped at step 3.
+
+- **Fit record** (v6, `SessionService.recordClientFit`): linking or importing a client writes
+  `state/client-fit.properties` (template, fits, the first reason, whether it looks like the
+  Esteria client by its archive names). It lives in the profile's state, so it parks with it.
+- **Clients from before the record** (v7): the v6 bundle showed a client linked under v5 with no
+  record, and a failed preparation recorded as `"\nfailure=java.io.IOException: …"`, whose first
+  line Setup read as empty, so step 2 kept its ✓. Now `core/.../diagnostics/RecordedFailure` reads
+  every record format the app has written (host-tested), and the readiness worker checks a
+  client without a record once per profile and client generation, reading only (no folder
+  created, no record written). Order of evidence: the record, then that check, then (only without
+  both) the failed preparation's text, which may be an earlier client's.
+- **Moving a client** (`ProfileStore.moveToProfile`): one rename of `game` into the target
+  profile's parking, then a switch to it; nothing is copied or checked again. A profile that was
+  opened without a client parks the empty client store a reader created (folders only); v7 lets a
+  client take its place (`parkedHasFiles`), while anything with a file or a link still refuses.
+  The source profile's fit record is deleted with the move and the target's is written.
+- **Profile moves and readers** (v7): a folder created by a reader between parking and restoring
+  stops a switch ("both live and parked … exist"). Setup's snapshot and support exports wait while
+  `SWITCH_PROFILE` or `MOVE_CLIENT` runs, and the Esteria map pack lookup no longer creates
+  `server-data-work/esteria-maps` (Setup asked it every few seconds in Esteria profiles).
+
 ## Phase 3: source store and intake (design, first parts built)
 
 - **Vault** (`core/.../source/SourceVault`, built): `vault/objects/<sha256>` holds every source
