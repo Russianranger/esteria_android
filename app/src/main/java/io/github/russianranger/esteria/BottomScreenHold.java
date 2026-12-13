@@ -102,11 +102,12 @@ final class BottomScreenHold {
             heldAtMs = SystemClock.uptimeMillis();
             host.startActivity(intent, ActivityOptions.makeBasic().setLaunchDisplayId(target.getDisplayId()).toBundle());
             log.accept("Bottom screen held for the session on display " + target.getDisplayId());
-            // Starting an activity on the other display can move that display to the top. The panel takes no
-            // focus, so keys would wait there: give focus back to this display (MainActivity also does this
-            // when it loses window focus within FOCUS_WINDOW_MS of the start).
+            // Starting an activity on the other display moves that display to the top, and Android sends keys and
+            // the controller to the top display. The panel takes no focus, so they would wait there until the top
+            // screen is touched: give the top back to this display (MainActivity also does this when it stops being
+            // the top resumed activity within FOCUS_WINDOW_MS of the start).
             host.getWindow().getDecorView().postDelayed(() -> {
-                if (!host.isFinishing() && !host.isDestroyed() && !host.hasWindowFocus()) refocus(host, log);
+                if (!host.isFinishing() && !host.isDestroyed() && (lostInput(host) || !host.hasWindowFocus())) refocus(host, log);
             }, 700);
             return true;
         } catch (RuntimeException refused) {
@@ -115,7 +116,32 @@ final class BottomScreenHold {
         }
     }
 
-    /** True for a window-focus loss of the game's activity caused by starting the panel. */
+    /**
+     * Whether each screen of the app is Android's top resumed activity. Since Android 10 each display keeps its own
+     * focused window, so a screen on the top display keeps window focus when another display moves to the top; only
+     * the top resumed state says where keys and the controller go (v49's check of window focus never saw the loss).
+     */
+    private static final java.util.WeakHashMap<Activity, Boolean> topResumed = new java.util.WeakHashMap<>();
+
+    /** From an activity's onTopResumedActivityChanged. */
+    static void topResumedChanged(Activity activity, boolean top) {
+        synchronized (topResumed) { topResumed.put(activity, top); }
+    }
+
+    /**
+     * True when keys and the controller no longer reach this screen although it is still in front on its own
+     * display (it keeps window focus there): another display moved to the top. After Home or another app, the
+     * screen has lost window focus as well, and the person's choice stands. Before Android 10: window focus only.
+     * Devices that keep one focused window for all displays take window focus away instead; the 700 ms checks and
+     * MainActivity's window-focus path (v49) cover those.
+     */
+    static boolean lostInput(Activity host) {
+        Boolean top;
+        synchronized (topResumed) { top = topResumed.get(host); }
+        return top != null ? !top && host.hasWindowFocus() : !host.hasWindowFocus();
+    }
+
+    /** True for a loss of input focus by the game's activity caused by starting the panel. */
     static boolean justHeld() {
         return heldAtMs >= 0 && SystemClock.uptimeMillis() - heldAtMs < FOCUS_WINDOW_MS;
     }
@@ -125,7 +151,7 @@ final class BottomScreenHold {
         try {
             ActivityManager activities = host.getSystemService(ActivityManager.class);
             if (activities != null) activities.moveTaskToFront(host.getTaskId(), 0);
-            log.accept("Input focus returned to the game display after holding the bottom screen");
+            log.accept("Input focus returned to the top screen (" + host.getClass().getSimpleName() + ") after a bottom-screen start");
         } catch (RuntimeException refused) {
             log.accept("Input focus could not be returned: " + refused.getClass().getSimpleName());
         }

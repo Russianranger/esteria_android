@@ -31,6 +31,8 @@ public final class InputBridge implements InputSink, AutoCloseable {
     private Thread writer;
     private boolean closed;
     private int buttonMask;
+    /** Events the guest helper accepted, by protocol type (0 pointer, 1 relative motion, 2 buttons, 3 key): counts only. */
+    private final long[] applied = new long[4];
 
     /** Connect off the UI thread after the owned helper is ready. */
     public static InputBridge connect(Context context, File sessionDirectory, Events events) throws IOException {
@@ -116,6 +118,8 @@ public final class InputBridge implements InputSink, AutoCloseable {
                 }
                 output.write(event); output.flush();
                 if (input.readInt() != 0) throw new IOException("Guest rejected input event");
+                int type = ((event[0] & 0xff) << 24) | ((event[1] & 0xff) << 16) | ((event[2] & 0xff) << 8) | (event[3] & 0xff);
+                synchronized (applied) { if (type >= 0 && type < applied.length) applied[type]++; }
                 if (events != null) events.inputApplied();
             }
         } catch (IOException | RuntimeException error) {
@@ -124,6 +128,13 @@ public final class InputBridge implements InputSink, AutoCloseable {
             if (failed && events != null) events.failed("input-transport-failed");
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt(); synchronized (this) { disconnect(); }
+        }
+    }
+    /** What the guest helper accepted so far, for the session's input summary; never which keys. */
+    public String appliedSummary() {
+        synchronized (applied) {
+            return "pointer=" + applied[0] + " relative=" + applied[1] + " buttons=" + applied[2] + " keys=" + applied[3]
+                + (closed ? " (closed)" : "");
         }
     }
     private synchronized void disconnect() {

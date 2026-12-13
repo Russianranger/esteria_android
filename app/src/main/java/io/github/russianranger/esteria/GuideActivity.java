@@ -42,7 +42,8 @@ public final class GuideActivity extends Activity {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
                 ActivityOptions.makeBasic().setLaunchDisplayId(below.getDisplayId()).toBundle());
             host.getWindow().getDecorView().postDelayed(() -> {
-                if (!host.isFinishing() && !host.isDestroyed() && !host.hasWindowFocus()) BottomScreenHold.refocus(host, line -> { });
+                if (!host.isFinishing() && !host.isDestroyed() && (BottomScreenHold.lostInput(host) || !host.hasWindowFocus()))
+                    BottomScreenHold.refocus(host, line -> { });
             }, 700);
             return true;
         } catch (RuntimeException refused) {
@@ -156,7 +157,15 @@ public final class GuideActivity extends Activity {
                 + "Esteria custom profile, then prepare there; or link an unmodified 3.3.5a client to the Stock profile. The move "
                 + "copies nothing and does not check the folder again; an Esteria profile you only opened before can take it.",
             "World preparation failed or paused: prepare again; it continues where it stopped. Send the support bundle if it repeats.",
-            "The client cannot be read: insert the SD card; link the folder again if it moved.");
+            "The client cannot be read: insert the SD card; link the folder again if it moved.",
+            "The controller seems to do nothing at the login and character screens: with the ConsolePort layout its buttons "
+                + "send ConsolePort's keys, and ConsolePort only runs once you are in the world. On those screens the right stick "
+                + "moves the pointer, pressing the left stick (L3) clicks and the right stick (R3) right-clicks; type with the "
+                + "on-screen keyboard (⚙ → Keyboard) or a keyboard connected to the device. Options → Controller layout → Classic "
+                + "uses Y to switch the sticks between camera and pointer instead.",
+            "The controller or keyboard does nothing in the game at all: tap the top screen once. Since version 8 the app takes "
+                + "the keys back by itself after the bottom screen opens; if it still happens, export the support bundle: its "
+                + "game input line counts what reached the app, the game view and the game (never which keys).");
         button(page, "Close the guide", this::finish, true);
         setContentView(scroll);
         navigation = new ControllerNavigation(this, page, new ControllerNavigation.Sections() {

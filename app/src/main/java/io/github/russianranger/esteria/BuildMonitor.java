@@ -51,6 +51,14 @@ final class BuildMonitor {
         show(host, log);
     }
 
+    /** When the monitor was last started (uptime): a loss of input focus right after it is the start's. */
+    private static long shownAt = -1;
+
+    /** True for a loss of input focus by the screen that started the monitor, caused by starting it. */
+    static boolean justShown() {
+        return shownAt >= 0 && android.os.SystemClock.uptimeMillis() - shownAt < BottomScreenHold.FOCUS_WINDOW_MS;
+    }
+
     /** Starts the monitor on the second display; false on a one-screen device or when Android refuses. */
     static boolean show(Activity host, Consumer<String> log) {
         Display below = BottomScreenHold.secondDisplay(host);
@@ -60,9 +68,11 @@ final class BuildMonitor {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION),
                 ActivityOptions.makeBasic().setLaunchDisplayId(below.getDisplayId()).toBundle());
             log.accept("Build monitor shown on display " + below.getDisplayId());
-            // The monitor takes no focus; give input back to this screen if starting it moved focus.
+            shownAt = android.os.SystemClock.uptimeMillis();
+            // The monitor takes no focus; give input back to this screen if starting it moved the top display.
             host.getWindow().getDecorView().postDelayed(() -> {
-                if (!host.isFinishing() && !host.isDestroyed() && !host.hasWindowFocus()) BottomScreenHold.refocus(host, log);
+                if (!host.isFinishing() && !host.isDestroyed() && (BottomScreenHold.lostInput(host) || !host.hasWindowFocus()))
+                    BottomScreenHold.refocus(host, log);
             }, 700);
             return true;
         } catch (RuntimeException refused) {

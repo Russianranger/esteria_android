@@ -124,6 +124,30 @@ public final class GamePresentationPanel extends FrameLayout {
 
     /** Activity.onStart/onResume forwards here; it does not create processes. */
     public void resume() { uiThread(); foreground = true; resumeView(); }
+    /** Controller and keyboard events the activity handed to the game view because it did not hold focus. */
+    private int routed;
+    /**
+     * From the activity, before its views: a controller button or physical key goes to the game view even when
+     * another view of the window holds focus (the gear, after a dialog). False leaves the event to normal dispatch.
+     */
+    public boolean routeToGame(android.view.KeyEvent event) {
+        if (game == null || game.hasFocus() || !GameInputView.gameKey(event)) return false;
+        routed++; game.requestFocus();
+        return game.dispatchKeyEvent(event);
+    }
+    /** As above for a controller's sticks and triggers. */
+    public boolean routeToGame(android.view.MotionEvent event) {
+        if (game == null || game.hasFocus() || !event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)) return false;
+        routed++; game.requestFocus();
+        return game.dispatchGenericMotionEvent(event);
+    }
+    /** True when the game view itself holds focus (normal dispatch then reaches it). */
+    public boolean gameFocused() { return game != null && game.hasFocus(); }
+    /** The game view's input counts (no keys or text), and how many events reached it without focus. */
+    public String inputSummary() {
+        GameInputView view = game;
+        return (view == null ? "no game view" : view.inputSummary()) + " routedWithoutFocus=" + routed;
+    }
     /** Neutralize held input, detach rendering and mute audio immediately. */
     public void pause() { uiThread(); foreground = false; keyboardRequested = false; pauseView(); }
     private void resumeView() {

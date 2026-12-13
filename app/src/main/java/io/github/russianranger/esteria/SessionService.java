@@ -2015,6 +2015,8 @@ public final class SessionService extends Service {
         android.content.SharedPreferences display=getSharedPreferences("game-display",MODE_PRIVATE);
         facts.put("game.frameCap.nextStart",String.valueOf(display.getInt("frameCap",30)));
         facts.put("game.input.lookPercent",String.valueOf(display.getInt("lookPercent",100)));
+        // Counts and states only (MainActivity.noteGameInputSummary): no keys, text or positions.
+        facts.put("game.lastSession.input",display.getString("lastSessionInput","none recorded"));
         facts.put("game.bottomScreen.hold",Boolean.toString(display.getBoolean(BottomScreenHold.PREFERENCE,true)));
         facts.put("game.bottomScreen.mode",BottomScreenHold.mode(this).name().toLowerCase(java.util.Locale.ROOT));
         facts.put("game.bottomScreen.showing",Boolean.toString(BottomScreenHold.showing()));

@@ -222,6 +222,15 @@ public final class BuildActivity extends Activity {
     }
 
     @Override protected void onResume() { super.onResume(); ui.post(refresh); }
+    /** Starting the monitor below moves Android's top display there; the monitor takes no keys, so take them back. */
+    @android.annotation.TargetApi(29)
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        BottomScreenHold.topResumedChanged(this, top);
+        SessionService bound = service;
+        if (!top && BuildMonitor.justShown() && BottomScreenHold.lostInput(this))
+            BottomScreenHold.refocus(this, line -> { if (bound != null) bound.note(line); });
+    }
     @Override protected void onPause() { ui.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onDestroy() {
         reader.shutdownNow();

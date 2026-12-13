@@ -49,6 +49,15 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
     private final ViewTreeObserver.OnPreDrawListener observeIme = () -> { refreshImeVisibility(); return true; };
     private long keyboardGeneration;
     private long previousFrame;
+    /**
+     * What reached this view during the session and what became of it, for the input summary in the launcher
+     * log and support bundle. Counts only: never which keys or text.
+     */
+    private int touches, controllerButtons, stickMoves, keyboardKeys, otherKeys, setAside, imeCommits, imeRefused,
+            keyboardsOpened, keyboardsUnavailable, focusLosses, windowFocusLosses;
+    private String firstSetAside = "";
+    private long firstControllerAt = -1;
+    private final long boundAt = android.os.SystemClock.elapsedRealtime();
     public GameInputView(Context context, InputSink sink, SurfaceBridge presentation, Events events) {
         super(context);
         this.sink = sink; this.router = new GameInputRouter(sink);
@@ -115,10 +124,12 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
         InputMethodManager ime = (InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (ime != null) ime.restartInput(this);
         if (ime == null || !ime.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)) {
+            keyboardsUnavailable++;
             invalidateKeyboard(); startTick();
             if (events != null) events.rejected("Software keyboard is unavailable");
-        } else if (Build.VERSION.SDK_INT >= 30) {
-            getViewTreeObserver().addOnPreDrawListener(observeIme);
+        } else {
+            keyboardsOpened++;
+            if (Build.VERSION.SDK_INT >= 30) getViewTreeObserver().addOnPreDrawListener(observeIme);
         }
     }
     private void invalidateKeyboard() {
@@ -168,7 +179,11 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
     }
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus) { openPendingKeyboard(); startTick(); } else neutralize(true);
+        if (focus) { openPendingKeyboard(); startTick(); } else { windowFocusLosses++; neutralize(true); }
+    }
+    @Override protected void onFocusChanged(boolean focus, int direction, android.graphics.Rect previous) {
+        super.onFocusChanged(focus, direction, previous);
+        if (!focus) focusLosses++;
     }
     private void refreshImeVisibility() {
         if (!keyboard || Build.VERSION.SDK_INT < 30) return;
@@ -185,6 +200,38 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
     private boolean controlsReady() {
         refreshImeVisibility();
         return attached && surfaceReady && writerAttached && frameWidth > 0 && !failed && !keyboard && !sessionPaused && hasWindowFocus();
+    }
+    /** Why {@link #controlsReady()} says no, for the input summary. */
+    private String notReady() {
+        if (failed) return "input-failed";
+        if (!attached) return "view-detached";
+        if (!surfaceReady) return "no-surface";
+        if (!writerAttached) return "display-detached";
+        if (frameWidth <= 0) return "no-frame-yet";
+        if (keyboard) return "on-screen-keyboard-open";
+        if (sessionPaused) return "session-paused";
+        if (!hasWindowFocus()) return "no-window-focus";
+        return "ready";
+    }
+    /** A controller or keyboard event that arrived while input was not ready: set aside, never queued. */
+    private boolean setAside() {
+        setAside++;
+        if (firstSetAside.isEmpty()) firstSetAside = notReady();
+        return true;
+    }
+    private void controllerSeen() {
+        if (firstControllerAt < 0) firstControllerAt = android.os.SystemClock.elapsedRealtime();
+    }
+    /** One line for the launcher log and support bundle: what reached the game view and what it did with it. */
+    public String inputSummary() {
+        return "touches=" + touches + " controllerButtons=" + controllerButtons + " stickMoves=" + stickMoves
+            + " keyboardKeys=" + keyboardKeys + " otherKeys=" + otherKeys
+            + " setAside=" + setAside + (firstSetAside.isEmpty() ? "" : " (first: " + firstSetAside + ")")
+            + " onScreenKeyboard=" + keyboardsOpened + " opened/" + keyboardsUnavailable + " unavailable"
+            + " onScreenText=" + imeCommits + " committed/" + imeRefused + " refused"
+            + " viewFocusLosses=" + focusLosses + " windowFocusLosses=" + windowFocusLosses
+            + (firstControllerAt < 0 ? " firstController=none" : " firstController=+" + (firstControllerAt - boundAt) / 1000 + "s")
+            + " now=" + notReady() + (hasFocus() ? " focused" : " not-focused");
     }
     private void startTick() {
         if (ticking || !router.hasStickMotion() || !controlsReady()) return;
@@ -224,7 +271,8 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
     }
     @Override public boolean onGenericMotionEvent(MotionEvent event) {
         if ((event.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-            if (!controlsReady()) return true;
+            stickMoves++; controllerSeen();
+            if (!controlsReady()) return setAside();
             if (!selectController(event.getDeviceId())) return true;
             return act(() -> { router.sticks(axis(event, MotionEvent.AXIS_X), axis(event, MotionEvent.AXIS_Y),
                     axis(event, MotionEvent.AXIS_Z), axis(event, MotionEvent.AXIS_RZ),
@@ -256,6 +304,46 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
             default: return null;
         }
     }
+    /** A hardware keyboard with letters (not a controller, not the on-screen keyboard's virtual device). */
+    private static boolean physicalKeyboard(InputDevice device) {
+        return device != null && !device.isVirtual() && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+    }
+    /**
+     * The X11 symbol a physical key sends, or 0 for keys the game does not get (Android's own keys, the number
+     * pad, lock keys, Meta). Only symbols the US keymap has unshifted: the guest refuses any other, and a refusal
+     * ends the session's input. Right-hand modifiers send the left-hand ones.
+     */
+    static int keyboardSymbol(int code) {
+        if (code >= KeyEvent.KEYCODE_A && code <= KeyEvent.KEYCODE_Z) return 'a' + (code - KeyEvent.KEYCODE_A);
+        if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9) return '0' + (code - KeyEvent.KEYCODE_0);
+        if (code >= KeyEvent.KEYCODE_F1 && code <= KeyEvent.KEYCODE_F12) return 0xffbe + (code - KeyEvent.KEYCODE_F1);
+        switch (code) {
+            case KeyEvent.KEYCODE_SPACE: return ' ';
+            case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER: return 0xff0d;
+            case KeyEvent.KEYCODE_ESCAPE: return 0xff1b;
+            case KeyEvent.KEYCODE_TAB: return 0xff09;
+            case KeyEvent.KEYCODE_DEL: return 0xff08;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return 0xff51;
+            case KeyEvent.KEYCODE_DPAD_UP: return 0xff52;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return 0xff53;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return 0xff54;
+            case KeyEvent.KEYCODE_SHIFT_LEFT: case KeyEvent.KEYCODE_SHIFT_RIGHT: return 0xffe1;
+            case KeyEvent.KEYCODE_CTRL_LEFT: case KeyEvent.KEYCODE_CTRL_RIGHT: return 0xffe3;
+            case KeyEvent.KEYCODE_ALT_LEFT: case KeyEvent.KEYCODE_ALT_RIGHT: return 0xffe9;
+            case KeyEvent.KEYCODE_GRAVE: return '`';
+            case KeyEvent.KEYCODE_MINUS: return '-';
+            case KeyEvent.KEYCODE_EQUALS: return '=';
+            case KeyEvent.KEYCODE_LEFT_BRACKET: return '[';
+            case KeyEvent.KEYCODE_RIGHT_BRACKET: return ']';
+            case KeyEvent.KEYCODE_BACKSLASH: return '\\';
+            case KeyEvent.KEYCODE_SEMICOLON: return ';';
+            case KeyEvent.KEYCODE_APOSTROPHE: return '\'';
+            case KeyEvent.KEYCODE_COMMA: return ',';
+            case KeyEvent.KEYCODE_PERIOD: return '.';
+            case KeyEvent.KEYCODE_SLASH: return '/';
+            default: return 0;
+        }
+    }
     @Override public boolean onKeyPreIme(int code, KeyEvent event) {
         if (keyboard && code == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) hideKeyboard();
         return super.onKeyPreIme(code, event);
@@ -265,16 +353,34 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
         InputDevice device = event.getDevice();
         boolean gamepad = event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
                 (device != null && (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK)));
-        if (button != null && gamepad) {
-            if (!controlsReady()) return true;
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        if (button == null || !gamepad) {
+            int symbol = gamepad || !physicalKeyboard(device) ? 0 : keyboardSymbol(event.getKeyCode());
+            if (symbol == 0) { if (down && event.getRepeatCount() == 0) otherKeys++; return super.dispatchKeyEvent(event); }
+            // A physical keyboard: the key's US base symbol, as the on-screen keyboard sends it; the game's own
+            // Shift makes capitals and symbols. Android's repeats are not sent (the key stays down until it is up).
             if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) return true;
-            if (!selectController(event.getDeviceId())) return true;
-            boolean oldMode = router.cursorMode();
-            boolean result = act(() -> router.button(button, event.getAction() == KeyEvent.ACTION_DOWN));
-            if (events != null && oldMode != router.cursorMode()) events.cursorModeChanged(router.cursorMode());
-            return result;
+            if (down && event.getRepeatCount() > 0) return true;
+            if (down) keyboardKeys++;
+            if (!controlsReady()) return setAside();
+            return act(() -> sink.key(symbol, down));
         }
-        return super.dispatchKeyEvent(event);
+        // A controller button the router maps.
+        if (down && event.getRepeatCount() == 0) { controllerButtons++; controllerSeen(); }
+        if (!controlsReady()) return setAside();
+        if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) return true;
+        if (!selectController(event.getDeviceId())) return true;
+        boolean oldMode = router.cursorMode();
+        boolean result = act(() -> router.button(button, down));
+        if (events != null && oldMode != router.cursorMode()) events.cursorModeChanged(router.cursorMode());
+        return result;
+    }
+    /** True for an event a controller or a physical keyboard sends, which the game owns while it runs. */
+    public static boolean gameKey(KeyEvent event) {
+        InputDevice device = event.getDevice();
+        boolean gamepad = event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
+                (device != null && (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK)));
+        return gamepad ? mapping(event.getKeyCode()) != null : physicalKeyboard(device) && keyboardSymbol(event.getKeyCode()) != 0;
     }
     /**
      * One finger is the left mouse button where it touches. Two fingers dragged up or down turn the
@@ -286,6 +392,7 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
         if (!controlsReady()) { endTouch(); return false; }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
+                touches++;
                 requestFocus(); endTouch();
                 touch = event.getPointerId(0);
                 touchDownX = event.getX(0); touchDownY = event.getY(0);
@@ -387,7 +494,10 @@ public final class GameInputView extends SurfaceView implements SurfaceHolder.Ca
                 super.closeConnection();
             }
             @Override public boolean commitText(CharSequence text, int position) {
-                return ready() && act(() -> composing.commit(sink, text));
+                if (!ready()) { imeRefused++; return false; }
+                boolean sent = act(() -> composing.commit(sink, text));
+                if (sent) imeCommits++; else imeRefused++;
+                return sent;
             }
             @Override public boolean setComposingText(CharSequence text, int position) {
                 return ready() && composing.stage(text);

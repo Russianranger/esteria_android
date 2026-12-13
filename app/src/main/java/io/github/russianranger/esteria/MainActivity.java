@@ -60,6 +60,15 @@ public final class MainActivity extends Activity {
     private android.app.AlertDialog gameSettings;
     private GamePresentationPanel gamePanel;
     private GameSession.Handle boundGame;
+    /**
+     * Controller and keyboard events that reached this activity while the game view was attached (counts only,
+     * never which keys), and whether the first one's state was logged: with the view's and the guest's counts,
+     * the session's input summary says where input stopped.
+     */
+    private int gameKeysHere, gameSticksHere;
+    private boolean firstGameInputLogged;
+    /** Android's top resumed activity (keys and the controller go to its display); see BottomScreenHold.lostInput. */
+    private boolean topResumed=true;
 
     private Button startGame,exportSupport,launcherForceStop;
     // Options page entries; each shows its current choice.
@@ -495,8 +504,15 @@ public final class MainActivity extends Activity {
     @android.annotation.TargetApi(29)
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
+        topResumed=top;
+        BottomScreenHold.topResumedChanged(this,top);
         SessionService bound=service;
         if(bound!=null&&bound.game()!=null)bound.note(top?"Game activity is the top resumed activity again":"Game activity lost the top resumed activity");
+        // Holding the bottom screen (or starting the build monitor) moved Android's top display there. Neither takes
+        // keys, so the controller would wait there until the top screen is touched: take the top display back.
+        if(top||!BottomScreenHold.lostInput(this))return;
+        if(bound!=null&&bound.game()!=null&&BottomScreenHold.justHeld())BottomScreenHold.refocus(this,bound::note);
+        else if(BuildMonitor.justShown())BottomScreenHold.refocus(this,line->{SessionService now=service;if(now!=null)now.note(line);});
     }
     private static void relabel(Button button,String label) {
         if(button!=null&&!android.text.TextUtils.equals(button.getText(),label))button.setText(label);
@@ -532,6 +548,7 @@ public final class MainActivity extends Activity {
             gameRoot.addView(gamePanel,new FrameLayout.LayoutParams(-1,-1));
             gear=new io.github.russianranger.esteria.presentation.SettingsGear(this,gameRoot,this::showGameSettings);
             rootView.addView(gameRoot,new FrameLayout.LayoutParams(-1,-1));launcher.setVisibility(View.GONE);boundGame=owner;
+            gameKeysHere=gameSticksHere=0;firstGameInputLogged=false;
             applyControllerLayout();
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             immersive(true);
@@ -542,6 +559,7 @@ public final class MainActivity extends Activity {
     }
     private void detachGameView() {
         if(gameRoot==null)return;
+        noteGameInputSummary();
         if(gameSettings!=null)gameSettings.dismiss();
         if(gamePanel!=null){gamePanel.pause();gamePanel.unbind();}
         if(gameRoot!=null)rootView.removeView(gameRoot);
@@ -549,6 +567,28 @@ public final class MainActivity extends Activity {
         applyGamePacing(false);
         if(launcher!=null)launcher.setVisibility(View.VISIBLE);
         getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+    /**
+     * One line per game view for the launcher log and support bundle: what reached this activity, the game view
+     * and the guest's input helper. Counts and states only: no keys, text or positions.
+     */
+    private void noteGameInputSummary(){
+        GameSession.Handle owner=boundGame;
+        io.github.russianranger.esteria.presentation.ClientPresentationSession presentation=owner==null?null:owner.presentation();
+        String line="Game input: activity controllerOrKeyboard="+gameKeysHere+" sticks="+gameSticksHere
+            +"; view "+(gamePanel==null?"none":gamePanel.inputSummary())
+            +"; guest accepted "+(presentation==null?"unknown":presentation.inputApplied());
+        getSharedPreferences("game-display",MODE_PRIVATE).edit().putString("lastSessionInput",line).apply();
+        SessionService bound=service;
+        if(bound!=null)bound.note(line);
+    }
+    /** The first controller or keyboard event of a game view, with where Android and the view had focus then. */
+    private void noteFirstGameInput(String kind){
+        if(firstGameInputLogged)return;
+        firstGameInputLogged=true;
+        SessionService bound=service;
+        if(bound!=null)bound.note("Game input: first "+kind+" reached the app; topResumed="+topResumed
+            +" windowFocus="+hasWindowFocus()+" gameViewFocused="+(gamePanel!=null&&gamePanel.gameFocused()));
     }
     /** While the game is shown, prefer the slowest display mode that fits the frame cap and,
      * when chosen and supported, clocks the device can sustain. Both are cleared on leaving
@@ -944,11 +984,20 @@ public final class MainActivity extends Activity {
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (gamePanel == null && navigation != null && navigation.key(event)) return true;
+        if (gamePanel != null && io.github.russianranger.esteria.input.GameInputView.gameKey(event)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) { gameKeysHere++; noteFirstGameInput("button or key"); }
+            // The controller and keyboard belong to the game, whichever view of this window holds focus.
+            if (gamePanel.routeToGame(event)) return true;
+        }
         return super.dispatchKeyEvent(event);
     }
     @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
         if (gamePanel == null && navigation != null && navigation.motion(event)) return true;
         if (navigation != null) navigation.release();
+        if (gamePanel != null && event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)) {
+            gameSticksHere++; noteFirstGameInput("stick or trigger");
+            if (gamePanel.routeToGame(event)) return true;
+        }
         return super.dispatchGenericMotionEvent(event);
     }
     /** B: back to Play from another page; on Play the launcher steps aside (the session keeps running). */

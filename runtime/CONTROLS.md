@@ -43,6 +43,25 @@ late callbacks cannot type into a resumed game. Composition backspace and Enter
 operate on the staged draft before any guest text is emitted; unsupported dead
 keys are rejected without crashing the input callback.
 
+A physical keyboard (an Android input device of the alphabetic keyboard type that
+is not a controller and not virtual) sends each key's US base symbol while it is
+held: letters, digits, the unshifted punctuation keys, Space, Enter, Escape, Tab,
+Backspace, the arrows, F1-F12 and Shift, Ctrl and Alt (right-hand modifiers send
+the left-hand ones); the game's own Shift makes capitals and symbols. Android's key
+repeats are not sent. Other keys (Android's own keys, the number pad, lock keys,
+Meta) stay with Android. Only symbols the US keymap has unshifted are used because
+the guest helper refuses any other, and a refusal ends the session's input.
+
+While the game view is attached, the activity hands controller buttons, sticks and
+physical keys to it even when another view of the window holds focus. Each game
+view's input summary (launcher log `Game input:` and the bundle's
+`game.lastSession.input`) counts what reached the activity, the game view (touches,
+controller buttons, stick moves, keyboard keys, events set aside while input was not
+ready with the first reason, on-screen keyboard text commits) and what the guest
+helper accepted by kind; it never records which keys, text or positions. The first
+controller or keyboard event of a view is logged with Android's top resumed state,
+window focus and whether the game view held focus.
+
 The presentation toolbar exposes `showKeyboard()` / `hideKeyboard()`. The initial
 IME adapter supports printable ASCII, Tab, Enter and
 backspace. It stages composition, validates complete commits, emits explicit Shift

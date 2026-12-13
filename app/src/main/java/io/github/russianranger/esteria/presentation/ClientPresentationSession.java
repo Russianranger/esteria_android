@@ -455,6 +455,8 @@ public final class ClientPresentationSession implements AutoCloseable {
         cleanup.setDaemon(true);cleanup.start();
     }
     public InputSink input()throws IOException {check();if(!ready)throw new IOException("Input is not ready");return input;}
+    /** The guest helper's accepted events by kind (counts only), for the session's input summary; also after closing. */
+    public String inputApplied(){InputBridge bridge=input;return bridge==null?"no transport":bridge.appliedSummary();}
     /** Fixed display/audio settings plus this runtime's required Wine adaptation. */
     public Map<String,String> wineEnvironment()throws IOException {
         check();if(!ready)throw new IOException("Presentation session is not ready");
