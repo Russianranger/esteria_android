@@ -278,14 +278,28 @@ stock world preparation needs the original 3.3.5a Wow.exe and stopped at step 3.
   `sql/base/auth_database.sql`) and CMaNGOS (`src/mangosd` with `src/game`), and reads the commit
   GitHub writes into its archives (the ZIP comment; the tar's pax `comment` record), so an
   imported GitHub ZIP is tied to its exact commit.
-- **GitHub intake** (next): repository URL and an exact 40-hex commit (a branch or tag may be looked
-  up, but the commit it resolves to is shown, confirmed and recorded; a branch never selects a
-  build input). Before anything is fetched the app lists every URL it needs (the commit's tree
-  listing to find submodules, then one archive per repository and commit) and offers "Allow
-  download" or "Offline only", which shows the same links to download elsewhere and import; an
-  import is checked against the hash and commit the plan expects (revision 9).
-- **ZIP intake** (next): any archive goes into the vault; the detected family and commit are shown;
-  an unknown family is kept but cannot build until an adapter exists.
+- **GitHub intake** (built, v9; `core/.../source/GitHubSource`, `SourcePlan`, app `SourceDownloads`,
+  Options → Server sources): repository (owner/name, a github.com address or git@github.com:…) and
+  an exact 40-hex commit; a branch or tag is looked up once (`api.github.com/…/commits/<ref>`), its
+  commit shown and recorded with the name it came from, and the name never selects anything. Two
+  choices, each showing its links first: the lookup (the branch lookup, `.gitmodules` from
+  raw.githubusercontent.com at the commit, and GitHub's contents listing for each submodule path,
+  which gives the commit the parent records; nested submodules to depth 3, at most 32; a submodule
+  hosted outside GitHub stops the lookup), then the downloads (one `github.com/<repo>/archive/
+  <commit>.zip` per repository and commit, served from codeload.github.com). "Allow download" runs
+  them in the app (only api.github.com, raw.githubusercontent.com, github.com and
+  codeload.github.com; every redirect checked again; bounded; cancellable); each archive is kept only
+  if it records the commit it was fetched for (git archive writes it). "Offline only" keeps the plan
+  waiting in the vault (`plans/`) with the links to download elsewhere; imported archives that record
+  the expected commits complete it. A complete source becomes a source set (`sets/<owner>_<name>_
+  <commit>.json`: the top archive and each submodule's path, repository, commit and vault object),
+  written only after every object is stored. An interrupted download resumes with what is missing.
+  The tree listing the plan text mentioned is done as `.gitmodules` plus the contents listing per
+  submodule path: the same commits, without reading a whole repository's tree.
+- **ZIP intake** (built, v9): Import a source archive stores any ZIP or tar.gz untouched (only its file
+  name is kept as its origin, and stays out of logs and support bundles); the detected family and
+  commit are shown; an unknown family is kept but marked as not buildable. Check the stored sources
+  hashes every object again.
 - **Builds from the vault** (Phase 3/4 boundary): the build environment becomes its own pinned
   artifact (the Phase 1 kit carries it today), the family adapter supplies the recipe (CMake
   arguments, outputs, declared downloads), and `azm-build prepare` unpacks vault objects instead

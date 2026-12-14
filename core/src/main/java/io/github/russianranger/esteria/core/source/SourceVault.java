@@ -205,6 +205,171 @@ public final class SourceVault {
         }
     }
 
+    /** The object holding a GitHub repository's archive at a commit (any submodule path), or null. */
+    public synchronized Entry findGitHub(String repo, String commit) throws IOException {
+        Origin wanted = Origin.github(repo, commit, "");
+        for (Entry entry : load().values())
+            for (Origin origin : entry.origins)
+                if ("github".equals(origin.kind) && origin.repo.equalsIgnoreCase(wanted.repo) && origin.commit.equals(wanted.commit)) return entry;
+        return null;
+    }
+
+    /** Records another origin for an object the vault already holds (a submodule used again elsewhere). */
+    public synchronized Entry addOrigin(String sha256, Origin origin) throws IOException {
+        requireHash(sha256);
+        Map<String, Entry> index = load();
+        Entry existing = index.get(sha256);
+        if (existing == null) throw new IOException("The source vault does not hold " + sha256.substring(0, 12));
+        if ("github".equals(origin.kind) && !existing.commit.isEmpty() && !existing.commit.equals(origin.commit))
+            throw new IOException("These bytes are commit " + existing.commit.substring(0, 12) + ", not " + origin.commit.substring(0, 12));
+        for (Origin item : existing.origins) if (item.same(origin)) return existing;
+        if (existing.origins.size() >= MAX_ORIGINS) return existing;
+        List<Origin> origins = new ArrayList<>(existing.origins);
+        origins.add(origin);
+        Entry merged = new Entry(sha256, existing.bytes, existing.addedAt, existing.family, existing.commit, origins);
+        index.put(sha256, merged);
+        store(index);
+        return merged;
+    }
+
+    /**
+     * Records a complete source set ({@code sets/<owner>_<name>_<commit>.json}): every object it names
+     * must be in the vault, with the commit its archive records when it records one.
+     */
+    public synchronized void putSet(SourceSet set) throws IOException {
+        Map<String, Entry> index = load();
+        requireSetObject(index, set.object, set.commit);
+        for (SourceSet.Part part : set.parts) requireSetObject(index, part.object, part.commit);
+        Path sets = folder.resolve("sets");
+        if (Files.isSymbolicLink(sets)) throw new IOException("The source vault's sets cannot be a symbolic link");
+        if (!Files.isDirectory(sets, LinkOption.NOFOLLOW_LINKS))
+            Files.createDirectories(sets, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Path target = sets.resolve(set.fileName()), temporary = sets.resolve(set.fileName() + ".new");
+        Files.deleteIfExists(temporary);
+        try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+             OutputStream output = java.nio.channels.Channels.newOutputStream(channel)) {
+            output.write(set.json().getBytes(StandardCharsets.UTF_8));
+            output.flush();
+            channel.force(true);
+        }
+        Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        sync(sets);
+    }
+
+    /** Every recorded source set, newest first; an unreadable set file stops the read (it is never skipped quietly). */
+    public synchronized List<SourceSet> sets() throws IOException {
+        Path sets = folder.resolve("sets");
+        List<SourceSet> out = new ArrayList<>();
+        if (!Files.isDirectory(sets, LinkOption.NOFOLLOW_LINKS)) return out;
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(sets, "*.json")) {
+            for (Path file : files) {
+                if (out.size() >= MAX_OBJECTS) throw new IOException("Too many source sets");
+                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > SourceSet.MAX_JSON)
+                    throw new IOException("Invalid source set " + file.getFileName());
+                SourceSet set = SourceSet.read(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+                if (!set.fileName().equals(file.getFileName().toString())) throw new IOException("A source set is misnamed: " + file.getFileName());
+                out.add(set);
+            }
+        }
+        out.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
+        return out;
+    }
+
+    /** Keeps a plan until its archives are all in the vault ({@code plans/<owner>_<name>_<commit>.json}). */
+    public synchronized void putPlan(SourcePlan plan) throws IOException {
+        Path plans = folder.resolve("plans");
+        if (Files.isSymbolicLink(plans)) throw new IOException("The source vault's plans cannot be a symbolic link");
+        if (!Files.isDirectory(plans, LinkOption.NOFOLLOW_LINKS))
+            Files.createDirectories(plans, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Path target = plans.resolve(plan.fileName()), temporary = plans.resolve(plan.fileName() + ".new");
+        Files.deleteIfExists(temporary);
+        try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+             OutputStream output = java.nio.channels.Channels.newOutputStream(channel)) {
+            output.write(plan.json().getBytes(StandardCharsets.UTF_8));
+            output.flush();
+            channel.force(true);
+        }
+        Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        sync(plans);
+    }
+
+    /** Plans still waiting for archives, oldest first. */
+    public synchronized List<SourcePlan> plans() throws IOException {
+        Path plans = folder.resolve("plans");
+        List<SourcePlan> out = new ArrayList<>();
+        if (!Files.isDirectory(plans, LinkOption.NOFOLLOW_LINKS)) return out;
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(plans, "*.json")) {
+            for (Path file : files) {
+                if (out.size() >= MAX_OBJECTS) throw new IOException("Too many source plans");
+                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > SourcePlan.MAX_JSON)
+                    throw new IOException("Invalid source plan " + file.getFileName());
+                SourcePlan plan = SourcePlan.read(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+                if (!plan.fileName().equals(file.getFileName().toString())) throw new IOException("A source plan is misnamed: " + file.getFileName());
+                out.add(plan);
+            }
+        }
+        out.sort((a, b) -> Long.compare(a.createdAt, b.createdAt));
+        return out;
+    }
+
+    public synchronized void removePlan(SourcePlan plan) throws IOException {
+        Files.deleteIfExists(folder.resolve("plans").resolve(plan.fileName()));
+        sync(folder.resolve("plans"));
+    }
+
+    /**
+     * Turns a plan into a set once every archive it needs is in the vault: one downloaded from that
+     * repository at that commit, or an imported archive that records the commit (an archive that does
+     * not record its commit cannot be checked, so it never counts). Each archive then gets the GitHub
+     * origin the plan names, the set is written and the plan removed. Null while anything is missing.
+     */
+    public synchronized SourceSet complete(SourcePlan plan, long now) throws IOException {
+        Map<String, Entry> index = load();
+        List<SourcePlan.Part> parts = plan.parts();
+        List<String> objects = new ArrayList<>();
+        for (SourcePlan.Part part : parts) {
+            Entry found = byCommit(index, part.repo, part.commit);
+            if (found == null) return null;
+            objects.add(found.sha256);
+        }
+        List<SourceSet.Part> submodules = new ArrayList<>();
+        for (int i = 0; i < parts.size(); i++) {
+            SourcePlan.Part part = parts.get(i);
+            addOrigin(objects.get(i), Origin.github(part.repo, part.commit, part.path));
+            if (i > 0) submodules.add(new SourceSet.Part(part.path, part.repo, part.commit, objects.get(i)));
+        }
+        SourceSet set = new SourceSet(plan.repo, plan.commit, objects.get(0), now, submodules);
+        putSet(set);
+        removePlan(plan);
+        return set;
+    }
+
+    /** What a plan still needs: the parts no stored archive satisfies yet. */
+    public synchronized List<SourcePlan.Part> missing(SourcePlan plan) throws IOException {
+        Map<String, Entry> index = load();
+        List<SourcePlan.Part> out = new ArrayList<>();
+        for (SourcePlan.Part part : plan.parts()) if (byCommit(index, part.repo, part.commit) == null) out.add(part);
+        return out;
+    }
+
+    private static Entry byCommit(Map<String, Entry> index, String repo, String commit) {
+        Entry recorded = null;
+        for (Entry entry : index.values()) {
+            if (!entry.commit.equals(commit)) continue;
+            for (Origin origin : entry.origins)
+                if ("github".equals(origin.kind) && origin.repo.equalsIgnoreCase(repo) && origin.commit.equals(commit)) return entry;
+            if (recorded == null) recorded = entry;
+        }
+        return recorded;
+    }
+
+    private static void requireSetObject(Map<String, Entry> index, String sha256, String commit) throws IOException {
+        Entry entry = index.get(sha256);
+        if (entry == null) throw new IOException("A source set names an object the vault does not hold: " + sha256.substring(0, 12));
+        if (!entry.commit.isEmpty() && !entry.commit.equals(commit))
+            throw new IOException("A source set names commit " + commit.substring(0, 12) + " for an archive of " + entry.commit.substring(0, 12));
+    }
+
     /** Hashes an object again; true when it still has its name's bytes. */
     public synchronized boolean verify(String sha256) throws IOException { return sha256.equals(hashFile(object(sha256))); }
 

@@ -24,6 +24,10 @@ public final class SourceVaultTests {
     public static void main(String[] args) throws Exception {
         familiesAreRecognised();
         vaultStoresOnceAndChecks();
+        gitHubIntakeLinks();
+        setsRecordWholeSources();
+        offlinePlansWaitForTheirCommits();
+        lookupsFollowSubmodules();
         System.out.println("SourceVaultTests passed");
     }
 
@@ -98,6 +102,165 @@ public final class SourceVaultTests {
         Files.write(stray, other);
         check(vault.add(new ByteArrayInputStream(other), 1 << 20, null, SourceVault.Origin.imported("y.zip"), null, () -> false).bytes
             == other.length, "an unindexed object with the right bytes is adopted");
+    }
+
+    /** Which repository and commit, every link the app will contact, and the submodules .gitmodules names. */
+    private static void gitHubIntakeLinks() throws Exception {
+        for (String input : new String[]{"azerothcore/azerothcore-wotlk", "https://github.com/azerothcore/azerothcore-wotlk",
+                "https://github.com/azerothcore/azerothcore-wotlk.git", "github.com/azerothcore/azerothcore-wotlk/tree/master",
+                "git@github.com:azerothcore/azerothcore-wotlk.git", "  https://www.github.com/azerothcore/azerothcore-wotlk/  "}) {
+            GitHubSource.Repo repo = GitHubSource.repo(input);
+            check(repo.url().equals("https://github.com/azerothcore/azerothcore-wotlk"), "repository from " + input + ": " + repo.url());
+        }
+        expectFailure(() -> GitHubSource.repo("https://gitlab.com/a/b"), "github.com");
+        expectFailure(() -> GitHubSource.repo("justaname"), "owner/name");
+        expectFailure(() -> GitHubSource.repo("-bad/name"), "not a GitHub owner/name");
+        expectFailure(() -> GitHubSource.repo("owner/.."), "not a GitHub owner/name");
+        expectFailure(() -> GitHubSource.repo("owner/na me"), "owner/name");
+        check(GitHubSource.isCommit(COMMIT) && GitHubSource.commit(COMMIT.toUpperCase()).equals(COMMIT) && !GitHubSource.isCommit("master"),
+            "a commit is 40 hex characters");
+        check(GitHubSource.refName("release/3.3.5").equals("release/3.3.5"), "a branch name");
+        expectFailure(() -> GitHubSource.refName("a..b"), "a branch or a tag");
+        expectFailure(() -> GitHubSource.refName("-x"), "a branch or a tag");
+        expectFailure(() -> GitHubSource.refName("x y"), "a branch or a tag");
+        GitHubSource.Repo repo = GitHubSource.repo("Owner/Server");
+        check(GitHubSource.resolveUrl(repo, "release/3.3.5").equals("https://api.github.com/repos/Owner/Server/commits/release/3.3.5")
+            && GitHubSource.resolveUrl(repo, "v1+x").equals("https://api.github.com/repos/Owner/Server/commits/v1%2Bx"), "the branch lookup");
+        check(GitHubSource.gitmodulesUrl(repo, COMMIT).equals("https://raw.githubusercontent.com/Owner/Server/" + COMMIT + "/.gitmodules"),
+            "the .gitmodules link");
+        check(GitHubSource.contentsUrl(repo, "deps/lua engine", COMMIT)
+            .equals("https://api.github.com/repos/Owner/Server/contents/deps/lua%20engine?ref=" + COMMIT), "the contents link");
+        check(GitHubSource.archiveUrl(repo, COMMIT).equals("https://github.com/Owner/Server/archive/" + COMMIT + ".zip"), "the archive link");
+        expectFailure(() -> GitHubSource.archiveUrl(repo, "master"), "exact 40-character commit");
+        for (String allowed : new String[]{"https://api.github.com/x", "https://codeload.github.com/o/r/zip/" + COMMIT,
+                "https://raw.githubusercontent.com/o/r/c/.gitmodules", "https://GitHub.com/o/r"})
+            check(GitHubSource.allowedHost(allowed), "allowed: " + allowed);
+        for (String refused : new String[]{"http://github.com/o/r", "https://github.com.evil.example/o", "https://user@github.com/o",
+                "https://github.com:8443/o", "https://objects.githubusercontent.com/x", "ftp://github.com/o", "not a url"})
+            check(!GitHubSource.allowedHost(refused), "refused: " + refused);
+        check(GitHubSource.resolvedCommit("{\"sha\": \"" + COMMIT.toUpperCase() + "\", \"commit\": {}}").equals(COMMIT), "a resolved commit");
+        expectFailure(() -> GitHubSource.resolvedCommit("{\"message\": \"Not Found\"}"), "exact 40-character commit");
+        check(GitHubSource.submoduleCommit("{\"type\": \"submodule\", \"sha\": \"" + OTHER + "\"}", "deps/x").equals(OTHER),
+            "a submodule's recorded commit");
+        expectFailure(() -> GitHubSource.submoduleCommit("{\"type\": \"dir\", \"sha\": \"" + OTHER + "\"}", "deps/x"), "not a submodule");
+        expectFailure(() -> GitHubSource.submoduleCommit("[{\"type\": \"file\"}]", "deps/x"), "a folder of the parent");
+        String modules = "# comment\n[submodule \"lua\"]\n\tpath = deps/lua\n\turl = https://github.com/Lua/lua.git\n"
+            + "[submodule \"sibling\"]\n\tpath = modules/sibling/\n\turl = ../sibling.git\n"
+            + "[submodule \"other\"]\n\tpath = modules/other\n\turl = ../../Elsewhere/other\n"
+            + "[submodule \"ssh\"]\n\tpath = deps/ssh\n\turl = git@github.com:Some/thing.git\n"
+            + "[submodule \"gitlab\"]\n\tpath = deps/gl\n\turl = https://gitlab.com/a/b.git\n"
+            + "[core]\n\tpath = ignored\n";
+        java.util.List<GitHubSource.Submodule> found = GitHubSource.parseGitmodules(modules, repo);
+        check(found.size() == 5, "five submodules: " + found.size());
+        check(found.get(0).path.equals("deps/lua") && found.get(0).repo.url().equals("https://github.com/Lua/lua"), "an HTTPS submodule");
+        check(found.get(1).path.equals("modules/sibling") && found.get(1).repo.url().equals("https://github.com/Owner/sibling"),
+            "a sibling on the parent's owner");
+        check(found.get(2).repo.url().equals("https://github.com/Elsewhere/other"), "another owner, relative");
+        check(found.get(3).repo.url().equals("https://github.com/Some/thing"), "an SSH address on GitHub");
+        check(found.get(4).repo == null && found.get(4).url.startsWith("https://gitlab.com"), "a submodule elsewhere is named but not fetched");
+        expectFailure(() -> GitHubSource.parseGitmodules("[submodule \"x\"]\npath = ../escape\nurl = ../x.git\n", repo), "Invalid submodule path");
+        expectFailure(() -> GitHubSource.parseGitmodules("[submodule \"x\"]\npath = /abs\nurl = ../x.git\n", repo), "Invalid submodule path");
+        expectFailure(() -> GitHubSource.parseGitmodules("[submodule \"x\"]\npath = a\nurl = ../x.git\n[submodule \"y\"]\npath = a/\nurl = ../y.git\n",
+            repo), "twice");
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i <= GitHubSource.MAX_SUBMODULES; i++) many.append("[submodule \"m").append(i).append("\"]\npath = m").append(i).append("\nurl = ../m.git\n");
+        expectFailure(() -> GitHubSource.parseGitmodules(many.toString(), repo), "more than");
+        check(GitHubSource.parseGitmodules(null, repo).isEmpty() && GitHubSource.parseGitmodules("", repo).isEmpty(), "no .gitmodules");
+    }
+
+    /** A source set names only objects the vault holds, with matching commits, and survives a reload. */
+    private static void setsRecordWholeSources() throws Exception {
+        Path folder = Files.createTempDirectory("source-sets").toRealPath().resolve("vault");
+        SourceVault vault = new SourceVault(folder);
+        String parentRepo = "https://github.com/Owner/Server", childRepo = "https://github.com/Lua/lua";
+        SourceVault.Entry parent = vault.add(new ByteArrayInputStream(zip("Server-" + COMMIT + "/", COMMIT, "acore.json")), 1 << 20, null,
+            SourceVault.Origin.github(parentRepo, COMMIT, ""), SourceFamily::detect, () -> false);
+        SourceVault.Entry child = vault.add(new ByteArrayInputStream(zip("lua-" + OTHER + "/", OTHER, "lua.c")), 1 << 20, null,
+            SourceVault.Origin.github(childRepo, OTHER, "deps/lua"), SourceFamily::detect, () -> false);
+        check(vault.findGitHub(childRepo, OTHER).sha256.equals(child.sha256) && vault.findGitHub(childRepo, COMMIT) == null
+            && vault.findGitHub("https://github.com/lua/LUA", OTHER) != null, "found by repository (any case) and commit");
+        check(vault.addOrigin(child.sha256, SourceVault.Origin.github(childRepo, OTHER, "other/lua")).origins.size() == 2, "a second use adds an origin");
+        expectFailure(() -> vault.addOrigin(child.sha256, SourceVault.Origin.github(childRepo, COMMIT, "x")), "These bytes are commit");
+        SourceSet set = new SourceSet(parentRepo, COMMIT, parent.sha256, 1234L,
+            java.util.Collections.singletonList(new SourceSet.Part("deps/lua", childRepo, OTHER, child.sha256)));
+        vault.putSet(set);
+        java.util.List<SourceSet> sets = new SourceVault(folder).sets();
+        check(sets.size() == 1 && sets.get(0).json().equals(set.json()) && sets.get(0).label().equals("Owner/Server at " + COMMIT.substring(0, 12))
+            && set.fileName().equals("owner_server_" + COMMIT + ".json"), "the set survives a reload");
+        expectFailure(() -> vault.putSet(new SourceSet(parentRepo, OTHER, parent.sha256, 1L, java.util.Collections.emptyList())),
+            "A source set names commit");
+        expectFailure(() -> vault.putSet(new SourceSet(parentRepo, COMMIT, OTHER + OTHER.substring(0, 24), 1L, java.util.Collections.emptyList())),
+            "does not hold");
+        expectFailure(() -> new SourceSet(parentRepo, COMMIT, parent.sha256, 1L, java.util.Arrays.asList(
+            new SourceSet.Part("deps/lua", childRepo, OTHER, child.sha256), new SourceSet.Part("deps/lua/", childRepo, OTHER, child.sha256))), "twice");
+        expectFailure(() -> new SourceSet.Part("../x", childRepo, OTHER, child.sha256), "Invalid submodule path");
+        Files.write(folder.resolve("sets").resolve("someone_else_" + COMMIT + ".json"), set.json().getBytes(StandardCharsets.UTF_8));
+        expectFailure(() -> vault.sets(), "misnamed");
+    }
+
+    /** Offline only: a plan waits until imported archives record the commits it expects, then becomes a set. */
+    private static void offlinePlansWaitForTheirCommits() throws Exception {
+        Path folder = Files.createTempDirectory("source-plans").toRealPath().resolve("vault");
+        SourceVault vault = new SourceVault(folder);
+        String parentRepo = "https://github.com/Owner/Server", childRepo = "https://github.com/Lua/lua";
+        SourcePlan plan = new SourcePlan(parentRepo, COMMIT, "master", 99L,
+            java.util.Collections.singletonList(new SourcePlan.Part("deps/lua", childRepo, OTHER)));
+        check(plan.archiveUrls().equals(java.util.Arrays.asList("https://github.com/Owner/Server/archive/" + COMMIT + ".zip",
+            "https://github.com/Lua/lua/archive/" + OTHER + ".zip")), "the links to download elsewhere");
+        vault.putPlan(plan);
+        check(new SourceVault(folder).plans().get(0).json().equals(plan.json()) && plan.json().contains("\"resolvedFrom\": \"master\""),
+            "the plan survives a reload, with the branch it was looked up from");
+        check(vault.complete(plan, 5L) == null && vault.missing(plan).size() == 2, "nothing imported yet");
+        // An archive without its commit cannot be checked, so it does not count.
+        vault.add(new ByteArrayInputStream(zip("Server/", null, "acore.json")), 1 << 20, null, SourceVault.Origin.imported("server.zip"),
+            SourceFamily::detect, () -> false);
+        check(vault.missing(plan).size() == 2, "an archive that does not record its commit is not the plan's");
+        SourceVault.Entry server = vault.add(new ByteArrayInputStream(zip("Server-" + COMMIT + "/", COMMIT, "acore.json")), 1 << 20, null,
+            SourceVault.Origin.imported("Server-" + COMMIT + ".zip"), SourceFamily::detect, () -> false);
+        check(vault.complete(plan, 6L) == null && vault.missing(plan).size() == 1 && vault.missing(plan).get(0).path.equals("deps/lua"),
+            "the submodule is still missing");
+        SourceVault.Entry lua = vault.add(new ByteArrayInputStream(zip("lua-" + OTHER + "/", OTHER, "lua.c")), 1 << 20, null,
+            SourceVault.Origin.imported("lua.zip"), SourceFamily::detect, () -> false);
+        SourceSet set = vault.complete(plan, 7L);
+        check(set != null && set.object.equals(server.sha256) && set.parts.get(0).object.equals(lua.sha256) && set.parts.get(0).path.equals("deps/lua"),
+            "the plan became a set");
+        check(vault.plans().isEmpty() && vault.sets().size() == 1, "the plan is gone, the set recorded");
+        SourceVault.Entry stored = vault.get(lua.sha256);
+        check(stored.origins.size() == 2 && stored.origins.get(1).kind.equals("github") && stored.origins.get(1).path.equals("deps/lua"),
+            "the imported archive gained the GitHub origin the plan names");
+        expectFailure(() -> new SourcePlan(parentRepo, COMMIT, "a..b", 1L, java.util.Collections.emptyList()), "a branch or a tag");
+        expectFailure(() -> new SourcePlan(parentRepo, COMMIT, "", 1L, java.util.Collections.singletonList(new SourcePlan.Part("", childRepo, OTHER))),
+            "needs its path");
+    }
+
+    /** A lookup with a fake GitHub: the branch's commit, .gitmodules, each submodule's recorded commit, nested once. */
+    private static void lookupsFollowSubmodules() throws Exception {
+        String third = "fedcba9876543210fedcba9876543210fedcba98";
+        GitHubSource.Repo repo = GitHubSource.repo("Owner/Server");
+        java.util.Map<String, String> github = new java.util.HashMap<>();
+        github.put("https://api.github.com/repos/Owner/Server/commits/master", "{\"sha\": \"" + COMMIT + "\"}");
+        github.put("https://raw.githubusercontent.com/Owner/Server/" + COMMIT + "/.gitmodules",
+            "[submodule \"lua\"]\n\tpath = deps/lua\n\turl = https://github.com/Lua/lua.git\n");
+        github.put("https://api.github.com/repos/Owner/Server/contents/deps/lua?ref=" + COMMIT, "{\"type\": \"submodule\", \"sha\": \"" + OTHER + "\"}");
+        github.put("https://raw.githubusercontent.com/Lua/lua/" + OTHER + "/.gitmodules",
+            "[submodule \"tests\"]\n\tpath = testes\n\turl = ../lua-tests.git\n");
+        github.put("https://api.github.com/repos/Lua/lua/contents/testes?ref=" + OTHER, "{\"type\": \"submodule\", \"sha\": \"" + third + "\"}");
+        java.util.List<String> read = new java.util.ArrayList<>();
+        SourcePlan plan = GitHubSource.plan(repo, "master", (url, max) -> github.get(url), read::add);
+        check(plan.commit.equals(COMMIT) && plan.resolvedFrom.equals("master") && plan.submodules.size() == 2, "the branch's commit and two submodules");
+        check(plan.submodules.get(0).path.equals("deps/lua") && plan.submodules.get(0).commit.equals(OTHER)
+            && plan.submodules.get(1).path.equals("deps/lua/testes") && plan.submodules.get(1).repo.equals("https://github.com/Lua/lua-tests")
+            && plan.submodules.get(1).commit.equals(third), "a nested submodule sits under its parent, on its parent's owner");
+        check(read.size() == 6 && read.get(0).endsWith("/commits/master") && read.contains("https://raw.githubusercontent.com/Lua/lua-tests/"
+            + third + "/.gitmodules"), "every link was announced before it was read: " + read);
+        SourcePlan exact = GitHubSource.plan(repo, COMMIT, (url, max) -> github.get(url), url -> { });
+        check(exact.resolvedFrom.isEmpty() && exact.submodules.size() == 2, "an exact commit is not looked up");
+        expectFailure(() -> GitHubSource.plan(repo, "nope", (url, max) -> github.get(url), url -> { }), "no branch or tag");
+        github.put("https://raw.githubusercontent.com/Lua/lua/" + OTHER + "/.gitmodules",
+            "[submodule \"elsewhere\"]\n\tpath = x\n\turl = https://gitlab.com/a/b.git\n");
+        expectFailure(() -> GitHubSource.plan(repo, COMMIT, (url, max) -> github.get(url), url -> { }), "is not on GitHub");
+        github.put("https://raw.githubusercontent.com/Lua/lua/" + OTHER + "/.gitmodules", "[submodule \"gone\"]\n\tpath = gone\n\turl = ../gone.git\n");
+        expectFailure(() -> GitHubSource.plan(repo, COMMIT, (url, max) -> github.get(url), url -> { }), "is not in commit");
     }
 
     // Archives shaped like GitHub's.

@@ -123,6 +123,11 @@ public final class SessionService extends Service {
     /** Options → Server sources (Phase 3): store a chosen source archive in the vault; re-hash every stored source. */
     static final String SOURCE_IMPORT = "io.github.russianranger.esteria.SOURCE_IMPORT";
     static final String SOURCE_VERIFY = "io.github.russianranger.esteria.SOURCE_VERIFY";
+    /** A GitHub source plan (JSON, SourcePlan): download its archives; keep it waiting for imports; forget it. */
+    static final String SOURCE_GITHUB = "io.github.russianranger.esteria.SOURCE_GITHUB";
+    static final String SOURCE_PLAN_SAVE = "io.github.russianranger.esteria.SOURCE_PLAN_SAVE";
+    static final String SOURCE_PLAN_REMOVE = "io.github.russianranger.esteria.SOURCE_PLAN_REMOVE";
+    static final String SOURCE_PLAN = "sourcePlan";
     static final String KIT_ID = "kitId";
     static final String PROFILE_ID = "profileId";
     static final String MAP_SOURCE = "mapSource";
@@ -500,6 +505,9 @@ public final class SessionService extends Service {
                 else if (BUILD_MEASURE.equals(intent.getAction())) measureWorkers(intent.getStringExtra(KIT_ID));
                 else if (SOURCE_IMPORT.equals(intent.getAction())) importSource(intent.getData());
                 else if (SOURCE_VERIFY.equals(intent.getAction())) verifySources();
+                else if (SOURCE_GITHUB.equals(intent.getAction())) downloadSource(intent.getStringExtra(SOURCE_PLAN));
+                else if (SOURCE_PLAN_SAVE.equals(intent.getAction())) saveSourcePlan(intent.getStringExtra(SOURCE_PLAN));
+                else if (SOURCE_PLAN_REMOVE.equals(intent.getAction())) removeSourcePlan(intent.getStringExtra(SOURCE_PLAN));
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -1242,6 +1250,14 @@ public final class SessionService extends Service {
             }
             facts.put("sources.count",String.valueOf(entries.size()));
             facts.put("sources.bytes",String.valueOf(bytes));
+            io.github.russianranger.esteria.core.source.SourceVault vault=sourceVault();
+            StringBuilder sets=new StringBuilder(), plans=new StringBuilder();
+            for(io.github.russianranger.esteria.core.source.SourceSet set:vault.sets())
+                sets.append(sets.length()==0?"":"; ").append(set.label()).append(" submodules=").append(set.parts.size());
+            for(io.github.russianranger.esteria.core.source.SourcePlan plan:vault.plans())
+                plans.append(plans.length()==0?"":"; ").append(plan.label()).append(" missing=").append(vault.missing(plan).size());
+            facts.put("sources.sets",sets.length()==0?"none":sets.toString());
+            facts.put("sources.waiting",plans.length()==0?"none":plans.toString());
         } catch(IOException|RuntimeException unreadable) { facts.put("sources.error",unreadable.getClass().getSimpleName()); }
     }
     /** The active profile's fit record for support bundles, or what the readiness worker found without one. */
@@ -1539,10 +1555,96 @@ public final class SessionService extends Service {
         String family=SourcesActivity.familyLabel(entry.family);
         status=(entry.origins.size()>1?"Already stored; this file was added as another origin. ":"Source stored. ")+family
             +(entry.commit.isEmpty()?", commit not recorded in the archive":", commit "+entry.commit.substring(0,12))
-            +(entry.family.isEmpty()?". It is kept, but nothing can build it until a recipe for its family exists.":".");
+            +(entry.family.isEmpty()?". It is kept, but nothing can build it until a recipe for its family exists.":".")
+            +completeSourcePlans(vault);
         // The file's name stays out of the log (support bundles carry it); kind, size, family and commit only.
         log("Source stored sha256="+entry.sha256.substring(0,12)+" bytes="+entry.bytes+" family="+(entry.family.isEmpty()?"none":entry.family)
             +" commit="+(entry.commit.isEmpty()?"none":entry.commit.substring(0,12))+" origins="+entry.origins.size()+" origin=import");
+    }
+    /** Turns every waiting plan whose archives have all arrived into a source set; a sentence for the status, or "". */
+    private String completeSourcePlans(io.github.russianranger.esteria.core.source.SourceVault vault)throws IOException {
+        StringBuilder done=new StringBuilder();
+        for(io.github.russianranger.esteria.core.source.SourcePlan plan:vault.plans()) {
+            io.github.russianranger.esteria.core.source.SourceSet set=vault.complete(plan,System.currentTimeMillis());
+            if(set==null)continue;
+            done.append(" ").append(set.label()).append(" is complete and ready to build.");
+            log("Source set complete repo="+set.repo+" commit="+set.commit+" submodules="+set.parts.size()+" object="+set.object.substring(0,12));
+        }
+        return done.toString();
+    }
+    /** Downloads a plan's archives the vault does not hold yet, then records the set (the plan waits until then). */
+    private void downloadSource(String planJson)throws IOException {
+        if(planJson==null)throw new IOException("No source was chosen");
+        io.github.russianranger.esteria.core.source.SourcePlan plan=io.github.russianranger.esteria.core.source.SourcePlan.read(planJson);
+        io.github.russianranger.esteria.core.source.SourceVault vault=sourceVault();
+        int leftovers=vault.cleanIncoming();
+        if(leftovers>0)log("Source vault removed "+leftovers+" interrupted incoming file(s)");
+        // The plan waits in the vault first: an interrupted download resumes with what is still missing, offline imports count too.
+        vault.putPlan(plan);
+        log("Source plan repo="+plan.repo+" commit="+plan.commit+(plan.resolvedFrom.isEmpty()?"":" resolvedFrom="+plan.resolvedFrom)
+            +" submodules="+plan.submodules.size());
+        java.util.List<io.github.russianranger.esteria.core.source.SourcePlan.Part> missing=vault.missing(plan);
+        int index=0;
+        for(io.github.russianranger.esteria.core.source.SourcePlan.Part part:missing) {
+            if(cancelled.get())throw new RuntimeWork.CancelledException();
+            downloadSourcePart(vault,part,++index,missing.size());
+        }
+        io.github.russianranger.esteria.core.source.SourceSet set=vault.complete(plan,System.currentTimeMillis());
+        if(set==null)throw new IOException("Every archive was downloaded, but the source is still incomplete; check the stored sources");
+        log("Source set complete repo="+set.repo+" commit="+set.commit+" submodules="+set.parts.size()+" object="+set.object.substring(0,12));
+        io.github.russianranger.esteria.core.source.SourceVault.Entry top=vault.get(set.object);
+        status=set.label()+" is stored and complete: "+SourcesActivity.familyLabel(top==null?"":top.family)
+            +(set.parts.isEmpty()?"":", with "+set.parts.size()+(set.parts.size()==1?" submodule":" submodules"))+"."
+            +(missing.isEmpty()?" Everything was already stored, so nothing was downloaded.":"")
+            +(top!=null&&top.family.isEmpty()?" It is not a server this app recognises, so nothing builds it.":"");
+    }
+    private void downloadSourcePart(io.github.russianranger.esteria.core.source.SourceVault vault,
+            io.github.russianranger.esteria.core.source.SourcePlan.Part part,int index,int count)throws IOException {
+        String url=part.archiveUrl(), label=part.repo.replace("https://github.com/","")+(part.path.isEmpty()?"":" ("+part.path+")");
+        status="Downloading "+label+" ("+index+" of "+count+")…";
+        java.net.HttpURLConnection connection=SourceDownloads.open(url,null);
+        final long length=connection.getContentLengthLong();
+        io.github.russianranger.esteria.core.source.SourceVault.Entry entry;
+        try(java.io.InputStream input=connection.getInputStream()) {
+            java.io.InputStream counted=new java.io.FilterInputStream(new java.io.BufferedInputStream(input,1<<16)) {
+                long copied;
+                @Override public int read(byte[] buffer,int offset,int length2)throws IOException {
+                    int got=super.read(buffer,offset,length2);
+                    if(got>0) {
+                        long before=copied;copied+=got;
+                        if((before>>22)!=(copied>>22))status="Downloading "+label+" ("+index+" of "+count+")… "+(copied>>20)
+                            +(length>0?" of "+(length>>20):"")+" MB";
+                    } else if(got<0) status="Checking "+label+"…";
+                    return got;
+                }
+            };
+            // A GitHub archive must record its commit (git archive writes it); otherwise nothing is stored.
+            entry=vault.add(counted,io.github.russianranger.esteria.core.source.SourceVault.MAX_OBJECT_BYTES,null,
+                io.github.russianranger.esteria.core.source.SourceVault.Origin.github(part.repo,part.commit,part.path),path->{
+                    io.github.russianranger.esteria.core.source.SourceFamily.Result found=io.github.russianranger.esteria.core.source.SourceFamily.detect(path);
+                    if(found.commit==null)throw new IOException("GitHub's archive of "+label+" does not record its commit; nothing was stored");
+                    return found;
+                },cancelled::get);
+        } finally { connection.disconnect(); }
+        log("Source downloaded repo="+part.repo+" commit="+part.commit+" path="+(part.path.isEmpty()?"(top)":part.path)
+            +" sha256="+entry.sha256.substring(0,12)+" bytes="+entry.bytes+" family="+(entry.family.isEmpty()?"none":entry.family));
+    }
+    /** Offline only: the plan waits in the vault until imported archives with its commits arrive. */
+    private void saveSourcePlan(String planJson)throws IOException {
+        if(planJson==null)throw new IOException("No source was chosen");
+        io.github.russianranger.esteria.core.source.SourcePlan plan=io.github.russianranger.esteria.core.source.SourcePlan.read(planJson);
+        io.github.russianranger.esteria.core.source.SourceVault vault=sourceVault();
+        vault.putPlan(plan);
+        log("Source plan kept for offline imports repo="+plan.repo+" commit="+plan.commit+" submodules="+plan.submodules.size());
+        String completed=completeSourcePlans(vault);
+        status=completed.isEmpty()?plan.label()+" waits for its archives: import each one under Server sources.":completed.trim();
+    }
+    private void removeSourcePlan(String planJson)throws IOException {
+        if(planJson==null)throw new IOException("No source was chosen");
+        io.github.russianranger.esteria.core.source.SourcePlan plan=io.github.russianranger.esteria.core.source.SourcePlan.read(planJson);
+        sourceVault().removePlan(plan);
+        log("Source plan forgotten repo="+plan.repo+" commit="+plan.commit);
+        status="Forgot "+plan.label()+". Archives already stored stay in the store.";
     }
     /** Hashes every stored source again; a source that changed is named, and stays out of builds. */
     private void verifySources()throws IOException {
@@ -2685,6 +2787,8 @@ public final class SessionService extends Service {
         if(BUILD_KIT_IMPORT.equals(action))return "Build kit import stopped. Choose the same ZIP again; files already checked are not copied again.";
         if(SOURCE_IMPORT.equals(action))return "Source import stopped. Nothing was stored; choose the archive again to import it.";
         if(SOURCE_VERIFY.equals(action))return "Source check stopped. Stored sources are unchanged; check again at any time.";
+        if(SOURCE_GITHUB.equals(action))return "Download stopped. Archives already stored are kept; Download them now (under Waiting for archives) "
+            +"fetches only what is still missing.";
         if(isStorageAction(action))return "Storage maintenance stopped. Imported client, saves and resumable world work are retained.";
         if(START.equals(action))return "Local preparation "+(interrupted?"was interrupted":"paused")
             +". Choose Start local game to reuse completed work. Previous databases and saves are retained.";
