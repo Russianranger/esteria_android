@@ -63,7 +63,8 @@ branch.
     source of an on-device build.
 17. **Formats aligned with Trasc** for templates, backups and receipts.
 18. **Phases.** (1) Prove an on-device build of Esteria's pinned server and measure time and
-    memory at 1–4 workers against Trasc. (2) Profiles and the switcher. (3) Source store and
+    memory at 1–4 workers against Trasc (the Trasc comparison became optional on 2026-12-14 and
+    is skipped; see Phase 1). (2) Profiles and the switcher. (3) Source store and
     intake. (4) AzerothCore/Ashen Order. (5) Backups and rollback. (6) CMaNGOS and developer
     tools.
 
@@ -89,8 +90,8 @@ unchanged.
   LuaEngine `58d76521` and the six pinned patches, with CI's configuration (Release code
   without debug info). The output passes the same checks as CI's programs.
 - Time and memory are measured at 1, 2, 3 and 4 workers: wall time, the lowest
-  MemAvailable, peak job memory, and every scale event. Compared with Trasc on the same
-  device.
+  MemAvailable, peak job memory, and every scale event. The comparison with Trasc on the same
+  device is optional: the owner chose to skip it (2026-12-14).
 - Max allowed workers can be changed, scales live, and the count shows on screen; a cancelled
   job is requeued; a build stopped by Android resumes.
 - A build blocks the other work and shows the banner.
@@ -159,8 +160,8 @@ device"). The next session mounted those programs (a pointer that does not verif
 there is no silent fallback to the bundled server), started the authserver and worldserver with
 the Esteria content and Eluna scripts, and the owner played about 20 minutes in the world (33,738
 world renders) before quitting the client normally (exit code 0, clean close, 22 min session).
-Still open in Phase 1: "Use the bundled server" (the rollback) tried once on the device, and
-Trasc's numbers on the same device for the comparison.
+Still open in Phase 1: "Use the bundled server" (the rollback) tried once on the device. The
+comparison with Trasc's numbers on the same device is optional and skipped (owner, 2026-12-14).
 
 ## Phase 2: named profiles (in progress)
 
@@ -304,3 +305,68 @@ stock world preparation needs the original 3.3.5a Wow.exe and stopped at step 3.
   artifact (the Phase 1 kit carries it today), the family adapter supplies the recipe (CMake
   arguments, outputs, declared downloads), and `azm-build prepare` unpacks vault objects instead
   of a kit's source.
+
+## Phase 4 candidate: From the Ashes (planning notes, nothing built)
+
+The owner wants From the Ashes (FTA), a customized AzerothCore server, as one of the app's
+servers. Its source, modules, Lua scripts and database seed go to
+`Russianranger/fta_server_android`; its client data (`dbc`, `maps`, `vmaps`, `mmaps`, `Cameras`
+and a `data` folder) stays out of Git. The owner's agent is still setting the repository up,
+so no commit is pinned. Read-only inspection of `c514f1f` (2026-12-14) found:
+
+- **Intake fits v9.** Public, one AzerothCore tree (`acore.json`; AzerothCore `7086d183…` with
+  NPCBots in the core and 52 modules, mod-ale among them), no submodules, no Git LFS. A
+  `git archive` ZIP of the commit is 307,861,211 bytes with 6,412 files, inside the vault's
+  limits (4 GiB an object, 400,000 members); `SourceFamily` reads it as `azerothcore`.
+- **Build inputs.** The one declared download is mod-ale's Lua 5.2.4 (FetchContent, SHA-256
+  `b9e2e4aa…`, the file the Esteria kit carries); LuaJIT (a git FetchContent) is used only with
+  `LUA_VERSION=luajit`. Only each module's `src/` is compiled (`ConfigureModules.cmake`), so
+  mod-warcraftxl-gameobject-editor's Windows `client-native` tool is not built.
+  mod-azercore-ops runs `git` itself at configure time and records `unknown` without it. FTA has
+  never been compiled with GCC or on Linux (its BUILDING.txt). Compile volume: 1,149 core and
+  242 module `.cpp` files (33.4 MB) against EsteriaWoW `ccb64f09`'s 1,029 and 1,372 (46.5 MB);
+  the largest single file is NPCBots' `bot_ai.cpp` (1.72 MB), the job to watch for memory.
+  Esteria's core patches 0005, 0006 and 0007 pass `git apply --check` on `c514f1f`; 0001–0003
+  target Esteria's Eluna gitlink (FTA uses mod-ale) and 0004 a module FTA lacks.
+- **Client data formats** in the source: maps 9, `VMAP_4.8`, mmaps 20, the same as `ccb64f09`.
+  The stock map extractor reads only fixed archive names (common, common-2, lichking, expansion,
+  patch, patch-2 … patch-5 and the locale archives), so a custom patch under another name would
+  be skipped if the data were regenerated from the client.
+- **Database seed.** `data/sql/base/db_{auth,characters,world}` (about 0.7, 46 and 552 MB of
+  SQL; MySQL 8.4.2 exports) and `data/sql/updates` (16 MB). Three world tables are split into
+  `.partNN.sql` files whose part 1 holds the DROP and CREATE, so files must run in name order:
+  AzerothCore's `DBUpdater::Populate` sorts them; the app's own journalled baseline import must
+  as well. 546 of the 805 SQL files keep CRLF bytes on purpose (the updater hashes them against
+  the seed's receipts). `trigger-trg_ct_spellshim_bi.sql` creates a trigger: the app's mysqld
+  (`runtime/mysql_service.py`) leaves MySQL 8.0's binary logging on and the app's database user
+  has per-database grants only (`runtime/mysql_bootstrap.py`), so MySQL would refuse it unless
+  binary logging is off or `log_bin_trust_function_creators=1`. No module SQL is in the tree.
+  FTA has no playerbots database. The seed has four accounts (ADMIN and AHBOT at GM level 3,
+  BILLY, BILLY2; the author's passwords) and 12 characters; Auctionator is set to
+  `CharacterId = 2`, `CharacterGuid = 5`, so AHBOT stays. Realm 1 is `127.0.0.1:8085`.
+- **Configuration.** `src/server/apps/worldserver/worldserver.conf.dist` equals
+  `configs/worldserver.conf` (2,723 settings, under `ServerConfigFile`'s 4,096; Esteria has 603),
+  so the app's overlay on the `.dist` keeps FTA's values. 49 module configurations hold 954
+  settings. Both servers bind `0.0.0.0` (the app forces `127.0.0.1`). Heavy for a phone:
+  `NpcBot.WanderingBots.Continents.Count = 3000` (FTA's own comment suggests 300–800 to start),
+  wandering battleground bots on, Auctionator sellers up to 10,000 auctions a side cycling every
+  minute, `MapUpdate.Threads = 4` (the app sets 1). On the Thor (15,255 MiB) Esteria's worldserver
+  held 3,877 MiB beside a 1,572 MiB client when Android's low-memory killer ended v48.
+- **Lua and client side.** `ALE.ScriptPath = "lua_scripts"`; the AIO server is version 1.75 and
+  its client half is not in the repository. Client addons in the tree: `client-addons/`
+  (AshenBotUpgrade, PaperDollAH), DinkleIP (mod-individual-progression), PocketPals (333 TGA
+  files, 178 MB) and AzerCoreOps; mod-questie-bridge and mod-dbm-fta-bridge expect Questie and
+  DBM. The server's `dbc` must come from FTA's data, matching the FTA client's patches.
+- **Licenses.** Core GPL-2.0; modules: 15 MIT, 10 AGPL-3.0, 4 GPL (mod-ale GPL-3.0), 23 without
+  a license file. Built on the device, never redistributed.
+
+What the app needs (Phase 4): an AzerothCore family adapter with an FTA recipe (CMake options,
+Lua 5.2.4, the applicable core patches plus whatever a first comparison build finds), a profile
+template naming the repository and an exact commit, a client-data pack imported and checked
+(names with exact case, formats, per-file hashes), an FTA client fit rule, the baseline import of
+the seed in name order followed by `dbimport`, the trigger setting, server settings without
+playerbots and with device defaults for bot and auction load, and `ALE.ScriptPath` pointing at
+the source's `lua_scripts`. Open owner decisions: import FTA's Data folder or regenerate it on the
+device; adaptations as patches here (the AGENTS.md rule) or commits in the owner's FTA
+repository; what to do with the seed's ADMIN, BILLY and BILLY2 accounts; whether the app installs
+FTA's client addons from the pinned commit.
