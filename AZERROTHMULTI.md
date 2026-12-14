@@ -150,8 +150,17 @@ finishes is not gameplay evidence.
 1 min 47 s for 12 objects, about 1 GB per job) and built the whole server at 3 workers in
 2 h 09 min 44 s, once resumed after Android stopped it, sealed, with no network attempt; peak
 3.09 GB of build memory, 15 processes, a 1.1 GB build folder; the programs report the pinned
-revision. Still open in Phase 1: the device build deployed to a profile and played, and Trasc's
-numbers on the same device for the comparison.
+revision.
+
+**Deployed and played (Thor, 2026-12-14 UTC, v8):** "Use this build for the active profile" put
+the device build into the Esteria custom profile (`Server build deployed kit=1597df17…
+commit=ccb64f09…`, 2 s; the build screen then reads "This profile runs the server built on this
+device"). The next session mounted those programs (a pointer that does not verify stops the start;
+there is no silent fallback to the bundled server), started the authserver and worldserver with
+the Esteria content and Eluna scripts, and the owner played about 20 minutes in the world (33,738
+world renders) before quitting the client normally (exit code 0, clean close, 22 min session).
+Still open in Phase 1: "Use the bundled server" (the rollback) tried once on the device, and
+Trasc's numbers on the same device for the comparison.
 
 ## Phase 2: named profiles (in progress)
 
