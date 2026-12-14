@@ -207,6 +207,7 @@ public final class BuildActivity extends Activity {
                 + "profile keeps its own choice. Its database, world, maps and settings stay as they are, and the bundled programs "
                 + "stay installed, so going back is instant.");
         }
+        button(page, "Server sources · stored source archives", () -> startActivity(new Intent(this, SourcesActivity.class)), false);
         serviceStatus = text("", 13, Ui.MUTED);
         page.addView(serviceStatus);
         button(page, "Done", this::finish, false);

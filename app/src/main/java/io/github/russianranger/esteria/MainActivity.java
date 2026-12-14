@@ -306,6 +306,7 @@ public final class MainActivity extends Activity {
             +"Change them here at any time without starting the server; they apply the next time you start the local game. "
             +"Database, paths, network and logging stay managed by "+BuildConfig.APP_NAME+". Building the server on this device "
             +"is in Setup → step 1.");
+        button(layout,"Server sources · stored source archives",()->startActivity(new Intent(this,SourcesActivity.class)));
         monitorOption=button(layout,"Bottom-screen monitor during builds",this::toggleBuildMonitor);
         refreshOptionLabels();
         layout=launcher.tools;

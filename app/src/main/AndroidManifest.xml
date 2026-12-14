@@ -26,6 +26,8 @@
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".BuildActivity" android:exported="false" android:label="Build the server"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
+        <activity android:name=".SourcesActivity" android:exported="false" android:label="Server sources"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
         <!-- The guide: on the screen it is opened from, or in its own task on the second display. -->
         <activity android:name=".GuideActivity" android:exported="false" android:label="Guide"
             android:taskAffinity="${applicationId}.guide" android:resizeableActivity="true"

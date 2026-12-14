@@ -120,6 +120,9 @@ public final class SessionService extends Service {
     static final String BUILD_DEPLOY = "io.github.russianranger.esteria.BUILD_DEPLOY";
     static final String BUILD_USE_BUNDLED = "io.github.russianranger.esteria.BUILD_USE_BUNDLED";
     static final String BUILD_MEASURE = "io.github.russianranger.esteria.BUILD_MEASURE";
+    /** Options → Server sources (Phase 3): store a chosen source archive in the vault; re-hash every stored source. */
+    static final String SOURCE_IMPORT = "io.github.russianranger.esteria.SOURCE_IMPORT";
+    static final String SOURCE_VERIFY = "io.github.russianranger.esteria.SOURCE_VERIFY";
     static final String KIT_ID = "kitId";
     static final String PROFILE_ID = "profileId";
     static final String MAP_SOURCE = "mapSource";
@@ -495,6 +498,8 @@ public final class SessionService extends Service {
                 else if (BUILD_DEPLOY.equals(intent.getAction())) deployBuild(intent.getStringExtra(KIT_ID));
                 else if (BUILD_USE_BUNDLED.equals(intent.getAction())) useBundledServer();
                 else if (BUILD_MEASURE.equals(intent.getAction())) measureWorkers(intent.getStringExtra(KIT_ID));
+                else if (SOURCE_IMPORT.equals(intent.getAction())) importSource(intent.getData());
+                else if (SOURCE_VERIFY.equals(intent.getAction())) verifySources();
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -1216,6 +1221,29 @@ public final class SessionService extends Service {
         } catch(IOException unwritable){ log("Client fit not recorded: "+unwritable.getClass().getSimpleName()); }
         readinessAt=0;
     }
+    /**
+     * The source vault for support bundles: each object's hash, size, family, commit and the kinds of its origins
+     * (GitHub repositories are public and named; an imported file's name stays out).
+     */
+    private void sourceFacts(Map<String,String> facts) {
+        try {
+            if(root==null||!Files.isDirectory(root.resolve("vault"),java.nio.file.LinkOption.NOFOLLOW_LINKS)){facts.put("sources.count","0");return;}
+            java.util.List<io.github.russianranger.esteria.core.source.SourceVault.Entry> entries=sourceVault().entries();
+            long bytes=0;int n=0;
+            for(io.github.russianranger.esteria.core.source.SourceVault.Entry entry:entries) {
+                bytes+=entry.bytes;
+                if(++n>32)continue;
+                StringBuilder origins=new StringBuilder();
+                for(io.github.russianranger.esteria.core.source.SourceVault.Origin origin:entry.origins)
+                    origins.append(origins.length()==0?"":",").append("github".equals(origin.kind)
+                        ?origin.repo.replace("https://github.com/","github:")+"@"+origin.commit.substring(0,12):origin.kind);
+                facts.put("sources."+n,entry.sha256.substring(0,16)+" bytes="+entry.bytes+" family="+(entry.family.isEmpty()?"none":entry.family)
+                    +" commit="+(entry.commit.isEmpty()?"none":entry.commit)+" origins="+origins);
+            }
+            facts.put("sources.count",String.valueOf(entries.size()));
+            facts.put("sources.bytes",String.valueOf(bytes));
+        } catch(IOException|RuntimeException unreadable) { facts.put("sources.error",unreadable.getClass().getSimpleName()); }
+    }
     /** The active profile's fit record for support bundles, or what the readiness worker found without one. */
     private String clientFitFact() {
         Path file=root==null?null:root.resolve(CLIENT_FIT);
@@ -1465,6 +1493,74 @@ public final class SessionService extends Service {
             (phase,path,done,total)->status="Installing the build environment…"+(total>0?" "+(done>>20)+" of "+(total>>20)+" MB":""),cancelled::get);
         status="Build kit ready: "+kit.label+". Build the server from Setup → step 1 → Build the server on this device.";
         log("Build kit imported kit="+kit.kitId+" label="+kit.label);
+    }
+    /** The source vault (AZERROTHMULTI.md, Phase 3): shared by every profile, never parked with one. */
+    private io.github.russianranger.esteria.core.source.SourceVault sourceVault()throws IOException {
+        if(root==null)throw new IOException("App storage is unavailable");
+        return new io.github.russianranger.esteria.core.source.SourceVault(root.resolve("vault"));
+    }
+    /**
+     * Stores a chosen source archive (ZIP or tar.gz) in the vault, untouched and named by its SHA-256, with the
+     * family and commit read from its member names; only the file's name is kept as its origin.
+     */
+    private void importSource(android.net.Uri source)throws IOException {
+        if(source==null)throw new IOException("Choose a source archive (ZIP or tar.gz)");
+        String name="imported";long expected=-1;
+        try(android.database.Cursor cursor=getContentResolver().query(source,new String[]{android.provider.OpenableColumns.DISPLAY_NAME,
+                android.provider.OpenableColumns.SIZE},null,null,null)) {
+            if(cursor!=null&&cursor.moveToFirst()) {
+                if(!cursor.isNull(0))name=cursor.getString(0);
+                if(!cursor.isNull(1))expected=cursor.getLong(1);
+            }
+        } catch(RuntimeException unavailable) { /* The name and size only label progress. */ }
+        io.github.russianranger.esteria.core.source.SourceVault vault=sourceVault();
+        int leftovers=vault.cleanIncoming();
+        if(leftovers>0)log("Source vault removed "+leftovers+" interrupted incoming file(s)");
+        final long total=expected;
+        status="Storing the source…";
+        io.github.russianranger.esteria.core.source.SourceVault.Entry entry;
+        try(java.io.InputStream input=getContentResolver().openInputStream(source)) {
+            if(input==null)throw new IOException("The chosen file cannot be read");
+            java.io.InputStream counted=new java.io.FilterInputStream(new java.io.BufferedInputStream(input,1<<16)) {
+                long copied;
+                @Override public int read(byte[] buffer,int offset,int length)throws IOException {
+                    int count=super.read(buffer,offset,length);
+                    if(count>0) {
+                        long before=copied;copied+=count;
+                        if((before>>24)!=(copied>>24))status="Storing the source… "+(copied>>20)+(total>0?" of "+(total>>20):"")+" MB";
+                    } else if(count<0) status="Reading what the archive holds…";
+                    return count;
+                }
+            };
+            entry=vault.add(counted,io.github.russianranger.esteria.core.source.SourceVault.MAX_OBJECT_BYTES,null,
+                io.github.russianranger.esteria.core.source.SourceVault.Origin.imported(name),
+                io.github.russianranger.esteria.core.source.SourceFamily::detect,cancelled::get);
+        }
+        String family=SourcesActivity.familyLabel(entry.family);
+        status=(entry.origins.size()>1?"Already stored; this file was added as another origin. ":"Source stored. ")+family
+            +(entry.commit.isEmpty()?", commit not recorded in the archive":", commit "+entry.commit.substring(0,12))
+            +(entry.family.isEmpty()?". It is kept, but nothing can build it until a recipe for its family exists.":".");
+        // The file's name stays out of the log (support bundles carry it); kind, size, family and commit only.
+        log("Source stored sha256="+entry.sha256.substring(0,12)+" bytes="+entry.bytes+" family="+(entry.family.isEmpty()?"none":entry.family)
+            +" commit="+(entry.commit.isEmpty()?"none":entry.commit.substring(0,12))+" origins="+entry.origins.size()+" origin=import");
+    }
+    /** Hashes every stored source again; a source that changed is named, and stays out of builds. */
+    private void verifySources()throws IOException {
+        io.github.russianranger.esteria.core.source.SourceVault vault=sourceVault();
+        java.util.List<io.github.russianranger.esteria.core.source.SourceVault.Entry> entries=vault.entries();
+        if(entries.isEmpty()){status="No sources are stored yet.";return;}
+        java.util.List<String> changed=new java.util.ArrayList<>();int done=0;
+        for(io.github.russianranger.esteria.core.source.SourceVault.Entry entry:entries) {
+            if(cancelled.get())throw new RuntimeWork.CancelledException();
+            status="Checking stored sources… "+(++done)+" of "+entries.size()+" ("+(entry.bytes>>20)+" MB)";
+            boolean same;
+            try{same=vault.verify(entry.sha256);}catch(IOException unreadable){same=false;}
+            if(!same)changed.add(entry.sha256.substring(0,12)+" ("+SourcesActivity.familyLabel(entry.family)+")");
+        }
+        status=changed.isEmpty()?"All "+entries.size()+" stored source"+(entries.size()==1?"":"s")+" match their SHA-256."
+            :"Changed or unreadable: "+String.join(", ",changed)+". Nothing builds from "+(changed.size()==1?"it":"them")
+                +"; import the archive again.";
+        log("Source vault check sources="+entries.size()+" changed="+changed.size());
     }
     private void exportBuildKit(String kitId,android.net.Uri destination)throws IOException {
         io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
@@ -2025,6 +2121,7 @@ public final class SessionService extends Service {
         facts.put("runtime.prootSeccompAcceleration.nextStart",Boolean.toString(ProotProcess.seccompAcceleration(this)));
         io.github.russianranger.esteria.runtime.ServerSettingsStore.supportFacts(this,facts);
         io.github.russianranger.esteria.serverbuild.ServerBuild.supportFacts(this,root,facts);
+        sourceFacts(facts);
         // Whether the active profile's configuration can be read for server settings (no path, no values).
         try{facts.put("server.settings.configurationReadable",Boolean.toString(
             io.github.russianranger.esteria.runtime.ServerSettingsStore.configurations(this,activeProfile)!=null));}
@@ -2586,6 +2683,8 @@ public final class SessionService extends Service {
         if(BUILD_SERVER.equals(action))return "Build stopped. Finished steps are kept; Resume build continues where it stopped.";
         if(BUILD_MEASURE.equals(action))return "Measurement stopped. The runs that finished are kept in the build folder.";
         if(BUILD_KIT_IMPORT.equals(action))return "Build kit import stopped. Choose the same ZIP again; files already checked are not copied again.";
+        if(SOURCE_IMPORT.equals(action))return "Source import stopped. Nothing was stored; choose the archive again to import it.";
+        if(SOURCE_VERIFY.equals(action))return "Source check stopped. Stored sources are unchanged; check again at any time.";
         if(isStorageAction(action))return "Storage maintenance stopped. Imported client, saves and resumable world work are retained.";
         if(START.equals(action))return "Local preparation "+(interrupted?"was interrupted":"paused")
             +". Choose Start local game to reuse completed work. Previous databases and saves are retained.";
