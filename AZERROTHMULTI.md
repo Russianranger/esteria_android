@@ -349,8 +349,9 @@ so no commit is pinned. Read-only inspection of `c514f1f` (2026-12-14) found:
   so the app's overlay on the `.dist` keeps FTA's values. 49 module configurations hold 954
   settings. Both servers bind `0.0.0.0` (the app forces `127.0.0.1`). Heavy for a phone:
   `NpcBot.WanderingBots.Continents.Count = 3000` (FTA's own comment suggests 300–800 to start),
-  wandering battleground bots on, Auctionator sellers up to 10,000 auctions a side cycling every
-  minute, `MapUpdate.Threads = 4` (the app sets 1). On the Thor (15,255 MiB) Esteria's worldserver
+  wandering battleground bots on, Auctionator sellers of up to 10,000 auctions each for Alliance
+  and Horde and 18,000 neutral, each cycling every minute, `MapUpdate.Threads = 4` (the app
+  sets 1). On the Thor (15,255 MiB) Esteria's worldserver
   held 3,877 MiB beside a 1,572 MiB client when Android's low-memory killer ended v48.
 - **Lua and client side.** `ALE.ScriptPath = "lua_scripts"`; the AIO server is version 1.75 and
   its client half is not in the repository. Client addons in the tree: `client-addons/`
