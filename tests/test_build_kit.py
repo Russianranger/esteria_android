@@ -93,7 +93,10 @@ class GuestBuildScripts(unittest.TestCase):
         self.assertEqual(sorted(build_kit.RECIPES), ['esteria', 'fta'])
         fta = build_kit.RECIPES['fta']
         self.assertNotIn('-DELUNA=ON', fta['configure'])
-        self.assertEqual([a for a in build_kit.ESTERIA['configure'] if a != '-DELUNA=ON'], list(fta['configure']))
+        self.assertNotIn('-DNOPCH=1', fta['configure'])  # FTA's scripts take their includes from ScriptPCH.h
+        self.assertIn('-DCMAKE_CXX_FLAGS=-Wno-changes-meaning', fta['configure'])
+        self.assertEqual([a for a in build_kit.ESTERIA['configure'] if a not in ('-DELUNA=ON', '-DNOPCH=1')],
+                         list(fta['configure'][:-1]))
         self.assertIn('-DLUA_VERSION=lua52', fta['configure'])
         self.assertEqual(fta['fetch'], ('lua52',))
         self.assertEqual(build_kit.recipe_lock('fta'), build_kit.ROOT / 'profiles/fta/sources.lock.json')

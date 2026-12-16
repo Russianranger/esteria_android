@@ -110,6 +110,13 @@ ESTERIA = dict(
 # The From the Ashes recipe (AZERROTHMULTI.md, "Phase 4 candidate: From the Ashes"): the Esteria
 # configuration without Eluna's switch; FTA's Lua engine is the mod-ale module, whose own options
 # (LUA_VERSION, LUA_STATIC) choose the same Lua 5.2 download. NPCBots are part of its core.
+# FTA is written and built on Windows with precompiled headers: its custom scripts rely on
+# ScriptPCH.h for their includes (Chat.h, SpellScript.h, GridNotifiers.h, PlayerScript.h, ...),
+# so this recipe keeps AzerothCore's precompiled headers on (CI comparison run 49834759245).
+# GCC 13 also makes -Wchanges-meaning an error, which MSVC never reports; FTA's modules
+# (StatBooster, mod-pocket-pals) name members after their own types.
+FTA_CONFIGURE = tuple(arg for arg in ESTERIA['configure'] if arg not in ('-DELUNA=ON', '-DNOPCH=1')) + (
+    '-DCMAKE_CXX_FLAGS=-Wno-changes-meaning',)
 FTA = dict(
     kit='fta',
     label='From the Ashes server (fta_server_android)',
@@ -117,7 +124,7 @@ FTA = dict(
     family='azerothcore',
     include=('CMakeLists.txt', 'PreLoad.cmake', 'acore.json', 'AUTHORS', 'LICENSE',
              'apps', 'conf', 'deps', 'env/dist', 'modules', 'src'),
-    configure=tuple(arg for arg in ESTERIA['configure'] if arg != '-DELUNA=ON'),
+    configure=FTA_CONFIGURE,
     fetch=('lua52',),
     outputs=ESTERIA['outputs'],
 )
