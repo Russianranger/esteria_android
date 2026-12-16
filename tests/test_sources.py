@@ -27,6 +27,23 @@ class SourceLockTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.load_lock(path)
 
+    def test_server_profile_lock_names_only_an_allowed_server(self):
+        lock = module.load_lock(ROOT / "profiles/fta/sources.lock.json")
+        server = lock["sources"]["server"]
+        self.assertEqual(set(lock["sources"]), {"server"})
+        self.assertEqual(server["url"], "https://github.com/Russianranger/fta_server_android.git")
+        self.assertRegex(server["commit"], r"\A[0-9a-f]{40}\Z")
+        for row in server["patches"]:
+            data = (ROOT / "profiles/fta" / row["path"]).read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), row["sha256"])
+        doc = json.loads((ROOT / "profiles/fta/sources.lock.json").read_text())
+        doc["sources"]["server"]["url"] = "https://github.com/someone/else.git"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lock.json"
+            path.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, "unexpected server source URL"):
+                module.load_lock(path)
+
     def test_reject_traversal(self):
         for path in ["../x", "/tmp/x", "x/../../x", "x\\..\\x", "--flag"]:
             with self.assertRaises(ValueError):

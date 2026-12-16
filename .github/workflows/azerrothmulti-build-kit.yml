@@ -22,10 +22,16 @@ on:
         description: Workers for the CI test build
         required: false
         default: '4'
+      recipe:
+        description: Server recipe (profiles/<recipe>/sources.lock.json); CI builds are comparisons only
+        required: false
+        type: choice
+        options: [esteria, fta]
+        default: esteria
 permissions:
   contents: read
 concurrency:
-  group: azerrothmulti-build-kit
+  group: azerrothmulti-build-kit-${{ inputs.recipe || 'esteria' }}
   cancel-in-progress: false
 jobs:
   kit:
@@ -34,6 +40,7 @@ jobs:
     timeout-minutes: 330
     env:
       JOBS: ${{ inputs.jobs || '4' }}
+      RECIPE: ${{ inputs.recipe || 'esteria' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -101,17 +108,17 @@ jobs:
           docker import --platform linux/arm64 "$RUNNER_TEMP/kit-environment/build-environment-arm64.tar.gz" azm-build-env
           docker run --rm --network none azm-build-env sh -c 'cmake --version | head -1; gcc --version | head -1; ninja --version'
       - name: Prepare the pinned server source (exact commits, pinned patches)
-        run: python3 tools/fetch_sources.py server --lock profiles/esteria/sources.lock.json --output "$RUNNER_TEMP/sources"
+        run: python3 tools/fetch_sources.py server --lock "profiles/$RECIPE/sources.lock.json" --output "$RUNNER_TEMP/sources"
       - name: Pristine compile subset of the pinned commits
-        run: python3 tools/build_kit.py source --checkout "$RUNNER_TEMP/sources/server" --output "$RUNNER_TEMP/kit-source"
+        run: python3 tools/build_kit.py source --recipe "$RECIPE" --checkout "$RUNNER_TEMP/sources/server" --output "$RUNNER_TEMP/kit-source"
       - name: Fetch the downloads the source declares, checked against its own hashes
-        run: python3 tools/build_kit.py downloads --source-json "$RUNNER_TEMP/kit-source/source.json" --output "$RUNNER_TEMP/kit-downloads"
+        run: python3 tools/build_kit.py downloads --recipe "$RECIPE" --source-json "$RUNNER_TEMP/kit-source/source.json" --output "$RUNNER_TEMP/kit-downloads"
       - name: Assemble and verify the kit
         run: |
           set -euo pipefail
           printf '{"workflowRun": %s, "runAttempt": %s, "integrationRevision": "%s"}\n' \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" > "$RUNNER_TEMP/provenance.json"
-          python3 tools/build_kit.py assemble --environment "$RUNNER_TEMP/kit-environment" --source "$RUNNER_TEMP/kit-source" \
+          python3 tools/build_kit.py assemble --recipe "$RECIPE" --environment "$RUNNER_TEMP/kit-environment" --source "$RUNNER_TEMP/kit-source" \
             --downloads "$RUNNER_TEMP/kit-downloads" --output out/kit --provenance "$RUNNER_TEMP/provenance.json" > /dev/null
           python3 tools/build_kit.py verify --kit out/kit | tee out/bench/kit-verify.json
           du -ab out/kit | sort -n | tail -12
@@ -122,7 +129,7 @@ jobs:
       - name: Retain the kit for import into the app
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: azerrothmulti-build-kit-esteria-${{ github.sha }}
+          name: azerrothmulti-build-kit-${{ env.RECIPE }}-${{ github.sha }}
           path: out/kit/
           compression-level: 0
           retention-days: 90
@@ -192,7 +199,7 @@ jobs:
           from pathlib import Path
           from tools import build_kit
           device,checkout=Path(sys.argv[1]),Path(sys.argv[2])
-          include=build_kit.ESTERIA['include']
+          include=build_kit.RECIPES[__import__('os').environ['RECIPE']]['include']
           def tree(root,filter_paths):
               files={}
               for path in root.rglob('*'):
@@ -212,7 +219,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: azerrothmulti-build-bench-${{ github.sha }}
+          name: azerrothmulti-build-bench-${{ env.RECIPE }}-${{ github.sha }}
           path: out/bench/
           retention-days: 30
           if-no-files-found: warn

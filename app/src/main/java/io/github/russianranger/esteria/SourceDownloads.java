@@ -64,10 +64,10 @@ final class SourceDownloads {
         throw new IOException("Too many redirects from " + url);
     }
 
-    /** A small text answer (UTF-8, at most {@code max} bytes); null for a 404 when {@code missingIsNull}. */
-    static String text(String url, int max, boolean missingIsNull, BooleanSupplier cancelled) throws IOException {
+    /** A small text answer (UTF-8, at most {@code max} bytes, as {@code accept}); null for a 404 when {@code missingIsNull}. */
+    static String text(String url, String accept, int max, boolean missingIsNull, BooleanSupplier cancelled) throws IOException {
         HttpURLConnection connection;
-        try { connection = open(url, url.startsWith(GitHubSource.API) ? "application/vnd.github+json" : null); }
+        try { connection = open(url, accept); }
         catch (NotFound missing) { if (missingIsNull) return null; throw missing; }
         try (InputStream input = connection.getInputStream(); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[16 * 1024];
@@ -83,6 +83,6 @@ final class SourceDownloads {
     /** Looks up what a source needs with the app's own reads (see {@link GitHubSource#plan}); 404 answers count as "nothing there". */
     static SourcePlan lookUp(GitHubSource.Repo repo, String ref, java.util.function.Consumer<String> reading, BooleanSupplier cancelled)
             throws IOException {
-        return GitHubSource.plan(repo, ref, (url, max) -> text(url, max, true, cancelled), reading);
+        return GitHubSource.plan(repo, ref, (url, accept, max) -> text(url, accept, max, true, cancelled), reading);
     }
 }

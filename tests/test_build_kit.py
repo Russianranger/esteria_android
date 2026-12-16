@@ -89,6 +89,16 @@ PATCH = b'''diff --git a/extra.cpp b/extra.cpp
 
 @unittest.skipUnless(TOOLS, 'CMake, Ninja, a C/C++ compiler, GNU patch, flock and dash are required')
 class GuestBuildScripts(unittest.TestCase):
+    def test_fta_recipe_is_the_esteria_configuration_without_eluna(self):
+        self.assertEqual(sorted(build_kit.RECIPES), ['esteria', 'fta'])
+        fta = build_kit.RECIPES['fta']
+        self.assertNotIn('-DELUNA=ON', fta['configure'])
+        self.assertEqual([a for a in build_kit.ESTERIA['configure'] if a != '-DELUNA=ON'], list(fta['configure']))
+        self.assertIn('-DLUA_VERSION=lua52', fta['configure'])
+        self.assertEqual(fta['fetch'], ('lua52',))
+        self.assertEqual(build_kit.recipe_lock('fta'), build_kit.ROOT / 'profiles/fta/sources.lock.json')
+        self.assertEqual(build_kit.recipe_lock('esteria'), build_kit.SERVER_LOCK)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

@@ -138,6 +138,8 @@ public final class SourceVaultTests {
         for (String refused : new String[]{"http://github.com/o/r", "https://github.com.evil.example/o", "https://user@github.com/o",
                 "https://github.com:8443/o", "https://objects.githubusercontent.com/x", "ftp://github.com/o", "not a url"})
             check(!GitHubSource.allowedHost(refused), "refused: " + refused);
+        check(GitHubSource.resolvedCommit(COMMIT + "\n").equals(COMMIT) && GitHubSource.resolvedCommit(" " + COMMIT.toUpperCase()).equals(COMMIT),
+            "GitHub's SHA-only answer is the commit");
         check(GitHubSource.resolvedCommit("{\"sha\": \"" + COMMIT.toUpperCase() + "\", \"commit\": {}}").equals(COMMIT), "a resolved commit");
         expectFailure(() -> GitHubSource.resolvedCommit("{\"message\": \"Not Found\"}"), "exact 40-character commit");
         check(GitHubSource.submoduleCommit("{\"type\": \"submodule\", \"sha\": \"" + OTHER + "\"}", "deps/x").equals(OTHER),
@@ -238,29 +240,38 @@ public final class SourceVaultTests {
         String third = "fedcba9876543210fedcba9876543210fedcba98";
         GitHubSource.Repo repo = GitHubSource.repo("Owner/Server");
         java.util.Map<String, String> github = new java.util.HashMap<>();
-        github.put("https://api.github.com/repos/Owner/Server/commits/master", "{\"sha\": \"" + COMMIT + "\"}");
+        // The commit lookup asks for the SHA only (GitHub's full answer carries the whole diff); everything else as before.
+        github.put("https://api.github.com/repos/Owner/Server/commits/master", COMMIT);
         github.put("https://raw.githubusercontent.com/Owner/Server/" + COMMIT + "/.gitmodules",
             "[submodule \"lua\"]\n\tpath = deps/lua\n\turl = https://github.com/Lua/lua.git\n");
         github.put("https://api.github.com/repos/Owner/Server/contents/deps/lua?ref=" + COMMIT, "{\"type\": \"submodule\", \"sha\": \"" + OTHER + "\"}");
         github.put("https://raw.githubusercontent.com/Lua/lua/" + OTHER + "/.gitmodules",
             "[submodule \"tests\"]\n\tpath = testes\n\turl = ../lua-tests.git\n");
         github.put("https://api.github.com/repos/Lua/lua/contents/testes?ref=" + OTHER, "{\"type\": \"submodule\", \"sha\": \"" + third + "\"}");
-        java.util.List<String> read = new java.util.ArrayList<>();
-        SourcePlan plan = GitHubSource.plan(repo, "master", (url, max) -> github.get(url), read::add);
+        java.util.List<String> read = new java.util.ArrayList<>(), asked = new java.util.ArrayList<>();
+        GitHubSource.Fetch fake = (url, accept, max) -> {
+            asked.add(url + " " + accept + " " + max);
+            String expected = url.contains("/commits/") ? GitHubSource.SHA_ANSWER : url.contains("/contents/") ? GitHubSource.JSON_ANSWER : null;
+            if (!java.util.Objects.equals(expected, accept)) throw new IOException("asked " + url + " as " + accept);
+            return github.get(url);
+        };
+        SourcePlan plan = GitHubSource.plan(repo, "master", fake, read::add);
         check(plan.commit.equals(COMMIT) && plan.resolvedFrom.equals("master") && plan.submodules.size() == 2, "the branch's commit and two submodules");
         check(plan.submodules.get(0).path.equals("deps/lua") && plan.submodules.get(0).commit.equals(OTHER)
             && plan.submodules.get(1).path.equals("deps/lua/testes") && plan.submodules.get(1).repo.equals("https://github.com/Lua/lua-tests")
             && plan.submodules.get(1).commit.equals(third), "a nested submodule sits under its parent, on its parent's owner");
         check(read.size() == 6 && read.get(0).endsWith("/commits/master") && read.contains("https://raw.githubusercontent.com/Lua/lua-tests/"
             + third + "/.gitmodules"), "every link was announced before it was read: " + read);
-        SourcePlan exact = GitHubSource.plan(repo, COMMIT, (url, max) -> github.get(url), url -> { });
+        check(asked.get(0).equals("https://api.github.com/repos/Owner/Server/commits/master " + GitHubSource.SHA_ANSWER + " " + GitHubSource.MAX_JSON),
+            "the commit lookup asks GitHub for the SHA alone: " + asked.get(0));
+        SourcePlan exact = GitHubSource.plan(repo, COMMIT, (url, accept, max) -> github.get(url), url -> { });
         check(exact.resolvedFrom.isEmpty() && exact.submodules.size() == 2, "an exact commit is not looked up");
-        expectFailure(() -> GitHubSource.plan(repo, "nope", (url, max) -> github.get(url), url -> { }), "no branch or tag");
+        expectFailure(() -> GitHubSource.plan(repo, "nope", (url, accept, max) -> github.get(url), url -> { }), "no branch or tag");
         github.put("https://raw.githubusercontent.com/Lua/lua/" + OTHER + "/.gitmodules",
             "[submodule \"elsewhere\"]\n\tpath = x\n\turl = https://gitlab.com/a/b.git\n");
-        expectFailure(() -> GitHubSource.plan(repo, COMMIT, (url, max) -> github.get(url), url -> { }), "is not on GitHub");
+        expectFailure(() -> GitHubSource.plan(repo, COMMIT, (url, accept, max) -> github.get(url), url -> { }), "is not on GitHub");
         github.put("https://raw.githubusercontent.com/Lua/lua/" + OTHER + "/.gitmodules", "[submodule \"gone\"]\n\tpath = gone\n\turl = ../gone.git\n");
-        expectFailure(() -> GitHubSource.plan(repo, COMMIT, (url, max) -> github.get(url), url -> { }), "is not in commit");
+        expectFailure(() -> GitHubSource.plan(repo, COMMIT, (url, accept, max) -> github.get(url), url -> { }), "is not in commit");
     }
 
     // Archives shaped like GitHub's.

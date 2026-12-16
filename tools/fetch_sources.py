@@ -15,6 +15,13 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+# Repositories a lock may name: the Esteria client, and the servers this project builds. A server
+# profile's lock (profiles/<profile>/sources.lock.json) may name only its server.
+ALLOWED_URLS = {
+    "client": frozenset({"https://github.com/Russianranger/wowdecomp_esteria.git"}),
+    "server": frozenset({"https://github.com/Russianranger/EsteriaWoW.git",
+                         "https://github.com/Russianranger/fta_server_android.git"}),
+}
 
 
 def run(*args: str, cwd: Path | None = None) -> str:
@@ -30,12 +37,12 @@ def safe_relative(value: str) -> str:
 
 def load_lock(path: Path) -> dict:
     doc = json.loads(path.read_text())
-    if doc.get("schema") != 1 or set(doc.get("sources", {})) != {"client", "server"}:
+    if doc.get("schema") != 1 or set(doc.get("sources", {})) not in ({"client", "server"}, {"server"}):
         raise ValueError("unsupported source lock schema or source set")
     for name, source in doc["sources"].items():
         if not SHA.fullmatch(source["commit"]):
             raise ValueError(f"{name}: a full lowercase commit SHA is required")
-        if source["url"] != f"https://github.com/Russianranger/{'wowdecomp_esteria' if name == 'client' else 'EsteriaWoW'}.git":
+        if source["url"] not in ALLOWED_URLS[name]:
             raise ValueError(f"unexpected {name} source URL")
         for subpath, commit in source["submodules"].items():
             safe_relative(subpath)
@@ -140,7 +147,10 @@ def main() -> None:
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
     doc = load_lock(args.lock)
-    for name in (["client", "server"] if args.components == "all" else [args.components]):
+    names = [n for n in ("client", "server") if n in doc["sources"]] if args.components == "all" else [args.components]
+    for name in names:
+        if name not in doc["sources"]:
+            raise ValueError(f"{args.lock} pins no {name} source")
         fetch(name, doc["sources"][name], args.output.resolve(), args.lock.parent, args.offline)
 
 

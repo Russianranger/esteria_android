@@ -107,6 +107,29 @@ ESTERIA = dict(
     ),
 )
 
+# The From the Ashes recipe (AZERROTHMULTI.md, "Phase 4 candidate: From the Ashes"): the Esteria
+# configuration without Eluna's switch; FTA's Lua engine is the mod-ale module, whose own options
+# (LUA_VERSION, LUA_STATIC) choose the same Lua 5.2 download. NPCBots are part of its core.
+FTA = dict(
+    kit='fta',
+    label='From the Ashes server (fta_server_android)',
+    profile='fta',
+    family='azerothcore',
+    include=('CMakeLists.txt', 'PreLoad.cmake', 'acore.json', 'AUTHORS', 'LICENSE',
+             'apps', 'conf', 'deps', 'env/dist', 'modules', 'src'),
+    configure=tuple(arg for arg in ESTERIA['configure'] if arg != '-DELUNA=ON'),
+    fetch=('lua52',),
+    outputs=ESTERIA['outputs'],
+)
+
+RECIPES = {'esteria': ESTERIA, 'fta': FTA}
+
+
+def recipe_lock(name):
+    """The source lock a recipe builds: profiles/<profile>/sources.lock.json."""
+    return ROOT / 'profiles' / name / 'sources.lock.json'
+
+
 # Files a server build never reads: client assets, data exports, archives and SQL (the database
 # content ships with the profile). Anything larger than this, other than code, is data too.
 EXCLUDED_SUFFIXES = frozenset((
@@ -613,15 +636,18 @@ def main():
     c.add_argument('--output', type=Path, required=True)
     c = commands.add_parser('source', help='pristine subset of the pinned checkout')
     c.add_argument('--checkout', type=Path, required=True)
-    c.add_argument('--lock', type=Path, default=SERVER_LOCK)
+    c.add_argument('--lock', type=Path, help="default: the recipe's profiles/<recipe>/sources.lock.json")
     c.add_argument('--output', type=Path, required=True)
+    c.add_argument('--recipe', choices=sorted(RECIPES), default='esteria')
     c = commands.add_parser('downloads', help='fetch the declared downloads this recipe populates')
     c.add_argument('--source-json', type=Path, required=True)
     c.add_argument('--output', type=Path, required=True)
+    c.add_argument('--recipe', choices=sorted(RECIPES), default='esteria')
     c = commands.add_parser('assemble', help='lay out the kit and write kit.json')
     for name in ('environment', 'source', 'downloads', 'output'):
         c.add_argument('--' + name, type=Path, required=True)
     c.add_argument('--provenance', type=Path)
+    c.add_argument('--recipe', choices=sorted(RECIPES), default='esteria')
     c = commands.add_parser('verify', help='check a kit folder against its kit.json')
     c.add_argument('--kit', type=Path, required=True)
     c.add_argument('--expected', type=Path)
@@ -631,13 +657,13 @@ def main():
         result = {k: result[k] for k in ('archive', 'archiveEntries', 'archiveFileBytes', 'requiredFiles',
                                          'maximumPhysicalFileBytes', 'freshSetupFreeBytes')}
     elif args.command == 'source':
-        result = source(args.checkout, args.lock, args.output)
+        result = source(args.checkout, args.lock or recipe_lock(args.recipe), args.output, RECIPES[args.recipe])
         result = {k: v for k, v in result.items() if k != 'declaredDownloads'}
     elif args.command == 'downloads':
-        result = downloads(args.source_json, args.output)
+        result = downloads(args.source_json, args.output, RECIPES[args.recipe])
     elif args.command == 'assemble':
         provenance = json.loads(args.provenance.read_text()) if args.provenance else None
-        result = assemble(args.environment, args.source, args.downloads, args.output, provenance=provenance)
+        result = assemble(args.environment, args.source, args.downloads, args.output, RECIPES[args.recipe], provenance=provenance)
         result = dict(kitId=result['kitId'], files=result['files'])
     else:
         result = verify(args.kit, args.expected)

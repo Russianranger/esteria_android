@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "sources": {
+    "server": {
+      "url": "https://github.com/Russianranger/fta_server_android.git",
+      "commit": "c514f1f007b79adf47fdfa9ffd83063ff679244e",
+      "branch": "main",
+      "submodules": {},
+      "patches": [
+        {
+          "path": "patches/server/0005-script-grid-templates.patch",
+          "sha256": "6b459c90839e7831df8533966442fabd476ae1773f0302c50ccc8a997f157369"
+        },
+        {
+          "path": "patches/server/0007-runtime-module-config-directory.patch",
+          "sha256": "5e41d474179ef553ec9c2544de947a3724885fd7f3ac233af3d89797acd032ff"
+        }
+      ]
+    }
+  }
+}

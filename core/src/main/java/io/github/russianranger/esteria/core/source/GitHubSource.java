@@ -28,6 +28,11 @@ public final class GitHubSource {
     public static final List<String> HOSTS = Collections.unmodifiableList(Arrays.asList(
         "api.github.com", "raw.githubusercontent.com", "github.com", "codeload.github.com"));
     public static final int MAX_SUBMODULES = 32, MAX_DEPTH = 3, MAX_GITMODULES = 64 * 1024, MAX_JSON = 1 << 20;
+    /**
+     * GitHub's media types: the API's JSON, and for a commit lookup only the commit's 40-character SHA. GitHub's
+     * full answer about a commit carries its whole diff, which for a large commit runs to megabytes (revision 10).
+     */
+    public static final String JSON_ANSWER = "application/vnd.github+json", SHA_ANSWER = "application/vnd.github.sha";
 
     private GitHubSource() { }
 
@@ -102,9 +107,11 @@ public final class GitHubSource {
         return API + "/repos/" + repo.owner + "/" + repo.name + "/commits/" + out;
     }
 
-    /** The commit a resolve answer names. */
-    public static String resolvedCommit(String json) throws IOException {
-        Object value = CompanionJson.parse(json, MAX_JSON, "GitHub commit");
+    /** The commit a resolve answer names: the bare SHA GitHub sends for {@link #SHA_ANSWER}, or a commit object's "sha". */
+    public static String resolvedCommit(String answer) throws IOException {
+        String trimmed = answer == null ? "" : answer.trim();
+        if (isCommit(trimmed)) return commit(trimmed);
+        Object value = CompanionJson.parse(trimmed, MAX_JSON, "GitHub commit");
         if (!(value instanceof Map)) throw new IOException("GitHub's answer is not a commit");
         @SuppressWarnings("unchecked") String sha = CompanionJson.string((Map<String, Object>) value, "sha");
         return commit(sha);
@@ -135,8 +142,11 @@ public final class GitHubSource {
         return WEB + "/" + repo.owner + "/" + repo.name + "/archive/" + commit(commit) + ".zip";
     }
 
-    /** One read from GitHub for a lookup: the answer's text, or null when GitHub has nothing there (404). */
-    public interface Fetch { String get(String url, int maxBytes) throws IOException; }
+    /**
+     * One read from GitHub for a lookup, asking for {@code accept} ({@link #SHA_ANSWER}, {@link #JSON_ANSWER}, or null
+     * for a raw file): the answer's text, or null when GitHub has nothing there (404).
+     */
+    public interface Fetch { String get(String url, String accept, int maxBytes) throws IOException; }
 
     /**
      * What a source needs, found with {@code fetch} (the app's own HTTPS reads, after the person allowed them):
@@ -150,7 +160,7 @@ public final class GitHubSource {
         else {
             String url = resolveUrl(repo, ref);
             reading.accept(url);
-            String answer = fetch.get(url, MAX_JSON);
+            String answer = fetch.get(url, SHA_ANSWER, MAX_JSON);
             if (answer == null) throw new IOException(repo.label() + " has no branch or tag " + ref);
             commit = resolvedCommit(answer);
             resolvedFrom = refName(ref);
@@ -164,7 +174,7 @@ public final class GitHubSource {
             java.util.function.Consumer<String> reading) throws IOException {
         String url = gitmodulesUrl(repo, commit);
         reading.accept(url);
-        String text = fetch.get(url, MAX_GITMODULES);
+        String text = fetch.get(url, null, MAX_GITMODULES);
         if (text == null) return;
         for (Submodule submodule : parseGitmodules(text, repo)) {
             String where = prefix.isEmpty() ? submodule.path : prefix + "/" + submodule.path;
@@ -174,7 +184,7 @@ public final class GitHubSource {
             if (parts.size() >= MAX_SUBMODULES) throw new IOException("The source has more than " + MAX_SUBMODULES + " submodules");
             String contents = contentsUrl(repo, submodule.path, commit);
             reading.accept(contents);
-            String answer = fetch.get(contents, MAX_JSON);
+            String answer = fetch.get(contents, JSON_ANSWER, MAX_JSON);
             if (answer == null) throw new IOException(where + " is listed in .gitmodules but is not in commit " + commit.substring(0, 12));
             String pinned = submoduleCommit(answer, where);
             parts.add(new SourcePlan.Part(where, submodule.repo.url(), pinned));
