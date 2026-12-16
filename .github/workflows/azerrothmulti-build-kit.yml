@@ -108,7 +108,7 @@ jobs:
           docker import --platform linux/arm64 "$RUNNER_TEMP/kit-environment/build-environment-arm64.tar.gz" azm-build-env
           docker run --rm --network none azm-build-env sh -c 'cmake --version | head -1; gcc --version | head -1; ninja --version'
       - name: Prepare the pinned server source (exact commits, pinned patches)
-        run: python3 tools/fetch_sources.py server --lock "profiles/$RECIPE/sources.lock.json" --output "$RUNNER_TEMP/sources"
+        run: python3 tools/server_profile_sources.py --lock "profiles/$RECIPE/sources.lock.json" --output "$RUNNER_TEMP/sources"
       - name: Pristine compile subset of the pinned commits
         run: python3 tools/build_kit.py source --recipe "$RECIPE" --checkout "$RUNNER_TEMP/sources/server" --output "$RUNNER_TEMP/kit-source"
       - name: Fetch the downloads the source declares, checked against its own hashes

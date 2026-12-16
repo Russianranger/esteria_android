@@ -37,11 +37,13 @@ try:
     from . import package_server_runtime as server_runtime
     from . import provider_server_runtime as server_provider
     from . import fetch_sources
+    from . import server_profile_sources
 except ImportError:
     import prepare_runtime as archives
     import package_server_runtime as server_runtime
     import provider_server_runtime as server_provider
     import fetch_sources
+    import server_profile_sources
 
 require = archives.require
 ROOT = Path(__file__).resolve().parents[1]
@@ -319,7 +321,7 @@ def git_text(checkout, *args):
 def source(checkout, lock_path, output, recipe=ESTERIA):
     """Pristine subset of the pinned commits, the pinned patches and the revision answers."""
     checkout = Path(checkout).resolve()
-    lock = fetch_sources.load_lock(Path(lock_path))
+    lock = server_profile_sources.load_lock(Path(lock_path))
     server = lock['sources']['server']
     require(git_text(checkout, 'rev-parse', 'HEAD') == server['commit'], 'checkout-is-not-the-pinned-commit')
     patches = fetch_sources.patch_inputs(server, Path(lock_path).parent)

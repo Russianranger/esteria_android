@@ -28,7 +28,10 @@ class SourceLockTests(unittest.TestCase):
                 module.load_lock(path)
 
     def test_server_profile_lock_names_only_an_allowed_server(self):
-        lock = module.load_lock(ROOT / "profiles/fta/sources.lock.json")
+        # Profile locks go through tools/server_profile_sources.py; tools/fetch_sources.py stays as the
+        # stock client's published corresponding source carries it.
+        profiles = importlib.import_module("tools.server_profile_sources")
+        lock = profiles.load_lock(ROOT / "profiles/fta/sources.lock.json")
         server = lock["sources"]["server"]
         self.assertEqual(set(lock["sources"]), {"server"})
         self.assertEqual(server["url"], "https://github.com/Russianranger/fta_server_android.git")
@@ -36,13 +39,16 @@ class SourceLockTests(unittest.TestCase):
         for row in server["patches"]:
             data = (ROOT / "profiles/fta" / row["path"]).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), row["sha256"])
+        profiles.load_lock(ROOT / "profiles/esteria/sources.lock.json")
+        with self.assertRaises(ValueError):
+            module.load_lock(ROOT / "profiles/fta/sources.lock.json")  # the bundled fetcher keeps its own rules
         doc = json.loads((ROOT / "profiles/fta/sources.lock.json").read_text())
         doc["sources"]["server"]["url"] = "https://github.com/someone/else.git"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lock.json"
             path.write_text(json.dumps(doc))
             with self.assertRaisesRegex(ValueError, "unexpected server source URL"):
-                module.load_lock(path)
+                profiles.load_lock(path)
 
     def test_reject_traversal(self):
         for path in ["../x", "/tmp/x", "x/../../x", "x\\..\\x", "--flag"]:
