@@ -1,0 +1,29 @@
+From: Esteria Android portability
+Subject: Declare the logging macros where GridObject uses them
+
+Pinned server: c514f1f007b79adf47fdfa9ffd83063ff679244e (Russianranger/fta_server_android)
+FTA's GridObject<T>::RemoveFromGrid logs with LOG_DEBUG and typeid(T), but Object.h
+includes neither Log.h nor <typeinfo>. MSVC accepts the template; GCC's two-phase lookup
+rejects it in every unit that reaches Object.h before Log.h (19 in the CI comparison build,
+run 49822885917). Include both where they are used. No behavior change.
+
+diff --git a/src/server/game/Entities/Object/Object.h b/src/server/game/Entities/Object/Object.h
+index 6301b9f..1c5bfdb 100644
+--- a/src/server/game/Entities/Object/Object.h
++++ b/src/server/game/Entities/Object/Object.h
+@@ -25,6 +25,7 @@
+ #include "G3D/Vector3.h"
+ #include "GridDefines.h"
+ #include "GridReference.h"
++#include "Log.h"
+ #include "Map.h"
+ #include "ModelIgnoreFlags.h"
+ #include "ObjectDefines.h"
+@@ -39,6 +40,7 @@
+ #include <set>
+ #include <sstream>
+ #include <string>
++#include <typeinfo>
+ 
+ #include "UpdateFields.h"
+ 

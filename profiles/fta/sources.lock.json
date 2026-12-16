@@ -14,6 +14,10 @@
         {
           "path": "patches/server/0007-runtime-module-config-directory.patch",
           "sha256": "5e41d474179ef553ec9c2544de947a3724885fd7f3ac233af3d89797acd032ff"
+        },
+        {
+          "path": "patches/server/0101-object-log-declaration.patch",
+          "sha256": "6bfd3117122019abf2c2953f1faf9e35e64a2f2902a634d6747288ad452a0548"
         }
       ]
     }
