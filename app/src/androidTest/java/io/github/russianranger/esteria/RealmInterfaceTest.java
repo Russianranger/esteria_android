@@ -39,6 +39,9 @@ public final class RealmInterfaceTest {
             test.runOnMainSync(()->{
                 FrameLayout content=screen.findViewById(android.R.id.content);
                 RealmLauncher launcher=(RealmLauncher)((FrameLayout)content.getChildAt(0)).getChildAt(0);
+                // A fresh start opens on Setup once readiness says the profile is not ready (MainActivity), which can
+                // land before or after this point; the pages themselves are what this test checks.
+                launcher.select(RealmLauncher.PLAY);
                 assertTrue(launcher.play.isShown());
                 assertFalse(launcher.setup.isShown());
                 launcher.select(RealmLauncher.SETUP);
