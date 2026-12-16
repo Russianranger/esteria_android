@@ -367,7 +367,28 @@ template naming the repository and an exact commit, a client-data pack imported 
 (names with exact case, formats, per-file hashes), an FTA client fit rule, the baseline import of
 the seed in name order followed by `dbimport`, the trigger setting, server settings without
 playerbots and with device defaults for bot and auction load, and `ALE.ScriptPath` pointing at
-the source's `lua_scripts`. Open owner decisions: import FTA's Data folder or regenerate it on the
-device; adaptations as patches here (the AGENTS.md rule) or commits in the owner's FTA
-repository; what to do with the seed's ADMIN, BILLY and BILLY2 accounts; whether the app installs
-FTA's client addons from the pinned commit.
+the source's `lua_scripts`.
+
+Owner decisions (2026-12-16):
+
+1. **Client data: either way, one choice per profile.** The app offers both, importing FTA's
+   Data folder or generating the data on the device from the FTA client, and the profile
+   records which one it used.
+2. **Adaptations: either way.** A profile may pin a commit of the owner's FTA repository that
+   already carries its Linux/Android fixes, or apply patches from this repository on top of
+   the pinned commit. Either way the commit is exact and any patches are hashed and recorded
+   (AGENTS.md, AzeRRothMulti section). Third-party server repositories stay patches-only.
+3. **Keep the seed's accounts** (ADMIN, AHBOT, BILLY, BILLY2): FTA's server functions use them.
+   The app's account step creates the player's own account beside them; it never adopts or
+   resets an existing account (`runtime/provision_local_account.py`), and the servers stay
+   bound to `127.0.0.1`. The seed's next account id is 506 and its 12 characters belong to
+   accounts 1–4 (AHBOT's is GUID 5, Auctionator's `CharacterGuid`), so the step's inheritance
+   checks have nothing to trip on.
+4. **Addons: FTA's client carries its own; the app adds ConsolePort.** The app does not install
+   FTA's addons (the client fit check can confirm they are there, AIO's client half matching the
+   server's 1.75). It adds ConsolePort and its setup addon, and leaves its ConsolePort out when
+   the client folder already has one: the rule `ClientLaunchView.BundledAddOns` already applies
+   to the Esteria profile (the folder's own AddOns win; a user's ConsolePort is never mixed with
+   the bundled one). Today `ControllerAddOnsSetup` and the Controller layout option are tied to
+   the Esteria profile, so FTA needs them per profile; whether the setup addon's calibration
+   fits a client's own ConsolePort version needs checking when that case appears.
