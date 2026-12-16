@@ -97,7 +97,9 @@ public final class GuideActivity extends Activity {
                 + "with what to do.");
         section(page, index, BUILD, "Building the server on this device",
             "1 · Get the build kit: Setup → step 1 → Build the server on this device → Where to get the build kit. Download the "
-                + "artifact named azerrothmulti-build-kit-esteria-… from GitHub (signed in) and keep it as a ZIP.",
+                + "artifact named azerrothmulti-build-kit-esteria-… from GitHub (signed in) and keep it as a ZIP. This version also "
+                + "pins a From the Ashes kit (azerrothmulti-build-kit-fta-…): choose it at the top of the build screen. Each kit "
+                + "has its own build folder, history and measurements.",
             "2 · Import build kit (ZIP). Every file is checked against the kit this app version pins. Export build kit saves a "
                 + "copy you can import again without GitHub.",
             "3 · Measure workers 1–4 (recommended once, about 20–40 minutes): compiles the same 12 objects with 1 to 4 workers and "
@@ -107,7 +109,9 @@ public final class GuideActivity extends Activity {
             "5 · Build: unpack and patch, configure, compile and link (the long part), install, check. The build starts at Max "
                 + "allowed workers over about 30 seconds, runs fewer when memory runs short and goes back up after headroom. A job "
                 + "that fails or that Android stops runs again in the next compile pass (up to three).",
-            "6 · Use this build: the active profile runs the programs built here. Use the bundled server goes back at once.",
+            "6 · Use this build: the active profile runs the programs built here. Use the bundled server goes back at once. "
+                + "Only the Esteria kit's build can be used so far: a From the Ashes build stays in its folder until the From the "
+                + "Ashes profile template arrives.",
             "Stop at any time: finished steps are kept and Resume continues. If Android ends the app during a build, the app "
                 + "offers to resume one worker lower. Each build's receipt (time, workers, memory, processes, passes, sizes) is in "
                 + "the build history and the support bundle.");
