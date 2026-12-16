@@ -132,13 +132,28 @@ public final class BuildActivity extends Activity {
         failureActions.setOrientation(LinearLayout.VERTICAL);
         failureCard.addView(failureActions);
 
+        List<KitManifest> kits = java.util.Collections.emptyList();
         try {
-            List<KitManifest> kits = BuildKits.pinned(this);
-            kit = kits.isEmpty() ? null : kits.get(0);
+            kits = BuildKits.pinned(this);
+            kit = BuildKits.chosen(this, kits, getIntent().getStringExtra(SessionService.KIT_ID));
         } catch (IOException invalid) {
             page.addView(text("This app version's build kit manifest is invalid: " + invalid.getMessage(), 14, Ui.WARN));
         }
         page.addView(heading("Build kit"));
+        if (kits.size() > 1) {
+            // One page per kit: each keeps its own build folder, history and measurements (builds/<kitId>).
+            page.addView(text("This version pins " + kits.size() + " build kits. Each builds its own server and keeps its own "
+                + "build folder; choose one.", 13, Ui.MUTED));
+            for (KitManifest choice : kits) {
+                boolean shown = kit != null && choice.kitId.equals(kit.kitId);
+                button(page, (shown ? "✓  " : "") + choice.label, () -> {
+                    if (kit != null && choice.kitId.equals(kit.kitId)) return;
+                    BuildKits.remember(this, choice.kitId);
+                    startActivity(new Intent(this, BuildActivity.class).putExtra(SessionService.KIT_ID, choice.kitId));
+                    finish();
+                }, shown);
+            }
+        }
         if (kit == null) {
             page.addView(text("This app version pins no build kit yet. A later version adds one; nothing can be built until then.", 14, Ui.MUTED));
         } else {
@@ -531,6 +546,7 @@ public final class BuildActivity extends Activity {
                 if (chosenMonitor != null) BuildMonitor.setEnabled(this, chosenMonitor.isChecked());
                 getPreferences(MODE_PRIVATE).edit().putBoolean(PIN_PREFERENCE, pin.isChecked()).apply();
                 SetupReadiness.acknowledge(this, current.interruptions);
+                BuildKits.remember(this, kit.kitId);
                 operation(new Intent(this, SessionService.class).setAction(measurement ? SessionService.BUILD_MEASURE : SessionService.BUILD_SERVER)
                     .putExtra(SessionService.KIT_ID, kit.kitId));
                 SessionService bound = service;
@@ -669,7 +685,7 @@ public final class BuildActivity extends Activity {
             : "https://github.com/Russianranger/esteria_android/actions/runs/" + run;
         new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Where to get the build kit")
             .setMessage("The kit is built by the repository's CI and kept there as a download (signed in to GitHub):\n\n" + link
-                + "\n\nOpen the link in a browser, download the artifact named azerrothmulti-build-kit-esteria-…, then choose Import "
+                + "\n\nOpen the link in a browser, download the artifact named azerrothmulti-build-kit-" + kit.kit + "-…, then choose Import "
                 + "build kit and pick that ZIP. " + BuildConfig.APP_NAME + " checks every file against the kit this version pins ("
                 + BuildText.gib(kit.totalBytes) + "). It does not download anything itself.\n\nAfter importing, Export build kit "
                 + "saves a copy you can import again later without GitHub.")

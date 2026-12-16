@@ -81,7 +81,8 @@ final class SetupReadiness {
         int resume = 0;
         // 1. Server: the bundled one unless the profile uses a build from this device.
         KitManifest kit = null;
-        try { List<KitManifest> kits = BuildKits.pinned(context); kit = kits.isEmpty() ? null : kits.get(0); }
+        // Step 1's device build is the Esteria kit's (the only template that takes one today), whatever else is pinned.
+        try { kit = BuildKits.forTemplate(context, "esteria-custom"); }
         catch (IOException invalid) { kit = null; }
         boolean packaged = profile.isStock() ? BuildConfig.SERVER_PROGRAMS_PACKAGED : BuildConfig.ESTERIA_PROFILE_PACKAGED;
         String revision = profile.isStock() ? BuildConfig.SERVER_REVISION : BuildConfig.ESTERIA_SERVER_REVISION;

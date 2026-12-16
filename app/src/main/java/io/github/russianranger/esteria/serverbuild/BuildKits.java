@@ -56,6 +56,31 @@ public final class BuildKits {
 
     public static KitStore store(Path root) throws IOException { return new KitStore(root.resolve("build-kits")); }
 
+    private static final String CHOICE = "build-kit-choice";
+
+    /**
+     * The kit a Server builds page shows: the one asked for, else the one chosen last (a build in progress
+     * keeps its page when the notification opens it), else the first this version pins.
+     */
+    public static KitManifest chosen(Context context, List<KitManifest> kits, String asked) {
+        if (kits.isEmpty()) return null;
+        String wanted = asked != null ? asked
+            : context.getSharedPreferences(CHOICE, Context.MODE_PRIVATE).getString("kitId", null);
+        for (KitManifest kit : kits) if (kit.kitId.equals(wanted)) return kit;
+        return kits.get(0);
+    }
+
+    /** Remembers the kit last chosen or built, for {@link #chosen}. */
+    public static void remember(Context context, String kitId) {
+        context.getSharedPreferences(CHOICE, Context.MODE_PRIVATE).edit().putString("kitId", kitId).apply();
+    }
+
+    /** The kit this version pins for a profile template (its kit.json "profile"), or null. */
+    public static KitManifest forTemplate(Context context, String template) throws IOException {
+        for (KitManifest kit : pinned(context)) if (kit.profile.equals(template)) return kit;
+        return null;
+    }
+
     /** A ZIP being imported is copied here first, so it can be read by its central directory. */
     public static Path incoming(Path root) throws IOException {
         return Files.createDirectories(root.resolve("build-kits-incoming"));

@@ -369,6 +369,28 @@ the seed in name order followed by `dbimport`, the trigger setting, server setti
 playerbots and with device defaults for bot and auction load, and `ALE.ScriptPath` pointing at
 the source's `lua_scripts`.
 
+Path to an FTA profile (2026-12-16, after the owner stored FTA `c514f1f` from its ZIP in v9 and found
+no template to make a profile from):
+
+1. **Revision 10: FTA builds on the device.** The build-kit workflow takes a recipe (`fta`:
+   `profiles/fta/sources.lock.json`, the Esteria configuration without `-DELUNA=ON`, core patches
+   0005 and 0007); its CI comparison build checks GCC 13 on ARM64 before the Thor spends hours.
+   The app pins the FTA kit beside the Esteria kit; Server builds shows one page per kit (each
+   keeps `builds/<kitId>`); a deploy stays Esteria-only, so an FTA build waits in its folder.
+   Also the GitHub lookup fix (the commit lookup asks for `application/vnd.github.sha`).
+2. **FTA profile template** (the larger part): runtime content from the stored source at the
+   build's commit (`data/sql`, `lua_scripts`, `configs/modules`; the kit's compile subset leaves
+   them out), client data imported from FTA's Data folder or generated with the build's own
+   extractors (one choice per profile), the database (the three `acore_*` databases, no
+   playerbots; the seed in name order, then the build's `dbimport`; the trigger setting),
+   settings (the build's `worldserver.conf.dist` with the app-managed keys, FTA's module
+   configurations, device defaults for bot and auction load, `ALE.ScriptPath`), the client (fit
+   rule for FTA's addons; ConsolePort per profile), then sessions as for Esteria.
+3. **Builds from stored sources**: the app assembles a kit on the device from a source set (the
+   environment and the Lua download from an imported kit, the compile subset from the vault
+   archive, the recipe and patches from the APK), so a newer FTA commit needs neither CI nor a
+   new APK.
+
 Owner decisions (2026-12-16):
 
 1. **Client data: either way, one choice per profile.** The app offers both, importing FTA's

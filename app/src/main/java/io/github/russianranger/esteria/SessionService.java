@@ -1694,6 +1694,11 @@ public final class SessionService extends Service {
     /** The Esteria profile's server programs from the build on this device; the bundled ones stay installed. */
     private void deployBuild(String kitId)throws IOException {
         io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        // Only the Esteria custom template takes a device build today; other kits (From the Ashes) build and keep
+        // their programs until a later version adds their profile template (AZERROTHMULTI.md, Phase 4).
+        if(!"esteria-custom".equals(kit.profile))
+            throw new IOException(kit.label+" builds here, but no profile can use it yet: its profile template comes in a later "
+                +"version. The build stays in its folder until then.");
         if(activeProfile.isStock())
             throw new IOException("This build is the Esteria custom server: switch to a profile made from the Esteria custom template first.");
         EsteriaProfileSetup profile=esteriaProfile();
