@@ -45,7 +45,12 @@ import server_data_preflight as formats
 import world_io
 
 SCOPE = 'esteria-profile-map-pack'
-NAVIGATION_SERVER_REVISION = 'ccb64f091a3e73425e37d88b0a6e20af7b60f1da'
+NAVIGATION_SERVER_REVISION = 'a53fb1b513ab38170693fd5a93300d8e11eb77b8'
+# EsteriaWoW's own src/tools/mmaps_generator/mmaps-config.yaml at that revision, carried in the profile's
+# map tools as etc/mmaps-config.yaml: the stock configuration plus per-tile settings for the seamless
+# seas' densest tiles (maps 1462, 1464, 1466). Maps that both configurations describe alike keep the
+# stock world's navigation.
+NAVIGATION_CONFIG = {'bytes': 16793, 'sha256': '2476f2e0813ead3599537a879171fb292a874bc0a35e2097bf668fa0f8621f09'}
 TERRAIN = ('maps', 'vmaps', 'mmaps', 'Cameras')
 HELPERS = ('esteria_maps.py',) + gen.PREPARATION_HELPERS
 VMAP_MAGIC = b'VMAP_4.8'
@@ -235,6 +240,14 @@ class StockWorld:
 
 
 # ---------------------------------------------------------------- navigation
+
+def navigation_config(navigation):
+    """EsteriaWoW's navigation configuration beside its generator, exactly as pinned."""
+    config = storage.canonical(navigation / 'etc/mmaps-config.yaml', False)
+    require(storage.identity(config, 1 << 20) == NAVIGATION_CONFIG,
+            "Esteria's navigation configuration differs from the pinned EsteriaWoW source configuration")
+    return config
+
 
 def navigation_tool(navigation, expected_sha256):
     binary = storage.canonical(navigation / 'bin/mmaps_generator', False)
@@ -720,12 +733,13 @@ def generate(store, game, generation, tools, selection, navigation, navigation_s
         emit(event='phase', phase='inputs')
         tool_selection = gen.tools_verified(tools, selection)
         require(selection['files']['etc/mmaps-config.yaml'] == gen.MMAP_CONFIG,
-                'navigation configuration differs from the pinned EsteriaWoW source configuration')
+                "the stock map tools' navigation configuration differs from the pinned stock source configuration")
         generator, generator_identity = navigation_tool(navigation, navigation_sha256)
+        config = navigation_config(navigation)
         inputs = dict(formatVersion=1, scope=SCOPE, importGeneration=generation, locale=locale,
                       importMetadata=storage.imported(game, generation), terrainToolSelectionSha256=tool_selection,
                       navigationGenerator=generator_identity, navigationServerRevision=NAVIGATION_SERVER_REVISION,
-                      helpers=helper_identity())
+                      navigationConfig=NAVIGATION_CONFIG, helpers=helper_identity())
         key = hashlib.sha256(storage.encoded(inputs)).hexdigest()
         generations = storage.canonical(store / 'generations', create=True)
         destination = generations / key
@@ -793,7 +807,7 @@ def generate(store, game, generation, tools, selection, navigation, navigation_s
         summary = {}
 
         def navigate(data, at):
-            summary.update(build_navigation(data, at, generator=generator, config=tools / 'etc/mmaps-config.yaml',
+            summary.update(build_navigation(data, at, generator=generator, config=config,
                 threads=threads, deadline=deadline, stock=stock, phases=phases, cancelled=cancelled))
         nav = gen.phase(work, 'navigation', navigate, progress=report, navigation_inputs=(maps, vmaps))
         if not summary:

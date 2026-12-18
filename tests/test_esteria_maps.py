@@ -141,6 +141,13 @@ class EsteriaMapPackTests(unittest.TestCase):
             self.script(self.tools / 'bin' / name)
         self.script(self.navigation / 'bin' / 'mmaps_generator')
         (self.tools / 'etc').mkdir(); (self.tools / 'etc/mmaps-config.yaml').write_text('dataDir: "./"\n')
+        # The profile's own navigation configuration beside its generator, pinned like the real one.
+        (self.navigation / 'etc').mkdir()
+        self.navigation_config = self.navigation / 'etc/mmaps-config.yaml'
+        self.navigation_config.write_text('dataDir: "./"\n# seamless seas\n')
+        original_config = maps.NAVIGATION_CONFIG
+        maps.NAVIGATION_CONFIG = maps.storage.identity(self.navigation_config, 1 << 20)
+        self.addCleanup(setattr, maps, 'NAVIGATION_CONFIG', original_config)
         self.game = self.root / 'game'
         data = self.game / 'generations' / GENERATION / 'data'
         for name in ('Data/common.MPQ', 'Data/enUS/locale-enUS.MPQ', 'Data/enUS/speech-enUS.MPQ', 'Data/patch-A.MPQ'):
@@ -204,6 +211,11 @@ class EsteriaMapPackTests(unittest.TestCase):
     def calls(self):
         log = self.root / 'calls.log'
         return log.read_text().splitlines() if log.exists() else []
+
+    def test_the_navigation_configuration_must_be_the_pinned_one(self):
+        self.navigation_config.write_text('dataDir: "./"\n# another configuration\n')
+        with self.assertRaisesRegex(ValueError, "navigation configuration differs"):
+            self.generate()
 
     def test_model_references_follow_the_vmap_formats(self):
         self.assertEqual(maps.tile_models(vmtile('A.m2', 'B.wmo', 'A.m2')), {'A.m2', 'B.wmo'})

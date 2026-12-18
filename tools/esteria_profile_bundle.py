@@ -271,6 +271,11 @@ def build(install: Path, server: Path, lock_path: Path, protocol: Path, build_ru
                 extractors['bin/' + name] = stripped
                 pairs[name] = dict(original=identity(original), stripped=identity(stripped), debug=identity(debug))
         require(set(extractors) == {'bin/' + n for n in EXTRACTORS}, 'all four map tools are required')
+        # The navigation generator's own configuration. EsteriaWoW tunes tiles of its seamless seas
+        # (per-tile maxSimplificationError, a53fb1b5), which the stock map tools' configuration lacks.
+        navigation_config = server / 'src/tools/mmaps_generator/mmaps-config.yaml'
+        require(navigation_config.is_file(), 'the server source has no mmaps-config.yaml')
+        extractors['etc/mmaps-config.yaml'] = navigation_config
         extractors.update({n: p for n, p in notices(server).items() if n.startswith('notices/EsteriaWoW/')})
         bundle['extractors'] = write_archive(output / 'server-extractors-runtime-arm64.tar.gz', extractors, lambda n: n.startswith('bin/'))
         content, summary = content_files(server, work)
