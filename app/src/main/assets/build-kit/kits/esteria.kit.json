@@ -72,15 +72,15 @@
   },
   "environment": {
     "archive": {
-      "bytes": 193950387,
+      "bytes": 193950367,
       "file": "build-environment-arm64.tar.gz",
-      "sha256": "6796547a19e4653d07732f69bca256ed360b0835e68da962380eedf1a127e848"
+      "sha256": "14009b8192c7b886c515d5b910e9a12dccbf8aebcda2d82d159bd582e5d8ecf7"
     },
     "archiveEntries": 28204,
     "archiveFileBytes": 709883187,
     "baseImage": "docker.io/library/ubuntu@sha256:19cad59657037cffa0ac9a48107019b768900ff1071140965827513ac866bd5e",
     "formatVersion": 1,
-    "freshSetupFreeBytes": 991664240,
+    "freshSetupFreeBytes": 991664220,
     "inputEntries": 28224,
     "limits": {
       "entries": 28204,
@@ -223,8 +223,8 @@
       "sha256": "b9e2e4aad6789b3b63a056d442f7b39f0ecfca3ae0f1fc0ae4e9614401b69f4b"
     },
     "environment/build-environment-arm64.tar.gz": {
-      "bytes": 193950387,
-      "sha256": "6796547a19e4653d07732f69bca256ed360b0835e68da962380eedf1a127e848"
+      "bytes": 193950367,
+      "sha256": "14009b8192c7b886c515d5b910e9a12dccbf8aebcda2d82d159bd582e5d8ecf7"
     },
     "recipe/configure.args": {
       "bytes": 648,
@@ -244,15 +244,15 @@
     },
     "recipe/revision.env": {
       "bytes": 84,
-      "sha256": "ade5fdb32ba7ee02f0d8afb72f6899d622ad87ba3871f5e26f0034334cc6a529"
+      "sha256": "4caf5e3d9529ff7b373f2c618a13202800c6c4620654b9424da81db451ea7409"
     },
     "recipe/source.name": {
       "bytes": 38,
-      "sha256": "e866d9cf429dead28c4b36b28a685cde0677090aebf4e465d93cbeeb802b4bb2"
+      "sha256": "2cfa5f40f950f4cdeb2af404c0405eaf83871774ef859729fe6e7c3c0429eb49"
     },
-    "source/esteria-server-ccb64f09-source.tar.gz": {
-      "bytes": 17406159,
-      "sha256": "3cd148d20358bf3cd0f4afb5b13a514a2f66780d402d2175bffd74fea600908f"
+    "source/esteria-server-a53fb1b5-source.tar.gz": {
+      "bytes": 18450813,
+      "sha256": "a0f6da9f3d1301ec1ded43ee24637ee27c44afff36d26fc10e96e0c164ab49fb"
     },
     "source/patches/0001-eluna-declare-area-trigger.patch": {
       "bytes": 285,
@@ -281,8 +281,8 @@
   },
   "formatVersion": 1,
   "kit": "esteria",
-  "kitId": "1597df17ba9d52d8572ab09b0d689e47a0d847b418de973a8cb37bcee7351fd5",
-  "label": "Esteria server (EsteriaWoW) ccb64f09",
+  "kitId": "d318e3b33b26cf306b9d5aec59dada41e4bb0e2cce22d25d4e213b807a81fb4d",
+  "label": "Esteria server (EsteriaWoW) a53fb1b5",
   "networkDuringBuilds": false,
   "packages": [
     [
@@ -1308,9 +1308,9 @@
   ],
   "profile": "esteria-custom",
   "provenance": {
-    "integrationRevision": "ae768bb6e30dc7a359daaf7335309862e5a54e19",
+    "integrationRevision": "b4a59bae16e694e863da34b27f658f99b894f14b",
     "runAttempt": 1,
-    "workflowRun": 48422672620
+    "workflowRun": 50233258502
   },
   "recipe": {
     "configure": [
@@ -1337,16 +1337,20 @@
     ],
     "guestScripts": {
       "azm-build": {
-        "bytes": 7896,
-        "sha256": "faeff15782f9459619cad7cf8d57cde35ad6b26bfdf4d098ae3084de3510bf57"
+        "bytes": 11423,
+        "sha256": "ebe82326eceb7413f8823643fc73b075e042f704851d499b4a0280409fbce91c"
       },
       "azm-revision": {
         "bytes": 859,
         "sha256": "cb9804a091941bd251f307df75b624bcb5b738ebfd7b63ece34db3176453d319"
       },
+      "azm-seal.c": {
+        "bytes": 4518,
+        "sha256": "0e3e419ab45408d497278d053585a3d9e0bc3c303683f9020c3129394f9b2334"
+      },
       "azm-slot": {
-        "bytes": 1848,
-        "sha256": "b6cba9a963a73f40e56f39198aab43d100801381b157f74579a579be4f160eb2"
+        "bytes": 2938,
+        "sha256": "fe1cb6a59d52aef67cbdc166d3349df7ccfbb6c7827095aa5c5bba408598ec75"
       }
     },
     "outputs": [
@@ -1399,8 +1403,8 @@
   },
   "scope": "azerrothmulti-build-kit",
   "source": {
-    "archive": "esteria-server-ccb64f09-source.tar.gz",
-    "entries": 7620,
+    "archive": "esteria-server-a53fb1b5-source.tar.gz",
+    "entries": 7788,
     "excludedSql": "data/**/sql/**",
     "excludedSuffixes": [
       ".7z",
@@ -1459,7 +1463,7 @@
       ".xz",
       ".zip"
     ],
-    "fileBytes": 90214406,
+    "fileBytes": 95677309,
     "formatVersion": 1,
     "include": [
       "CMakeLists.txt",
@@ -1510,7 +1514,7 @@
     ],
     "repositories": [
       {
-        "commit": "ccb64f091a3e73425e37d88b0a6e20af7b60f1da",
+        "commit": "a53fb1b513ab38170693fd5a93300d8e11eb77b8",
         "path": ".",
         "url": "https://github.com/Russianranger/EsteriaWoW.git"
       },
@@ -1522,11 +1526,11 @@
     ],
     "revision": {
       "branch": "HEAD",
-      "date": "2026-11-24 12:20:41 -0600",
-      "describe": "ccb64f091a3e+"
+      "date": "2026-12-17 07:11:23 -0600",
+      "describe": "a53fb1b513ab+"
     },
     "scope": "azerrothmulti-pristine-source-subset",
-    "skippedBytes": 6227704194,
-    "skippedFiles": 51469
+    "skippedBytes": 6251501483,
+    "skippedFiles": 51572
   }
 }
