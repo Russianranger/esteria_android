@@ -1,0 +1,78 @@
+name: AzeRRothMulti Windows client probe
+# Whether the packaged Wine can run a server's own Windows client (runtime/windows-client-probe).
+on:
+  workflow_dispatch:
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - .github/workflows/azerrothmulti-windows-client-probe.yml
+      - runtime/windows-client-probe/**
+permissions:
+  contents: read
+concurrency:
+  group: azerrothmulti-windows-client-probe
+  cancel-in-progress: true
+jobs:
+  probe:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch the packaged Wine filesystem and the pinned Direct3D layer
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          mkdir -p "$RUNNER_TEMP/in" "$RUNNER_TEMP/probe" "$RUNNER_TEMP/out"
+          python3 - <<'PY' > "$RUNNER_TEMP/in/wine.txt"
+          import json
+          a = json.load(open('runtime/runtime-sources.lock.json'))['packages']['wine-arm64']['archive']
+          print(a['url'], a['sha256'])
+          PY
+          read -r url digest < "$RUNNER_TEMP/in/wine.txt"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/in/wine-arm64.tar.gz" "$url"
+          echo "$digest  $RUNNER_TEMP/in/wine-arm64.tar.gz" | sha256sum -c -
+          for pin in \
+            1.10.3:8d1a3c912761b450c879f98478ae64f6f6639e40ce6848170a0f6b8596fd53c6 \
+            2.7.1:d85ce7c79f57ecd765aaa1b9e7007cb875e6fde9f6d331df799bce73d513ce87; do
+            version=${pin%%:*}; file="$RUNNER_TEMP/in/dxvk-$version.tar.gz"
+            curl -fsSL --retry 3 -o "$file" "https://github.com/doitsujin/dxvk/releases/download/v$version/dxvk-$version.tar.gz"
+            echo "${pin#*:}  $file" | sha256sum -c -
+            mkdir -p "$RUNNER_TEMP/probe/dxvk-$version"
+            tar -xzf "$file" -C "$RUNNER_TEMP/probe/dxvk-$version" --strip-components=1 \
+              "dxvk-$version/x32/d3d9.dll" "dxvk-$version/x64/d3d9.dll"
+          done
+      - name: Build the probe programs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 > "$RUNNER_TEMP/out/apt.log"
+          cd runtime/windows-client-probe
+          out="$RUNNER_TEMP/probe"
+          i686-w64-mingw32-gcc -O2 -msse2 -mfpmath=sse -static -o "$out/cpu-x86-sse.exe" probe_cpu.c
+          i686-w64-mingw32-gcc -O2 -mno-sse -mfpmath=387 -static -o "$out/cpu-x86-x87.exe" probe_cpu.c
+          x86_64-w64-mingw32-gcc -O2 -static -o "$out/cpu-x64.exe" probe_cpu.c
+          gcc -O2 -static -o "$out/cpu-native-arm64" probe_cpu.c
+          for d in "$out"/dxvk-*; do
+            i686-w64-mingw32-gcc -O2 -static -o "$d/x32/d3d9-x86.exe" probe_d3d9.c -luser32
+            x86_64-w64-mingw32-gcc -O2 -static -o "$d/x64/d3d9-x64.exe" probe_d3d9.c -luser32
+          done
+          cp run.sh "$out/"
+          file "$out"/cpu-* "$out"/dxvk-*/x*/*.exe
+      - name: Run them in the packaged Wine, offline
+        run: |
+          set -euo pipefail
+          docker import --platform linux/arm64 "$RUNNER_TEMP/in/wine-arm64.tar.gz" azm-wine:packaged > /dev/null
+          grep -m1 'model name\|CPU part' /proc/cpuinfo || true; nproc
+          timeout 1800 docker run --rm --init --network none --shm-size=1g \
+            --mount "type=bind,src=$RUNNER_TEMP/probe,dst=/probe,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/out,dst=/out" azm-wine:packaged /bin/sh /probe/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: azerrothmulti-windows-client-probe-${{ github.sha }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 30
+          if-no-files-found: ignore
