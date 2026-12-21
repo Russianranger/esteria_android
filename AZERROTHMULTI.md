@@ -55,7 +55,8 @@ branch.
     AzerothCore's CMake options), so Phase 1 also exercises the AzerothCore build path.
 12. **Database.** MySQL 8.0 engine; an automatic database backup before every update.
 13. **Client.** The client stays prebuilt (the decomp needs MSVC). After a server build, a
-    server-to-client pairing check.
+    server-to-client pairing check. Owner decision (2026-12-21): a profile may use either our own
+    client or the server's own patched `Wow.exe`; see "Two kinds of client".
 14. **Templates and backups** in two sizes: standard (enough to rebuild offline) and full (also
     binaries and maps). Restore one profile or all, with a preview first.
 15. **Hardening.** Bounded inputs, hash checks, private storage, no silent fallbacks.
@@ -461,7 +462,10 @@ Stage 2, servers as files, From the Ashes first (v13):
 5. **From the Ashes recipe**: seed in name order, trigger setting, module configurations, both
    data options, `ALE.ScriptPath`, ConsolePort per profile, lighter bot and auction defaults. CI can
    start it only with stock DBCs, because FTA's data is not on GitHub.
-6. **Ordinary client build.** Both client builds use EsteriaWoW's 254-slot containers; FTA, like
+6. **Both kinds of client** ("Two kinds of client" below), chosen per profile: our own client in the
+   ordinary layout, and a runner for a server's own Windows client, first proven in CI with a real
+   3.3.5a `Wow.exe` up to entering the world. FTA offers both, to be compared on the device.
+   For our own client: both client builds use EsteriaWoW's 254-slot containers; FTA, like
    unmodified 3.3.5a servers, has 36. `verify_protocol.py` refuses FTA with the shipped stock client
    and passes it with a 25-quest, 36-slot layout (215 player fields). The client source has that
    layout as its default (`WOWDECOMP_CONTAINER_SLOTS`), so one more build serves every ordinary
@@ -472,7 +476,8 @@ Stage 3, no app version needed (v14):
 7. **Builds from stored sources** with one shared toolchain kit: a new commit is downloaded, built
    and updated on the device, without CI or an APK (step 3 of "Path to an FTA profile").
 8. **Client packages imported like build kits.** The client needs Microsoft's compiler, so it stays
-   a CI build, but an Esteria client update no longer needs a new app.
+   a CI build, but an Esteria client update no longer needs a new app. The planned version 2 of the
+   client arrives the same way.
 9. **Self-tuning and plain failures.** Bot, auction and thread defaults from the device's memory;
    one step down after Android ends a session for memory; each failure names its cause and offers the
    fix. Calibrated in CI under memory limits.
@@ -490,7 +495,45 @@ loot beams, reforge tooltips and the 1024 face atlas live in that patched client
 features through ordinary addon messages and adds no opcodes (`NUM_MSG_TYPES` 0x521), so the base game
 should run without them; unproven. Our client loads any `patch-<name>.MPQ` and has an MD21 converter
 for Retail data; whether that covers models inside patch archives needs a check. FTA adds races 9, 14,
-17 and 22 to 26, also to be checked against the client. Alternative: run a server's own 32-bit client.
-The app's Wine is built with `arm64ec,aarch64,i386` and carries FEX's `libwow64fex.dll`, so an
-experiment in CI is possible; it would need a Direct3D 9 layer, changes the plan's "our client only"
-choice (owner decision), and its speed on the device is unknown.
+17 and 22 to 26, also to be checked against the client. With its own `Wow.exe` none of this needs
+porting. FTA's launcher notes already start that `Wow.exe` through Wine on Linux; its deploy notes also
+name a helper program, `WarcraftXLHost.exe`.
+
+## Two kinds of client (owner decision, 2026-12-21)
+
+The owner expects a version 2 of the client, a decompiled one that changes how the client runs, with
+details still open, and wants the app able to use either our own client or a patched `Wow.exe`, so that
+it works with more kinds of servers. A profile's recipe names its client type; the rest of the app
+asks that type instead of assuming `WowClient64.exe`:
+
+| Question | Our own client | The server's own Windows client |
+| --- | --- | --- |
+| Where from | A package in the app or imported (today's builds, later version 2) | The linked client folder, never changed |
+| Program | ARM64 `WowClient64.exe` | `Wow.exe` (32-bit) or a 64-bit build, with its DLLs and helper programs |
+| Processor | Native | FEX inside the packaged Wine |
+| Graphics | Own Vulkan renderer, shaders translated beforehand | Direct3D 9 through DXVK on Turnip, no shader step |
+| Data layout | From the package's `limits.json` | 25 quests, 36 slots for build 12340 unless the recipe says otherwise |
+| Login | Automatic (`LocalAccountHandoff`) | Realm list written by the app, name filled in, password typed through the app's keyboard input |
+| App extras | Companion, stall watch, frame limit argument | Frame limit through `Config.wtf`; companion later, if an addon alone can feed it |
+
+Shared by both: Wine, driver, display, sound, controller mapping, ConsolePort, the launch view that
+keeps the client folder unchanged, and everything on the server side. Settings (`WTF`), caches and logs
+are kept per client type, so a profile can switch between them. A server's own program is other
+people's code, so the app shows its name and hash and asks once before the first start and again when
+the file changes. Version 2 needs only a new package if it is an ARM64 build; a Windows-only build could
+use the second column.
+
+**Probe (`runtime/windows-client-probe`, CI run 50923370141, ARM64 Linux, offline, the exact packaged
+Wine 10.13 with FEX 2510).** 32-bit and 64-bit x86 programs run. A Direct3D 9 window through DXVK 1.10.3
+draws the right picture in both, on the packaged software Vulkan driver (Shader Model 3, about 51,000
+draws a second). DXVK 2.7.1 does not start on that old driver; the device's Turnip is Mesa 26.1.4 and
+is untested with either. Speed against native ARM64 code: integer 83 %, indirect calls 60 %, SSE floating
+point 25 %, x87 floating point 16 % with `FEX_X87REDUCEDPRECISION=1` and about 100 times slower than
+that without it, so the runner must set it. Setup needed in the prefix: both FEX libraries in `system32`
+and the `HKLM\Software\Microsoft\Wow64` values `x86` and `amd64`. DXVK belongs in the prefix's system
+folder rather than beside `Wow.exe`: FTA ships its own `d3d9.dll` there, a proxy for native Direct3D 9
+that should load the system one (to confirm with the real files).
+
+Still unproven, in this order: a real `Wow.exe` reaching its login screen, logging in and entering the
+world in CI (the public 3.3.5a client of `stock-world.yml`, nothing published); then on the device under
+PRoot with Turnip: speed, heat and memory beside the server.
