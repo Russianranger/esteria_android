@@ -414,3 +414,83 @@ Owner decisions (2026-12-16):
    the bundled one). Today `ControllerAddOnsSetup` and the Controller layout option are tied to
    the Esteria profile, so FTA needs them per profile; whether the setup addon's calibration
    fits a client's own ConsolePort version needs checking when that case appears.
+
+## Roadmap: servers without app changes (2026-12-21)
+
+The owner asked for work that can be done without device tests, towards the original goal: servers
+run with minimal need to develop or tune the app each time. The measure: adding an AzerothCore
+server, or moving one to a newer commit, needs no code change and no new APK.
+
+**What a change costs today.** Moving Esteria from `ccb64f09` to `a53fb1b5` (v11) took eight commits,
+edits to ten build, pin and script files, three hours of CI and a new APK. `ServerProfile` knows two
+servers; 58 lines in 20 Java files branch on "stock or Esteria". The guest server step
+(`runtime/esteria_server.py`) is nearly general already: 6 of its 676 lines name an Esteria-only
+feature, the rest follows AzerothCore's own `dbimport` and `.conf.dist` files.
+
+**Defect found in v11.** v11 is the first version that changes the server under a prepared
+database, and there is no update path: `EsteriaServer.prepareDatabase` returns the old receipt
+as soon as one exists, so 85 new SQL files (mod-battlemon, mod-seamless-ocean, mod-esteria-legacy,
+mod-esteria-skate, mod-account-mounts, core pending updates) are never applied, and the receipt and
+`accounts/local-player.json` keep `ccb64f09`. Every start then ends in
+`GameSession.esteriaLogin` ("The Esteria database differs from the one its setup prepared"), if the
+worldserver has not already aborted on a missing table. A profile created on v11 gets the full
+schema. Nothing in CI starts the Esteria server or updates its database, so no check saw it.
+
+Stage 1, safe updates (v12):
+
+1. **Update path.** On a changed server revision: stop, back up, run the new `dbimport`, check,
+   then advance the database receipt and the realm and account records together; on failure restore
+   the backup and say why.
+2. **Automatic backups** of accounts and characters before every update (plan item 12), kept in
+   generations, exportable, with a restore that previews first (`tools/qualify_mysql_backup.py` has
+   the dump and restore rules).
+3. **Robot test** on `ubuntu-24.04-arm` with the app's own runtime and helpers: database, both
+   servers, then a scripted client that logs in, creates a character, enters the world, moves, logs
+   out and finds the character again after a restart. Data: AzerothCore's public v20 archive plus
+   EsteriaWoW's own DBC snapshot (the app's Data.zip path). The update case starts from the
+   `ccb64f09` bundle (artifact 15981345299, kept until 2027-03-06). The Android 13 ARM64 container,
+   which today checks only the stock database, runs the app's own Esteria steps before a release.
+   Existing pieces: `tools/auth_protocol.py` (logon), run 42491096080 (stock world start).
+
+Stage 2, servers as files, From the Ashes first (v13):
+
+4. **Recipes instead of code.** One file per server: source and exact commit, build options and
+   patches, database steps, settings and their device defaults, Lua folder, data options, client
+   layout, addons. Stock and Esteria become the first two; an AzerothCore source without a recipe
+   gets a default one. Recipes import as files (Profiles, "Add a profile from a template file").
+5. **From the Ashes recipe**: seed in name order, trigger setting, module configurations, both
+   data options, `ALE.ScriptPath`, ConsolePort per profile, lighter bot and auction defaults. CI can
+   start it only with stock DBCs, because FTA's data is not on GitHub.
+6. **Ordinary client build.** Both client builds use EsteriaWoW's 254-slot containers; FTA, like
+   unmodified 3.3.5a servers, has 36. `verify_protocol.py` refuses FTA with the shipped stock client
+   and passes it with a 25-quest, 36-slot layout (215 player fields). The client source has that
+   layout as its default (`WOWDECOMP_CONTAINER_SLOTS`), so one more build serves every ordinary
+   server; the app picks the client from the source's `UpdateFields.h`.
+
+Stage 3, no app version needed (v14):
+
+7. **Builds from stored sources** with one shared toolchain kit: a new commit is downloaded, built
+   and updated on the device, without CI or an APK (step 3 of "Path to an FTA profile").
+8. **Client packages imported like build kits.** The client needs Microsoft's compiler, so it stays
+   a CI build, but an Esteria client update no longer needs a new app.
+9. **Self-tuning and plain failures.** Bot, auction and thread defaults from the device's memory;
+   one step down after Android ends a session for memory; each failure names its cause and offers the
+   fix. Calibrated in CI under memory limits.
+
+Finish line: an AzerothCore server the app has never seen, added by link and recipe alone, passes the
+robot test. TrinityCore and CMaNGOS adapters follow the same recipe format.
+
+**Only the device can show** graphics, controller, heat, memory beside the real client and compile
+speed. Those are batched into one session after v12 and one after v13.
+
+**From the Ashes' client (new finding, `c514f1f`).** FTA's players run a patched 32-bit `Wow.exe` with
+`WarcraftXL.dll` and an own `d3d9.dll`; the app runs its own ARM64 client instead. Glider movement,
+loot beams, reforge tooltips and the 1024 face atlas live in that patched client, and some FTA models
+(the Thermal Anvil) stay in the MD21 format that WarcraftXL converts. The server reaches those
+features through ordinary addon messages and adds no opcodes (`NUM_MSG_TYPES` 0x521), so the base game
+should run without them; unproven. Our client loads any `patch-<name>.MPQ` and has an MD21 converter
+for Retail data; whether that covers models inside patch archives needs a check. FTA adds races 9, 14,
+17 and 22 to 26, also to be checked against the client. Alternative: run a server's own 32-bit client.
+The app's Wine is built with `arm64ec,aarch64,i386` and carries FEX's `libwow64fex.dll`, so an
+experiment in CI is possible; it would need a Direct3D 9 layer, changes the plan's "our client only"
+choice (owner decision), and its speed on the device is unknown.
