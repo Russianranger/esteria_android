@@ -296,10 +296,10 @@ def esteria(pid):
 def wait_for_world_server():
     deadline = time.monotonic() + 900
     while time.monotonic() < deadline:
-        found = world_server()
-        if found:
-            time.sleep(12); return world_server()
-        time.sleep(2)
+        # A test-start stops its servers as soon as they are ready, which a warm start is within 20 seconds.
+        if world_server():
+            time.sleep(3); return world_server()
+        time.sleep(0.5)
     raise RuntimeError('the world server did not start')
 
 
