@@ -161,7 +161,9 @@ jobs:
             docker exec "$redroid_name" logcat -d -t 400 > evidence/logcat.txt || true
             if [ "$code" != 0 ]; then
               echo "== what ended processes, by Android and the kernel"
-              docker exec "$redroid_name" logcat -b all -d 2>/dev/null | grep -iE 'am_kill|am_proc_died|Killing |lowmemorykiller|sig(nal)? ?9|SIGKILL|has died|Process .* exited' | grep -v GnssHAL | tail -40 | cut -c1-300 || true
+              docker exec "$redroid_name" logcat -b all -d 2>/dev/null | grep -iE 'am_kill|am_proc_died|Killing |lowmemorykiller|SIGKILL|has died' | grep -viE 'GnssHAL|bluetooth|polling|psi monitors|Not killing' | tail -20 | cut -c1-300 || true
+              echo "== Java crashes"
+              docker exec "$redroid_name" logcat -b crash -d -s AndroidRuntime 2>/dev/null | tail -60 | cut -c1-300 || true
               sudo dmesg 2>/dev/null | grep -iE 'out of memory|oom|killed process' | tail -10 | cut -c1-300 || true
               docker inspect -f 'container={{.State.Status}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}}' "$redroid_name" || true; free -m | head -2 || true
             fi
