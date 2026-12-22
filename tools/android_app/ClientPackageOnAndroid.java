@@ -3,6 +3,7 @@ package io.github.russianranger.esteria.runtime;
 import android.content.Context;
 import io.github.russianranger.esteria.core.clientpackage.ClientPackage;
 import io.github.russianranger.esteria.core.clientpackage.ClientPackageStore;
+import io.github.russianranger.esteria.core.profile.ProfileRegistry;
 import io.github.russianranger.esteria.core.profile.ProfileStore;
 import io.github.russianranger.esteria.core.profile.ServerRecipe;
 import io.github.russianranger.esteria.core.runtime.install.RuntimeWork;
@@ -28,7 +29,7 @@ public final class ClientPackageOnAndroid {
         ServerRecipes.register(context);
         ProfileStore profiles = new ProfileStore(root);
         profiles.activeProfile();
-        String one = profiles.create("One", "esteria-custom", "own").slot, two = profiles.create("Two", "azerothcore", "own").slot;
+        String one = profiles.create("One", "esteria-custom", ProfileRegistry.ESTERIA_CLIENT).slot, two = profiles.create("Two", "azerothcore", "own").slot;
         ServerRecipe esteria = profiles.activate(one, () -> { }).template().recipe();
         ClientPackageStore store = new ClientPackageStore(root);
         ClientPackage first = store.add(input.resolve("esteria.zip"), () -> false), standard = store.add(input.resolve("standard.zip"), () -> false);

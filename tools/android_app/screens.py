@@ -39,7 +39,7 @@ def require(condition, reason):
 
 class Node:
     def __init__(self, element):
-        self.text, self.enabled, self.kind = element.get('text') or '', element.get('enabled') == 'true', element.get('class', '')
+        self.text, self.enabled, self.scrolls = element.get('text') or '', element.get('enabled') == 'true', element.get('scrollable') == 'true'
         left, top, right, bottom = map(int, re.findall(r'-?\d+', element.get('bounds')))
         self.box = (left, top, right, bottom)
 
@@ -51,7 +51,7 @@ def nodes(attempts=12):
     """What the screen shows now; a screen that changes all the time is asked again."""
     for attempt in range(attempts):
         try:
-            said = android_tool('uiautomator', 'dump', '/data/local/tmp/screen.xml', timeout=60)
+            said = android_tool('EXTERNAL_STORAGE=/sdcard', 'uiautomator', 'dump', '/data/local/tmp/screen.xml', timeout=60)
             if 'dumped to' in said:
                 tree = ElementTree.fromstring(shell('cat', '/data/local/tmp/screen.xml'))
                 return [Node(element) for element in tree.iter('node') if element.get('bounds')]
@@ -61,9 +61,15 @@ def nodes(attempts=12):
     raise RuntimeError('the screen cannot be read: ' + said[-300:])
 
 
-def swipe(up):
-    android_tool('input', 'swipe', '960', '830' if up else '330', '960', '330' if up else '830', '350')
-    time.sleep(0.6)
+def swipe(up, shown):
+    """Scrolls the largest list or page on the screen by most of its height; False when nothing scrolls."""
+    lists = [node for node in shown if node.scrolls]
+    if not lists:
+        return False
+    left, top, right, bottom = max(lists, key=lambda node: (node.box[2] - node.box[0]) * (node.box[3] - node.box[1])).box
+    low, high, x = bottom - (bottom - top) // 6, top + (bottom - top) // 6, str(left + (right - left) // 2)
+    android_tool('input', 'swipe', x, str(low if up else high), x, str(high if up else low), '300')
+    time.sleep(0.5); return True
 
 
 def visible(text, exact=False, found=None):
@@ -79,11 +85,14 @@ def see(text, exact=False, scrolls=30, needed=True):
     """The text on this page, wherever it is: from here down, then once more from the top."""
     for go in ('down', 'top'):
         if go == 'top':
+            before = nodes()
             for _ in range(scrolls):
-                before = [node.text for node in nodes()]
-                swipe(False)
-                if [node.text for node in nodes()] == before:
+                if not swipe(False, before):
                     break
+                after = nodes()
+                if [node.text for node in after] == [node.text for node in before]:
+                    break
+                before = after
         last = None
         for _ in range(scrolls):
             shown = nodes()
@@ -94,7 +103,8 @@ def see(text, exact=False, scrolls=30, needed=True):
             if texts == last:
                 break
             last = texts
-            swipe(True)
+            if not swipe(True, shown):
+                break
     if needed:
         raise RuntimeError(f'the page does not show "{text}"; it shows: ' + ' | '.join(filter(None, texts))[:1500])
     return None
@@ -194,12 +204,13 @@ def press(button, action, minutes, *then):
 
 def status(*parts):
     """The launcher's status line says all of this."""
-    shown = None
     for _ in range(20):
-        shown = next((node.text for node in nodes() if all(part.casefold() in node.text.casefold() for part in parts)), None)
-        if shown:
-            say('status', shown.replace('\n', ' ')[:400]); return shown
-        swipe(True)
+        found = nodes()
+        line = next((node.text for node in found if all(part.casefold() in node.text.casefold() for part in parts)), None)
+        if line:
+            say('status', line.replace('\n', ' ')[:400]); return line
+        if not swipe(True, found):
+            break
     raise RuntimeError(f'no status with {parts}; the screen shows: ' + ' | '.join(filter(None, (node.text for node in nodes())))[-1500:])
 
 
