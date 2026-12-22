@@ -41,7 +41,13 @@ public final class WindowsClientOnAndroid {
         Context system = (Context) thread.getMethod("getSystemContext").invoke(thread.getMethod("systemMain").invoke(null));
         Context installed = system.createPackageContext(io.github.russianranger.esteria.BuildConfig.APPLICATION_ID, 0);
         require(installed.getApplicationInfo().uid == android.os.Process.myUid(), "installed UID required");
-        Context context = new ContextWrapper(installed) { @Override public Context getApplicationContext() { return this; } };
+        // System services ask the context for its package: the installed app's, as in the app's own process.
+        Context context = new ContextWrapper(installed) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public String getOpPackageName() { return getPackageName(); }
+        };
+        java.lang.reflect.Method outer = installed.getClass().getDeclaredMethod("setOuterContext", Context.class);
+        outer.setAccessible(true); outer.invoke(installed, context);
         System.load(installed.getApplicationInfo().nativeLibraryDir + "/libesteria_process.so");
         FutureTask<Void> task = new FutureTask<>(() -> { run(context, Paths.get(args[0])); return null; });
         new Thread(task, "windows-client-observer").start();
