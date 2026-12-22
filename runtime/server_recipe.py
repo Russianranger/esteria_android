@@ -12,9 +12,13 @@ imported recipe is only data.
 Values are written exactly as they stand after `key = `. Four placeholders are expanded:
 {content} (the server's content folder), {data} (the world data), {state} (the private state
 folder) and {db:<name>} (the quoted connection string of one of the profile's databases).
+
+A server is built on the device from the recipe's source, the modules it adds (each its own
+repository at an exact commit), its CMake options and its patches (runtime/source_kit.py).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -46,9 +50,20 @@ INCLUDE = re.compile(r'(?:[A-Za-z0-9_.\-]+|\*)(?:/(?:[A-Za-z0-9_.\-]+|\*)){0,7}'
 SCHEMA = re.compile(r'[A-Za-z0-9_]{1,64}')
 SQL_FILE = re.compile(r'(?:data/sql|modules/[A-Za-z0-9_.\-]+)(?:/[A-Za-z0-9_.\-]+){1,8}\.sql')
 PLACEHOLDER = re.compile(r'\{([a-z]+)(?::([a-z_0-9]+))?\}')
-MAX_SETTINGS, MAX_VALUE = 512, 1024
+# A placed file or folder: where it stands in the source ('*' for any characters of one name) and where the content has it.
+PLACE_FROM = re.compile(r'[A-Za-z0-9_.\-*]+(?:/[A-Za-z0-9_.\-*]+){0,11}')
+PLACE_TO = re.compile(r'[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+){0,11}')
+MODULE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.\-]{0,63}')
+OPTION = re.compile(r'-D([A-Za-z_][A-Za-z0-9_]{0,63})=(.{0,400})')
+PATCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.\-]{0,90}\.patch')
+FOLDER = re.compile(r'\.|[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+){0,11}')
+# What the build steps themselves decide (azm-build): where things go, the worker gate, and that nothing is fetched.
+OWN_OPTIONS = frozenset(('CMAKE_BUILD_TYPE', 'CMAKE_INSTALL_PREFIX', 'CMAKE_C_COMPILER', 'CMAKE_CXX_COMPILER', 'CMAKE_TOOLCHAIN_FILE',
+                         'CMAKE_C_COMPILER_LAUNCHER', 'CMAKE_CXX_COMPILER_LAUNCHER', 'CMAKE_C_LINKER_LAUNCHER', 'CMAKE_CXX_LINKER_LAUNCHER',
+                         'GIT_EXECUTABLE', 'CONF_DIR', 'BUILD_TESTING'))
+MAX_SETTINGS, MAX_VALUE, MAX_MODULES, MAX_PATCHES, MAX_PATCH_BYTES = 512, 1024, 64, 64, 128 << 10
 FIELDS = {'formatVersion', 'scope', 'id', 'label', 'summary', 'engine', 'source', 'programs', 'content', 'compatibility',
-          'clients', 'world', 'database', 'configuration', 'notes'}
+          'clients', 'world', 'database', 'configuration', 'notes', 'build'}
 
 
 class Invalid(ValueError):
@@ -77,6 +92,10 @@ def _choices(value, allowed, name):
     return tuple(value)
 
 
+def _below(name):
+    return '..' not in name.split('/')
+
+
 def _whole(value, low, high, name):
     require(type(value) is int and low <= value <= high, f'invalid {name}')
     return value
@@ -86,7 +105,7 @@ class Recipe:
     """One validated recipe document."""
 
     def __init__(self, document: dict):
-        require(type(document) is dict and set(document) <= FIELDS and FIELDS - {'notes'} <= set(document), 'unknown or missing fields')
+        require(type(document) is dict and set(document) <= FIELDS and FIELDS - {'notes', 'build'} <= set(document), 'unknown or missing fields')
         require(document['formatVersion'] == FORMAT and document['scope'] == SCOPE, 'this is not a server recipe this version reads')
         require(type(document['id']) is str and ID.fullmatch(document['id']), 'invalid id')
         self.document, self.id = document, document['id']
@@ -94,15 +113,17 @@ class Recipe:
         self.summary = _text(document['summary'], 'summary', 240, empty=True)
         self.engine = document['engine']
         require(self.engine in ENGINES, 'unknown engine')
-        source = _object(document['source'], ('repository', 'commit'), 'source')
+        source = _object(document['source'], ('repository', 'commit'), 'source', ('modules',))
         self.repository, self.commit = source['repository'], source['commit']
         require(type(self.repository) is str and (not self.repository or REPOSITORY.fullmatch(self.repository)), 'invalid repository')
         require(type(self.commit) is str and (not self.commit or REVISION.fullmatch(self.commit)), 'a commit is its 40 hexadecimal digits')
+        self.modules = self._modules(source.get('modules', []))
+        self.options, self.patches = self._build(document.get('build', {}))
         programs = _object(document['programs'], ('from',), 'programs', ('kit',))
         self.programs_from, self.kit = programs['from'], programs.get('kit', '')
         require(self.programs_from in PROGRAMS_FROM, 'programs come from the bundle or a build')
         require(type(self.kit) is str and (not self.kit or ID.fullmatch(self.kit)), 'invalid kit name')
-        content = _object(document['content'], ('from',), 'content', ('include',))
+        content = _object(document['content'], ('from',), 'content', ('include', 'place'))
         self.content_from = content['from']
         require(self.content_from in CONTENT_FROM, 'content comes from the bundle or the source')
         include = content.get('include', [])
@@ -110,6 +131,11 @@ class Recipe:
                 all(type(item) is str and INCLUDE.fullmatch(item) and '..' not in item.split('/') for item in include), 'invalid content paths')
         require(self.content_from != 'source' or include, 'content from the source names its folders')
         self.include = tuple(include)
+        place = content.get('place', {})
+        require(type(place) is dict and len(place) <= 32 and
+                all(type(source) is str and PLACE_FROM.fullmatch(source) and _below(source) and PLACE_TO.fullmatch(target) and _below(target)
+                    for target, source in place.items()), 'invalid placed content')
+        self.place = dict(place)
         compatibility = _object(document['compatibility'], ('clientBuild', 'questLogSlots', 'containerSlots'), 'compatibility')
         require(compatibility['clientBuild'] == CLIENT_BUILD, 'only client build 12340 is supported')
         self.quest_log_slots = _whole(compatibility['questLogSlots'], 1, 2048, 'questLogSlots')
@@ -137,6 +163,55 @@ class Recipe:
         for note in notes:
             _text(note, 'note', 1000)
         self.notes = tuple(notes)
+
+    @staticmethod
+    def _modules(value):
+        """Modules the server's own repository does not hold, each a repository at an exact commit."""
+        require(type(value) is list and len(value) <= MAX_MODULES, 'invalid modules')
+        rows = []
+        for row in value:
+            row = _object(row, ('name', 'repository', 'commit'), 'module')
+            require(all(type(item) is str for item in row.values()) and MODULE.fullmatch(row['name']) and row['name'].strip('.')
+                    and REPOSITORY.fullmatch(row['repository']) and REVISION.fullmatch(row['commit']),
+                    'a module has a name, a repository and an exact commit')
+            rows.append((row['name'], row['repository'], row['commit']))
+        require(len({name.lower() for name, _repository, _commit in rows}) == len(rows), 'a module is named twice')
+        return tuple(rows)
+
+    @staticmethod
+    def _build(value):
+        """CMake options beyond the build steps' own (None: this recipe says nothing), and patches for the source."""
+        value = _object(value, (), 'build', ('options', 'patches'))
+        options, patches = value.get('options'), value.get('patches', [])
+        if options is not None:
+            require(type(options) is list and len(options) <= 64 and all(type(item) is str and item.isprintable() for item in options), 'invalid build options')
+            names = []
+            for item in options:
+                found = OPTION.fullmatch(item)
+                require(found and found[1] not in OWN_OPTIONS and not found[1].startswith('FETCHCONTENT_'), f'build option not allowed: {item[:80]}')
+                names.append(found[1])
+            require(len(set(names)) == len(names), 'a build option is set twice')
+            options = tuple(options)
+        require(type(patches) is list and len(patches) <= MAX_PATCHES, 'invalid patches')
+        rows = []
+        for row in patches:
+            row = _object(row, ('name', 'directory', 'text'), 'patch')
+            require(all(type(item) is str for item in row.values()) and PATCH.fullmatch(row['name']) and FOLDER.fullmatch(row['directory'])
+                    and _below(row['directory']) and row['text'].endswith('\n') and
+                    all(char in '\n\t\r' or char.isprintable() for char in row['text']), 'a patch has a name, a directory and its text')
+            rows.append((row['name'], row['directory'], row['text']))
+        require(len({name for name, _directory, _text in rows}) == len(rows), 'a patch is named twice')
+        require(sum(len(text.encode()) for _name, _directory, text in rows) <= MAX_PATCH_BYTES, 'the patches are too large')
+        return options, tuple(rows)
+
+    def revision(self, commit: str) -> str:
+        """What identifies this server's version: its commit, or with modules a hash over that and theirs."""
+        require(type(commit) is str and REVISION.fullmatch(commit), 'the server\'s commit is unknown')
+        if not self.modules:
+            return commit
+        text = 'azerrothmulti-server-revision-v1\n' + commit + '\n' + ''.join(
+            f'{name}\t{repository.lower()}\t{at}\n' for name, repository, at in sorted(self.modules))
+        return hashlib.sha256(text.encode()).hexdigest()[:40]
 
     @staticmethod
     def _configuration(value):
