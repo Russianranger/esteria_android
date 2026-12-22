@@ -269,7 +269,8 @@ public final class ServerBuild {
             if (run.stopped) {
                 slots.stop();
                 if (governor != null) governor.stopAllJobs();
-                process.stop(Duration.ofSeconds(20));
+                // What a step has finished is on disk, so it is ended at once. That is the stop which was asked for, not a failure.
+                try { process.stop(Duration.ofSeconds(20)); } catch (IOException ended) { if (process.isAlive()) throw ended; }
             }
         } catch (IOException | RuntimeException error) {
             if (process.isAlive()) try { slots.stop(); process.stop(Duration.ofSeconds(20)); } catch (IOException cleanup) { error.addSuppressed(cleanup); }

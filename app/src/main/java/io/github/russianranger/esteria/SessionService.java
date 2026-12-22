@@ -522,6 +522,7 @@ public final class SessionService extends Service {
         status="Server load: "+(now.automatic()?"automatic, now ":"")+ServerLoad.label(now.level())+" ("+ServerLoad.meaning(now.level())+"). It applies from the next start.";
     }
     private void runOperation(Intent intent)throws Exception {
+        nameHolders=null;
         String action=intent.getAction();
         if(!isRuntimeSetup(action)){dispatchOperation(intent);return;}
         runPreparation(action,()->dispatchOperation(intent));
@@ -2774,7 +2775,7 @@ public final class SessionService extends Service {
         String kernel = System.getProperty("os.version", "");
         facts.put("device.kernelRelease", kernel.matches("[0-9A-Za-z._+-]{1,96}") ? kernel : "unavailable");
         io.github.russianranger.esteria.runtime.SessionMemoryFlight.lowMemoryKillerFacts(this,facts);
-        facts.put("status", previousStatus); facts.put("runtime.qualified", "false");
+        facts.put("status", withoutNames(previousStatus)); facts.put("runtime.qualified", "false");
         facts.put("operation.busy", Boolean.toString(busy.get()));
         facts.put("operation.action", activeAction == null ? "none" : activeAction);
         facts.put("operation.id",operationIdForLog);
@@ -3362,8 +3363,16 @@ public final class SessionService extends Service {
     static boolean gameSessionActive(){return gameSessionActive;}
     /** A line from the activities (display focus, the bottom-screen panel) for the launcher log. */
     void note(String line){log(line);}
-    private void log(String line) {
+    /** The registered profiles for {@link #withoutNames}: read again whenever a profile operation has run. */
+    private volatile java.util.List<io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile> nameHolders;
+    private String withoutNames(String text) {
+        java.util.List<io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile> holders=nameHolders;
+        if(holders==null){holders=namedProfiles();if(profiles!=null)nameHolders=holders;}
+        return io.github.russianranger.esteria.core.profile.ProfileRegistry.withoutNames(text,holders);
+    }
+    private void log(String text) {
         if (root == null) return;
+        String line = withoutNames(text);
         try {
             Path path = root.resolve("state/logs/launcher.log");
             if (Files.exists(path) && Files.size(path) > 256 * 1024) Files.delete(path);

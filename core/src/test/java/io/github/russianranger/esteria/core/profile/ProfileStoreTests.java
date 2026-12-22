@@ -237,6 +237,10 @@ public final class ProfileStoreTests {
         store.activate("p1", IDLE);
         check(read(root, "game/x").equals("stock one") && read(root, "profiles/p3/game/y").equals("stock two"), "two stock profiles apart");
         check(store.rename("p3", "Stock again").name.equals("Stock again"), "rename");
+        // Logs and support bundles say the slot; a word that only begins like the name, and a name that is a server's label, stay.
+        List<ProfileRegistry.Profile> all = store.list();
+        String said = ProfileRegistry.withoutNames("Stock again now runs the build; Stock againX, Stock 3.3.5a.", all);
+        check(said.equals("[p3] now runs the build; Stock againX, Stock 3.3.5a.") && ProfileRegistry.withoutNames(null, all) == null, said);
         expectFailure(() -> store.rename("p3", "Esteria custom"), "no other profile uses");
         // Files without a registration are never adopted: p4 is skipped, p5 is used.
         write(root, "profiles/p4/game/stray", "unregistered");

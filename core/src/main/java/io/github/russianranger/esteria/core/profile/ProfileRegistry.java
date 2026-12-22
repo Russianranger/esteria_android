@@ -166,6 +166,18 @@ public final class ProfileRegistry {
         throw new IOException("All " + SLOTS.size() + " profiles are in use");
     }
 
+    /**
+     * A text as a log or a support bundle may hold it: a profile's name is its owner's own word, so its slot stands in
+     * its place. A name that is only its server's label says nothing about the owner and stays.
+     */
+    public static String withoutNames(String text, List<Profile> profiles) {
+        String result = text;
+        for (Profile profile : profiles)
+            if (result != null && result.contains(profile.name) && !profile.name.equals(profile.template().label))
+                result = result.replaceAll("(?<![\\p{L}\\p{N}])" + java.util.regex.Pattern.quote(profile.name) + "(?![\\p{L}\\p{N}])", "[" + profile.slot + "]");
+        return result;
+    }
+
     /** Which client the profile plays with: one of the kinds its template offers. */
     public synchronized Profile chooseClient(String slot, String client) throws IOException {
         Profile current = get(slot);

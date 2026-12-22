@@ -337,8 +337,10 @@ def never_seen(pid):
 
 
 def support_bundle(pid):
-    target = f'/data/data/{PACKAGE}/cache/support.zip'
-    send('EXPORT', 5, data='file://' + target); alive(pid)
+    # Through the system's own picker, which names the file and puts it with the downloads.
+    moment = now(); page('Tools'); tap('Export support bundle', wait=5); shot('picker'); tap('=Save')
+    finished('EXPORT', moment, 5); alive(pid)
+    target = shell('sh', '-c', 'ls -t /data/media/0/Download/*.zip | head -1')
     raw = subprocess.check_output(['docker', 'exec', CONTAINER, 'cat', target])
     import zipfile
     with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
