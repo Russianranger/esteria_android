@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -168,6 +169,32 @@ class Device:
         return dict(readySeconds=ready, play=played, saved=row, memoryMiB=memory, undoCopyRemoved='undo-copy-removed' in phases,
                     worldserverExit=stopped['worldserver'])
 
+    def ended_while_starting(self) -> dict:
+        """Android ends an app's programs at any moment when memory runs short: here the world server, once it has marked
+        its realm as not ready. The next visit shows that the server starts again all the same."""
+        generation = (WORLD / 'current').resolve(); link('/esteria-data', generation)
+        failed, marked = None, False
+        with self.mysql():
+            servers = subprocess.Popen(PYTHON + [str(HELPERS / 'esteria_server.py'), 'run', '--recipe', str(STATE / 'server-recipe.json'),
+                                                 '--state', str(STATE), '--data', '/esteria-data/data', '--world-generation', generation.name,
+                                                 '--timeout', '1500', '--load', str(self.arguments.load)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            for line in servers.stdout:
+                event = json.loads(line)
+                require(event['event'] != 'ready', 'the world server was not ended while it started')
+                if event['event'] == 'failed': failed = event; break
+                if event.get('phase') != 'worldserver-starting': continue
+                deadline = time.monotonic() + 120
+                while not marked and time.monotonic() < deadline:
+                    marked = self.query('SELECT flag & 1 FROM acore_auth.realmlist WHERE id=1') == ['1']; time.sleep(0.05)
+                for status in Path('/proc').glob('[0-9]*/status'):
+                    with contextlib.suppress(OSError):
+                        if re.match(r'Name:\s+worldserver\n', status.read_text()): os.kill(int(status.parent.name), signal.SIGKILL)
+            with contextlib.suppress(BrokenPipeError):
+                servers.stdin.close()
+            servers.stdout.read(); servers.wait(timeout=90)
+        require(marked and failed is not None and 'SIGKILL' in failed['detail'], f'the world server ended otherwise: {marked} {failed}')
+        return dict(realmMarkedNotReady=marked, said=failed['detail'])
+
     def serve(self, shared: Path, seconds: float) -> dict:
         """Hold the servers open for a real client; say what the database knows about its session, over and over."""
         shared.mkdir(parents=True, exist_ok=True)
@@ -280,7 +307,9 @@ def main() -> int:
             if arguments.stand_ins:
                 row['standIns'] = device.stand_ins(); say(step='stand-ins', result=row['standIns'])
             device.report['releases'].append(row)
-            for _ in range(2 if index == 0 else 1):
+            for number in range(2 if index == 0 else 1):
+                if number:
+                    row['endedWhileStarting'] = device.ended_while_starting(); say(step='ended-while-starting', result=row['endedWhileStarting'])
                 visit = device.visit(create=stood is None)
                 row['visits'].append(visit)
                 if stood is not None:

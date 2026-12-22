@@ -187,7 +187,7 @@ class EsteriaServerHelperTests(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 for name, value in dict(check_programs=lambda *_: None, database_receipt=lambda _: dict(serverRevision=REVISION), AUTH_PORT=ports['authserver'],
                                         verify_world=lambda *_: dict(generation='g'), configure=lambda *_, **__: None, WORLD_PORT=ports['worldserver'],
-                                        owner_settings=lambda *_: ({}, [], []), emit=lambda **event: events.append(event)).items():
+                                        owner_settings=lambda *_: ({}, [], []), ready_realm=lambda _: 'already-local', emit=lambda **event: events.append(event)).items():
                     stack.enter_context(unittest.mock.patch.object(helper, name, value))
                 stack.enter_context(unittest.mock.patch.object(helper.sys, 'stdin', requests))
                 selector = unittest.mock.Mock(); selector.select = lambda timeout: requests.tell() == 0 and any(event['event'] == 'ready' for event in events)
@@ -207,7 +207,7 @@ class EsteriaServerHelperTests(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 for name, value in dict(check_programs=lambda *_: None, database_receipt=lambda _: dict(serverRevision=REVISION), AUTH_PORT=1,
                                         verify_world=lambda *_: dict(generation='g'), configure=lambda *_, **__: None, listening=lambda _: False,
-                                        owner_settings=lambda *_: ({}, [], []), emit=lambda **_: None).items():
+                                        owner_settings=lambda *_: ({}, [], []), ready_realm=lambda _: 'already-local', emit=lambda **_: None).items():
                     stack.enter_context(unittest.mock.patch.object(helper, name, value))
                 selector = unittest.mock.Mock(); selector.select = lambda timeout: time.sleep(0.05)
                 stack.enter_context(unittest.mock.patch.object(helper.selectors, 'DefaultSelector', lambda: selector))
@@ -222,11 +222,30 @@ class EsteriaServerHelperTests(unittest.TestCase):
         with socket.create_server(('127.0.0.1', 0)) as other, contextlib.ExitStack() as stack:
             for name, value in dict(check_programs=lambda *_: None, database_receipt=lambda _: dict(serverRevision=REVISION), AUTH_PORT=other.getsockname()[1],
                                     verify_world=lambda *_: dict(generation='g'), configure=lambda *_, **__: None,
-                                    owner_settings=lambda *_: ({}, [], []), emit=lambda **_: None).items():
+                                    owner_settings=lambda *_: ({}, [], []), ready_realm=lambda _: 'already-local', emit=lambda **_: None).items():
                 stack.enter_context(unittest.mock.patch.object(helper, name, value))
             stack.enter_context(unittest.mock.patch.object(helper.selectors, 'DefaultSelector', unittest.mock.Mock()))
             with self.assertRaisesRegex(helper.Failure, 'Address already in use'):
                 helper.run_servers(state, Path('/esteria-data/data'), 20, self.selection)
+
+    def test_a_realm_left_unready_does_not_stop_every_later_start(self):
+        for flag, change in (('0', False), ('2', False), ('1', True), ('3', True)):
+            asked = []
+
+            class Connection:
+                def query(self, sql):
+                    asked.append(sql)
+                    if sql.startswith(helper.realm.ROW_SQL):
+                        return [helper.realm.EXPECTED_ROW]
+                    return [str(int(flag) & 1)] if sql.startswith('SELECT COUNT') else []
+
+            @contextlib.contextmanager
+            def connected(state, socket_path):
+                yield Connection(), None, None
+            with unittest.mock.patch.object(helper, 'connected', connected):
+                self.assertEqual(helper.ready_realm(self.root), 'already-local' + ('-and-ready' if change else ''))
+            self.assertEqual([sql for sql in asked if '`flag`=' in sql],
+                             ['UPDATE `acore_auth`.`realmlist` SET `flag`=`flag` & ~1 WHERE `id`=1'] if change else [])
 
     def test_the_log_says_what_a_load_leaves_the_servers(self):
         state, events = self.configured_state(), []

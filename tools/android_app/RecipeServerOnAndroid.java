@@ -88,13 +88,17 @@ public final class RecipeServerOnAndroid {
     /** What the app says when a server cannot start and when Android ends one, and the lighter load it takes after that. */
     private static void troubles(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server) throws Exception {
         try (java.net.ServerSocket taken = new java.net.ServerSocket(8085, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
-            EsteriaServer.Failure failed = failing(context, root, runtime, server, false);
+            EsteriaServer.Failure failed = failing(context, root, runtime, server, "");
             InstalledApp.say("taken port: " + failed.getMessage());
             InstalledApp.require(failed.cause != null && failed.cause.id.equals(FailureCauses.PORT), "a taken port is not named");
         }
         ServerLoad before = EsteriaServer.load(context, root);
         InstalledApp.say("server load " + before.level() + " on " + (EsteriaServer.deviceMemory(context) >> 20) + " MB");
-        EsteriaServer.Failure ended = failing(context, root, runtime, server, true);
+        // While it starts, when it leaves its realm marked as not ready; the next start must not mind.
+        EsteriaServer.Failure early = failing(context, root, runtime, server, "starting");
+        InstalledApp.say("ended while starting: " + early.getMessage());
+        InstalledApp.require(early.cause != null && early.cause.id.equals(FailureCauses.MEMORY), "a server Android ended while it started is not named");
+        EsteriaServer.Failure ended = failing(context, root, runtime, server, "ready");
         InstalledApp.say("ended server: " + ended.getMessage());
         InstalledApp.require(ended.cause != null && ended.cause.id.equals(FailureCauses.MEMORY), "a server Android ended is not named");
         // Esteria has nothing to turn down (its computer players are off); From the Ashes has bots and auctions.
@@ -104,15 +108,21 @@ public final class RecipeServerOnAndroid {
             && EsteriaServer.load(context, root).level() == before.level() + (matters ? 1 : 0), "the next start's load is wrong");
     }
 
-    /** A session whose servers do not start, or whose world server is ended once they are ready ({@code kill}); its failure as the app words it. */
-    private static EsteriaServer.Failure failing(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server, boolean kill) throws Exception {
+    /** A session whose servers do not start, or whose world server is ended while it is "starting" or once it is "ready"; its failure as the app words it. */
+    private static EsteriaServer.Failure failing(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server, String end) throws Exception {
         ServerDatabaseService.Handle database = ServerDatabaseService.start(context, root, runtime);
         try {
             ServerDatabaseService.awaitReady(database, System.nanoTime() + TimeUnit.MINUTES.toNanos(3), new AtomicBoolean());
             EsteriaServer.Session servers = EsteriaServer.startServers(context, root, runtime, server, EsteriaServer.currentWorld(root));
             try {
+                if (end.equals("starting")) {
+                    long until = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
+                    while (running("/worldserver").isEmpty() && System.nanoTime() < until) { servers.poll(null); Thread.sleep(100); }
+                    Thread.sleep(3000);
+                    kill("/worldserver");
+                }
                 servers.awaitReady(RecipeServerOnAndroid::progress, GO, TimeUnit.MINUTES.toNanos(20));
-                InstalledApp.require(kill, "the servers started on a taken port");
+                InstalledApp.require(end.equals("ready"), "the servers started all the same");
                 kill("/worldserver");
                 long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
                 while (servers.isAlive() && System.nanoTime() < deadline) Thread.sleep(200);
@@ -126,17 +136,23 @@ public final class RecipeServerOnAndroid {
 
     /** Ends this app's processes of one program as Android does for memory: at once, without a word. */
     private static void kill(String program) throws IOException {
-        int found = 0;
+        List<Integer> found = running(program);
+        InstalledApp.require(!found.isEmpty(), "no " + program + " runs");
+        for (int process : found) android.os.Process.sendSignal(process, 9);
+        InstalledApp.say("ended " + found.size() + " " + program);
+    }
+
+    private static List<Integer> running(String program) throws IOException {
+        List<Integer> found = new ArrayList<>();
         try (Stream<Path> processes = Files.list(Paths.get("/proc"))) {
             for (Path process : (Iterable<Path>) processes::iterator) {
                 if (!process.getFileName().toString().matches("[0-9]+")) continue;
                 String command;
                 try { command = InstalledApp.text(process.resolve("cmdline"), StandardCharsets.UTF_8); } catch (IOException notOurs) { continue; }
-                if (command.split("\0", 2)[0].endsWith(program)) { android.os.Process.sendSignal(Integer.parseInt(process.getFileName().toString()), 9); found++; }
+                if (command.split("\0", 2)[0].endsWith(program)) found.add(Integer.parseInt(process.getFileName().toString()));
             }
         }
-        InstalledApp.require(found > 0, "no " + program + " runs");
-        InstalledApp.say("ended " + found + " " + program);
+        return found;
     }
 
     /** From the Ashes: its archive in the vault as a download leaves it, and a build of its pinned kit that finished. */

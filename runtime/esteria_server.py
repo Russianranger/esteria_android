@@ -1235,6 +1235,20 @@ class Server:
         return code
 
 
+def ready_realm(state: Path) -> str:
+    """The app's realm as both servers need it to start; returns what had to be done.
+
+    A world server marks its realm as not ready while it starts. One that is ended just then, as Android does when
+    memory runs short, leaves the mark; the authserver marks every realm offline as well, finds none it may offer and
+    ends, at this start and every later one. A server's own files may also have changed the realm's address."""
+    with connected(state, None) as (connection, _, _):
+        operation = realm.configure_row(connection)
+        if connection.query('SELECT COUNT(*) FROM `acore_auth`.`realmlist` WHERE `id`=1 AND `flag` & 1') != ['0']:
+            connection.query('UPDATE `acore_auth`.`realmlist` SET `flag`=`flag` & ~1 WHERE `id`=1')
+            operation += '-and-ready'
+    return operation
+
+
 def run_servers(state: Path, data: Path, timeout: float, selection, world_generation: str | None = None,
                 settings: Path | None = None, load: int = 0) -> int:
     """Start authserver, then worldserver; report readiness; stop both on 'shutdown' or EOF."""
@@ -1260,6 +1274,7 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
     # Names only, never values: the support bundle keeps this log.
     emit(event='phase', phase='world-settings', applied=len(applied), keys=applied[:world_settings.MAX_REPORTED],
          refused=refused[:world_settings.MAX_REPORTED])
+    emit(event='phase', phase='realm', detail=ready_realm(state))
     servers = []
     selector = selectors.DefaultSelector(); selector.register(sys.stdin, selectors.EVENT_READ)
     outcome, unsaved = 1, []

@@ -562,6 +562,7 @@ public final class EsteriaServer {
                 case "update-left-out": return "Left out, because it does not fit this server's own data";
                 case "sql-corrections": return "Corrections to the server's database files";
                 case "restarting-interrupted-import": return "The first import was interrupted; starting it over";
+                case "realm": return "Realm";
                 case "realm-and-account": return "Checking the realm and your account";
                 case "content": return "Unpacking the server's database files and scripts";
                 case "source": return "Reading the stored source";

@@ -50,7 +50,7 @@ public final class FailureCauses {
         new Rule(DATABASE, "database structure is not up to date", "The database does not have the shape this version of the server expects", PREPARE_AGAIN),
         new Rule(CONTENT, "DB table `(playercreateinfo|player_race_stats|player_class_stats|player_levelstats|player_xp_for_level|acore_string)` is empty",
             "The world database lacks its basic content ($1 is empty)", PREPARE_AGAIN),
-        new Rule(CONTENT, "No valid realms specified", "The server's realm entry is missing", PREPARE_AGAIN),
+        new Rule(CONTENT, "No valid realms specified", "The server finds no realm it may offer", "Start again. If it repeats, " + REPORT),
         new Rule(PORT, "Address already in use|Failed to initialize network|failed to bind socket acceptor|Failed to start listening on",
             "The server could not open its connection on this device; another copy may still be running", "Close the app completely or restart the device, then start again"),
         new Rule(CONNECTION, "Can't connect to (?:local )?MySQL server|Could not connect to MySQL|Lost connection to MySQL server|Failed to reconnect to the MySQL server|errors opening the MySQL connections",
