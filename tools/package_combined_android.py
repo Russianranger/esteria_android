@@ -62,7 +62,7 @@ HELPER_SETS = {'shader-repair': ('stock_shader_repair.py',), 'stock-client': ('s
                     'owned_process_group.py', 'esteria_maps.py', 'server_data_generation.py', 'server_data_preflight.py',
                     'shader_generation.py', 'extractor_order.py', 'world_io.py', 'esteria_shaders.py',
                     'stock_content_inspection.py', 'stock_shader_translate.py', 'world_config_overrides.py',
-                    'world-config-policy.json')}
+                    'world-config-policy.json', 'server_backup.py', 'server_recipe.py')}
 
 
 def selected_client_runtime_options():

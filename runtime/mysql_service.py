@@ -18,6 +18,7 @@ import re
 import selectors
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -122,7 +123,30 @@ def short_socket(work: Path):
             # the next run receives a new exclusive path, never an adopted one.
 
 
-def engine_command(mysqld: Path, state: Path, session: Path, socket: Path):
+def retire_binary_log(datadir: Path) -> bool:
+    """Whether this start may run without MySQL's binary log; its old files are then removed.
+
+    One local server with one engine needs no binary log: it only copies every write a second time, and
+    with it on a server's own triggers are refused. MySQL 8.0 turns it on by default, so older databases
+    of this app have one. While its last file is still marked in use (the previous engine did not stop
+    cleanly) crash recovery may need it, so that start keeps it on, and the next one retires it.
+    """
+    index = datadir / 'binlog.index'
+    files = [path for path in sorted(datadir.glob('binlog.*'))
+             if re.fullmatch(r'binlog\.([0-9]{6,}|index)', path.name) and stat.S_ISREG(path.lstat().st_mode)]
+    logs = [path for path in files if path != index]
+    if logs:
+        with logs[-1].open('rb') as stream:
+            head = stream.read(23)
+        # Magic, then the format description event; bit 0 of its flags is LOG_EVENT_BINLOG_IN_USE_F.
+        if len(head) == 23 and head[:4] == b'\xfebin' and struct.unpack_from('<H', head, 21)[0] & 1:
+            return False
+    for path in files:
+        path.unlink()
+    return True
+
+
+def engine_command(mysqld: Path, state: Path, session: Path, socket: Path, *, binary_log: bool = False):
     require(len(os.fsencode(socket)) <= 100, 'database socket path is too long')
     # No defaults file or persisted server-variable overrides can change this
     # listener, datadir or log destination. All engine output goes to a bounded
@@ -135,6 +159,8 @@ def engine_command(mysqld: Path, state: Path, session: Path, socket: Path):
                '--innodb-buffer-pool-size=128M', '--innodb-log-buffer-size=8M',
                '--innodb-flush-log-at-trx-commit=1', '--max-allowed-packet=64M',
                '--tmp-table-size=16M', '--max-heap-table-size=16M', '--performance-schema=OFF']
+    if not binary_log:
+        command.append('--disable-log-bin')
     if os.geteuid() == 0:
         command.append('--user=root')  # Only the isolated native build fixture is root.
     return command
@@ -306,7 +332,8 @@ def serve(state: Path, session: Path, mysql: Path, mysqld: Path, version: str,
                 return stopped_receipt(session, expected, operation, False, stop.reason, False)
             with db.option_file(session, 'esteria', password) as options, short_socket(state.parent) as socket:
                 password = None
-                command = engine_command(mysqld, state, session, socket)
+                command = engine_command(mysqld, state, session, socket,
+                                         binary_log=not retire_binary_log(state / 'database'))
                 capture = db.EngineCapture(command, session / 'engine-private.log')
                 try:
                     deadline = time.monotonic() + startup_timeout

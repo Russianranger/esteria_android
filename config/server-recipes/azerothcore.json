@@ -1,0 +1,17 @@
+{
+  "formatVersion": 1,
+  "scope": "azerrothmulti-server-recipe",
+  "id": "azerothcore",
+  "label": "AzerothCore",
+  "summary": "Any AzerothCore 3.3.5a source, with the standard 25-quest client",
+  "engine": "azerothcore",
+  "source": {"repository": "", "commit": ""},
+  "programs": {"from": "build"},
+  "content": {"from": "source", "include": ["data/sql", "lua_scripts", "modules/*/data/sql", "modules/*/sql"]},
+  "compatibility": {"clientBuild": 12340, "questLogSlots": 25, "containerSlots": 36},
+  "clients": {"kinds": ["own", "windows"], "default": "own"},
+  "world": {"dbc": ["client", "folder", "official-v20"], "terrain": ["client", "folder", "stock-profile", "official-v20"]},
+  "database": {"collation": "utf8mb4_general_ci"},
+  "configuration": {},
+  "notes": ["Lua engines, playerbots and listeners are recognised from the server's own configuration templates."]
+}

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Esteria profile guest helper: database, world data, configuration and the two servers.
+"""Guest helper for AzerothCore servers: database, world data, configuration, backups, the two servers.
 
-Runs inside the shared Ubuntu server runtime under PRoot. The Esteria programs are mounted at
-/esteria-server-programs, the Esteria content at /esteria-server-content, the profile's private
-work directory at /work (MySQL state in /work/state, laid out by mysql_bootstrap.py).
+Runs inside the shared Ubuntu server runtime under PRoot, for whichever server the active profile's
+recipe names (server_recipe.py); Esteria was the first and gave the mounts their names. The server's
+programs are mounted at /esteria-server-programs, its content at /esteria-server-content, the
+profile's private work directory at /work (MySQL state in /work/state, laid out by mysql_bootstrap.py).
 
-It follows EsteriaWoW's own image recipe (apps/docker/Dockerfile, compose.server.yml):
-dbimport creates and updates the auth, characters and world databases once, with every update
-the server ships (released, pending, custom, module SQL); the servers then run with updates
-disabled, and mod-playerbots maintains its own database at world server start. The stock
-profile's helpers and their pins are not used for any of this.
+It follows AzerothCore's own way of running a server (EsteriaWoW's image recipe, apps/docker):
+dbimport creates and updates the auth, characters and world databases, with every update the server
+ships (released, pending, custom, module SQL); the servers then run with updates disabled, and
+mod-playerbots maintains its own database at world server start. When the profile's server revision
+changes, the same dbimport brings the prepared database forward: after a backup of the accounts and
+characters, and behind an undo copy of the whole database (server_backup.py). The stock profile's
+helpers and their pins are not used for any of this.
 
-Every command prints one JSON object per line on stdout. Credentials never appear in
-arguments, output or logs; the private MySQL option and configuration files are mode 0600.
+Every command prints one JSON object per line on stdout. Credentials and character names never appear
+in arguments, output or logs; the private MySQL option and configuration files are mode 0600.
 
 The owner's server settings from the app (world-overrides.json, passed with run --world-settings)
 reach the worldserver as AzerothCore environment overrides: keys the rendered files define and
@@ -44,12 +47,14 @@ import zipfile
 
 if __package__:
     from . import mysql_bootstrap as db, provision_local_realm as realm, provision_local_account as account
-    from . import world_config_overrides as world_settings
+    from . import server_backup as backup, server_recipe as recipes, world_config_overrides as world_settings
     from .owned_process_group import OwnedGroup
 else:
     import mysql_bootstrap as db
     import provision_local_realm as realm
     import provision_local_account as account
+    import server_backup as backup
+    import server_recipe as recipes
     import world_config_overrides as world_settings
     from owned_process_group import OwnedGroup
 
@@ -59,6 +64,8 @@ CONTENT = Path('/esteria-server-content')
 MYSQL = Path('/usr/bin/mysql')
 AUTH_PORT, WORLD_PORT = 3724, 8085
 TERRAIN = ('maps', 'vmaps', 'mmaps', 'Cameras')
+SQL_DATABASES = ('acore_auth', 'acore_characters', 'acore_world')
+DATABASE_RECEIPT, IMPORT_MARKER = 'esteria-database.json', 'database-import.json'
 # The official AzerothCore v20.0 terrain archive EsteriaWoW's prepare_data.py installs.
 OFFICIAL_TERRAIN_SHA256 = 'a3d4df635ae6c2c8f08052c32a79e0f806955150ad36b014a823dd08a32a4610'
 MAP_MAGIC, MAP_VERSION, CLIENT_BUILD = b'MAPS', 9, 12340
@@ -107,17 +114,24 @@ def atomic_json(path: Path, value: dict) -> None:
     db.atomic_json(path, value)
 
 
-def server_lock() -> dict:
-    lock = json.loads((PROGRAMS / 'provenance/sources.lock.json').read_text())
-    require(lock.get('schema') == 1 and lock['compatibility']['quest_log_slots'] == 1000,
-            'Esteria programs must come from the Esteria profile lock')
-    return lock
+def check_programs(selection) -> None:
+    """The mounted programs are the server revision the profile runs, with its client's quest capacity."""
+    lock, built = PROGRAMS / 'provenance/sources.lock.json', PROGRAMS / 'provenance/server.json'
+    require(lock.is_file() or built.is_file(), 'the server programs do not say which source they were built from')
+    commits, slots = set(), set()
+    if lock.is_file():
+        document = json.loads(lock.read_text())
+        commits.add(document['sources']['server']['commit']); slots.add(document['compatibility']['quest_log_slots'])
+    if built.is_file():
+        document = json.loads(built.read_text())
+        commits.add(document['serverCommit']); slots.add(document.get('questLogSlots', selection.recipe.quest_log_slots))
+    require(commits == {selection.revision}, 'the server programs are another revision than the profile runs')
+    require(slots == {selection.recipe.quest_log_slots}, "the server programs have another quest capacity than the profile's client")
 
 
-def bind_esteria_revision() -> str:
+def bind_revision(revision: str) -> str:
     """The shared realm/account helpers record a server revision; give them the profile's."""
-    revision = server_lock()['sources']['server']['commit']
-    require(re.fullmatch('[0-9a-f]{40}', revision), 'invalid server revision')
+    require(re.fullmatch('[0-9a-f]{40}', revision or ''), 'invalid server revision')
     realm.SERVER_REVISION = revision
     return revision
 
@@ -141,7 +155,7 @@ def overlay(template: str, settings: dict) -> str:
         lines.append(line)
     if remaining:
         lines.append('')
-        lines.append('# Esteria profile settings the template leaves to their defaults.')
+        lines.append("# Settings of this app's profile that the template leaves to their defaults.")
         lines.extend(f'{key} = {value}' for key, value in sorted(remaining.items()))
     return '\n'.join(lines) + '\n'
 
@@ -174,52 +188,81 @@ def common_settings(state: Path, logs: Path, password: str) -> dict:
             'Database.Reconnect.Attempts': 20, 'Database.Reconnect.Seconds': 3}
 
 
-def world_settings_for(state: Path, data: Path, logs: Path, password: str) -> dict:
-    """The worldserver.conf values Esteria writes over the template."""
+def defined(template: str) -> set[str]:
+    return set(re.findall(r'^[ \t]*([A-Za-z0-9_][A-Za-z0-9_.\-]*)[ \t]*=', template, re.M))
+
+
+def automatic_settings(template: str, password: str) -> dict:
+    """What any AzerothCore server needs here, for the keys its own templates define.
+
+    A Lua engine finds the server's scripts in its content; mod-playerbots gets its database, starts
+    without random bots (Server settings raises them) and opens no command port."""
+    keys, settings = defined(template), {}
+    scripts = CONTENT / 'lua_scripts'
+    for engine, enabled in (('Eluna', 1), ('ALE', 'true')):
+        if engine + '.ScriptPath' in keys and scripts.is_dir():
+            settings[engine + '.ScriptPath'] = quoted(scripts)
+            if engine + '.Enabled' in keys:
+                settings[engine + '.Enabled'] = enabled
+    if 'PlayerbotsDatabaseInfo' in keys:
+        settings['PlayerbotsDatabaseInfo'] = database_info(password, 'acore_playerbots')
+    for key in ('RandomBotAutologin', 'MinRandomBots', 'MaxRandomBots', 'RandomBotAccountCount', 'CommandServerPort'):
+        if 'AiPlayerbot.' + key in keys:
+            settings['AiPlayerbot.' + key] = 0
+    return settings
+
+
+def recipe_settings(selection, name: str, *, state: Path, data: Path, password: str) -> dict:
+    """The recipe's own values for one configuration file, placeholders expanded."""
+    return {key: selection.recipe.expand(text, content=CONTENT, data=data, state=state,
+                                         database_info=lambda database: database_info(password, database))
+            for key, text in selection.recipe.settings.get(name, {}).items()}
+
+
+def world_settings_for(selection, template: str, state: Path, data: Path, logs: Path, password: str) -> dict:
+    """The worldserver.conf values the app writes over the template."""
     return common_settings(state, logs, password) | {
         'WorldDatabaseInfo': database_info(password, 'acore_world'),
         'CharacterDatabaseInfo': database_info(password, 'acore_characters'),
         'DataDir': quoted(data), 'RealmID': 1, 'WorldServerPort': WORLD_PORT, 'BindIP': quoted('127.0.0.1'),
         'Updates.EnableDatabases': 0, 'Console.Enable': 0, 'Ra.Enable': 0, 'SOAP.Enabled': 0,
         'PidFile': quoted(state / 'run/worldserver.pid'), 'vmap.enableLOS': 1, 'vmap.enableHeight': 1,
-        'MoveMaps.Enable': 1, 'Eluna.Enabled': 1, 'Eluna.ScriptPath': quoted(CONTENT / 'lua_scripts'),
-        'Appender.Console': '"1,3,0"', 'MaxCoreStuckTime': 0}
+        'MoveMaps.Enable': 1, 'Appender.Console': '"1,3,0"', 'MaxCoreStuckTime': 0,
+    } | automatic_settings(template, password) | recipe_settings(selection, 'worldserver.conf', state=state, data=data, password=password)
 
 
-def module_settings_for(template: str, text: str, password: str) -> dict:
-    """The values Esteria writes over one module template (named as installed, *.conf.dist)."""
-    settings = {key: LOOPBACK for key in LISTENER_BIND.findall(text)}
-    if template == 'playerbots.conf.dist':
-        settings |= {'PlayerbotsDatabaseInfo': database_info(password, 'acore_playerbots'),
-                     'AiPlayerbot.RandomBotAutologin': 0, 'AiPlayerbot.MinRandomBots': 0, 'AiPlayerbot.MaxRandomBots': 0,
-                     'AiPlayerbot.RandomBotAccountCount': 0, 'AiPlayerbot.CommandServerPort': 0,
-                     'AiPlayerbot.RandomBotMaps': quoted('65535')}
-    return settings
+def module_settings_for(selection, template: str, text: str, state: Path, data: Path, password: str) -> dict:
+    """The values the app writes over one module template (named as installed, *.conf.dist)."""
+    name = 'modules/' + template[:-len('.dist')]
+    return {key: LOOPBACK for key in LISTENER_BIND.findall(text)} | automatic_settings(text, password) | \
+        recipe_settings(selection, name, state=state, data=data, password=password)
 
 
-def configure(state: Path, data: Path, overrides: dict | None = None) -> dict:
+def configure(state: Path, data: Path, selection, overrides: dict | None = None) -> dict:
     """Write authserver.conf, worldserver.conf and every module's .conf into state/config.
 
-    The files hold the templates with Esteria's values only; the owner's server settings reach the
-    worldserver at each start as AzerothCore overrides (run --world-settings), so these files stay the
-    defaults the app's settings screen shows."""
+    The files hold the templates with the app's and the recipe's values only; the owner's server settings
+    reach the worldserver at each start as AzerothCore overrides (run --world-settings), so these files
+    stay the defaults the app's settings screen shows."""
     password = db.read_secret(state / 'accounts/database-secret')
     logs, config = state / 'logs/servers', state / 'config'
     logs.mkdir(mode=0o700, parents=True, exist_ok=True)
     base = common_settings(state, logs, password)
     auth = base | {'RealmServerPort': AUTH_PORT, 'BindIP': quoted('127.0.0.1'), 'Updates.EnableDatabases': 0,
                    'PidFile': quoted(state / 'run/authserver.pid'), 'Appender.Console': '"1,3,0"'}
-    world = world_settings_for(state, data, logs, password)
+    auth |= recipe_settings(selection, 'authserver.conf', state=state, data=data, password=password)
+    template = (PROGRAMS / 'etc/worldserver.conf.dist').read_text()
+    world = world_settings_for(selection, template, state, data, logs, password)
     world |= dict(overrides or {})
     (state / 'run').mkdir(mode=0o700, exist_ok=True)
     written = {}
-    for name, settings in (('authserver', auth), ('worldserver', world)):
-        text = overlay((PROGRAMS / 'etc' / f'{name}.conf.dist').read_text(), settings)
+    for name, source, settings in (('authserver', (PROGRAMS / 'etc/authserver.conf.dist').read_text(), auth), ('worldserver', template, world)):
+        text = overlay(source, settings)
         write_private_if_changed(config / f'{name}.conf', text); written[name + '.conf'] = hashlib.sha256(text.encode()).hexdigest()
     modules = PROGRAMS / 'etc/modules'
     for template in sorted(modules.glob('*.conf.dist')) if modules.is_dir() else []:
         source = template.read_text()
-        text = overlay(source, module_settings_for(template.name, source, password))
+        text = overlay(source, module_settings_for(selection, template.name, source, state, data, password))
         target = config / 'modules' / template.name[:-len('.dist')]
         write_private_if_changed(target, text); written['modules/' + target.name] = hashlib.sha256(text.encode()).hexdigest()
     # A module the installed programs no longer ship leaves no file behind for the settings screen.
@@ -227,6 +270,9 @@ def configure(state: Path, data: Path, overrides: dict | None = None) -> dict:
         for stale in sorted((config / 'modules').glob('*.conf')):
             if 'modules/' + stale.name not in written and stale.is_file() and not stale.is_symlink():
                 stale.unlink()
+    unknown = sorted(set(selection.recipe.settings) - set(written))
+    if unknown:
+        emit(event='phase', phase='recipe-files-missing', detail=', '.join(unknown)[:300])
     return written
 
 
@@ -279,11 +325,27 @@ def tail(path: Path, limit: int = 4000) -> str:
     return re.sub(r'esteria;[^;"]+;', 'esteria;<redacted>;', data.decode('utf-8', 'replace'))
 
 
-def setup_database(state: Path, socket_path: Path | None, version: str, timeout: float) -> dict:
-    revision = bind_esteria_revision()
-    db.exact_version(version)
-    receipt = db.verify(MYSQL, state, version)
-    password = db.read_secret(state / 'accounts/database-secret')
+def database_receipt(state: Path) -> dict | None:
+    """The prepared database's record, or None before its first setup finished."""
+    path = state / DATABASE_RECEIPT
+    if not path.exists():
+        return None
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 1 << 20, 'the database record is not a plain file')
+    receipt = json.loads(path.read_text())
+    require(receipt.get('formatVersion') == 1 and receipt.get('scope') == SCOPE + '-database' and
+            re.fullmatch('[0-9a-f]{40}', receipt.get('serverRevision', '')), 'the database record is unreadable; preserving the database')
+    return receipt
+
+
+def error_lines(log: Path, limit: int = 1500) -> str:
+    """The updater's own complaints: the file it could not apply, never credentials."""
+    lines = [line for line in tail(log, 1 << 20).splitlines() if re.search(r'ERROR|Applying of file|failed|Failed', line)]
+    text = '\n'.join(lines[-12:]) or tail(log, limit)
+    return text[-limit:]
+
+
+def run_dbimport(state: Path, password: str, timeout: float) -> dict:
+    """AzerothCore's own updater over the profile's three databases, from the mounted content."""
     run = state / ('run/dbimport-' + uuid.uuid4().hex[:12])
     run.mkdir(mode=0o700, parents=True)
     logs = state / 'logs/servers'; logs.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -304,25 +366,185 @@ def setup_database(state: Path, socket_path: Path | None, version: str, timeout:
     started = time.monotonic()
     code = run_logged([str(PROGRAMS / 'bin/dbimport'), '--config', str(configuration)], log, cwd=run, env=environment,
                       timeout=timeout)
-    require(code == 0, f'dbimport failed (exit {code}): {tail(log)}')
-    emit(event='phase', phase='realm-and-account', importSeconds=round(time.monotonic() - started, 1))
-    with db.option_file(state, 'esteria', password) as options, db.Mysql(MYSQL, options, socket_path) as connection:
-        counts = {}
-        for name in ('acore_auth', 'acore_characters', 'acore_world'):
-            counts[name] = int(connection.query(f'SELECT COUNT(*) FROM `{name}`.`updates`')[0])
-            require(counts[name] > 0, f'{name} has no applied updates after dbimport')
-        tables = {name: int(connection.query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='" + name + "'")[0])
-                  for name in ('acore_auth', 'acore_characters', 'acore_world')}
-        realm_operation = realm.configure_row(connection)
-        account_operation = account.configure_account(connection, state, receipt)
-    result = dict(formatVersion=1, scope=SCOPE + '-database', serverRevision=revision, mysqlUuid=receipt['uuid'],
-                  appliedUpdates=counts, tables=tables, realm=realm_operation, account=account_operation,
-                  sqlPolicy='esteria-image-dbimport-all-updates', programs=identity(PROGRAMS / 'bin/dbimport'),
-                  contentInventory=identity(CONTENT / 'metadata/content-inventory.json'),
-                  dbimportLogSha256=identity(log)['sha256'], gameplayQualified=False)
-    atomic_json(state / 'esteria-database.json', result)
+    if code != 0:
+        # The last complete log stays for the support bundle; the run folder holds the credentials and goes.
+        with contextlib.suppress(OSError):
+            write_private(logs / 'dbimport-failed.log', tail(log, 1 << 20))
+        reason = error_lines(log)
+        shutil.rmtree(run, ignore_errors=True)
+        raise Failure(f"the server's database updater failed (exit {code}): {reason}")
+    row = identity(log)
     shutil.rmtree(run, ignore_errors=True)
+    return dict(seconds=round(time.monotonic() - started, 1), logSha256=row['sha256'])
+
+
+def database_counts(connection) -> tuple[dict, dict]:
+    counts = {}
+    for name in SQL_DATABASES:
+        counts[name] = int(connection.query(f'SELECT COUNT(*) FROM `{name}`.`updates`')[0])
+        require(counts[name] > 0, f'{name} has no applied updates after dbimport')
+    return counts, {name: backup.table_count(connection, name) for name in SQL_DATABASES}
+
+
+def applied_names(connection) -> set[str]:
+    """Names of the updates the accounts and characters databases say they have."""
+    return {row for name in ('acore_auth', 'acore_characters') for row in connection.query(f'SELECT name FROM `{name}`.`updates`')}
+
+
+def advance_account(state: Path, receipt: dict, previous: str, revision: str) -> None:
+    """The app's own account record follows the database to the new server revision; nothing else in it changes."""
+    path = state / backup.JOURNAL
+    if not path.exists() or previous == revision:
+        return
+    bind_revision(previous)
+    try:
+        intent = account.read_intent(path, receipt)
+    finally:
+        bind_revision(revision)
+    atomic_json(path, intent | {'serverRevision': revision})
+
+
+@contextlib.contextmanager
+def connected(state: Path, socket_path: Path | None):
+    password = db.read_secret(state / 'accounts/database-secret')
+    with db.option_file(state, 'esteria', password) as options, db.Mysql(MYSQL, options, socket_path) as connection:
+        yield connection, options, password
+
+
+def make_backup(state: Path, connection, options: Path, socket_path: Path | None, receipt: dict, *, reason: str,
+                recipe: str, revision: str, version: str) -> dict:
+    manifest = backup.create(state, connection, options, socket_path, reason=reason, recipe=recipe, revision=revision, version=version,
+                             uuid=receipt['uuid'], progress=lambda name: emit(event='phase', phase='backup', detail=name))
+    # Counts only: the names stay in the private manifest.
+    emit(event='phase', phase='backup-ready', detail=manifest['id'])
+    return manifest
+
+
+def record_database(state: Path, selection, receipt: dict, connection, imported: dict, *, history: list, backup_id: str | None) -> dict:
+    counts, tables = database_counts(connection)
+    realm_operation = realm.configure_row(connection)
+    account_operation = account.configure_account(connection, state, receipt)
+    inventory = CONTENT / 'metadata/content-inventory.json'
+    result = dict(formatVersion=1, scope=SCOPE + '-database', recipe=selection.recipe.id, serverRevision=selection.revision,
+                  mysqlUuid=receipt['uuid'], appliedUpdates=counts, tables=tables, realm=realm_operation, account=account_operation,
+                  sqlPolicy='azerothcore-dbimport-all-updates', programs=identity(PROGRAMS / 'bin/dbimport'),
+                  contentInventory=identity(inventory) if inventory.is_file() else None,
+                  dbimportSeconds=imported['seconds'], dbimportLogSha256=imported['logSha256'], history=history[-32:],
+                  backup=backup_id, gameplayQualified=False)
+    atomic_json(state / DATABASE_RECEIPT, result)
     return result
+
+
+def setup_database(state: Path, socket_path: Path | None, version: str, timeout: float, selection) -> dict:
+    """First setup, or the update of a prepared database to the server revision the profile now runs."""
+    check_programs(selection)
+    revision = bind_revision(selection.revision)
+    db.exact_version(version)
+    receipt = db.verify(MYSQL, state, version)
+    previous = database_receipt(state)
+    if previous is None:
+        return first_setup(state, socket_path, version, timeout, selection, receipt)
+    require(previous['mysqlUuid'] == receipt['uuid'], 'the prepared database belongs to another MySQL instance; preserving it')
+    require(previous.get('recipe', selection.recipe.id) == selection.recipe.id, 'the prepared database belongs to another server recipe')
+    if previous['serverRevision'] == revision:
+        with connected(state, socket_path) as (connection, _, _):
+            realm.configure_row(connection, verify_only=False)
+            account.configure_account(connection, state, receipt, verify_only=True)
+        return previous | dict(operation='already-prepared')
+    undo = backup.guard(state)
+    require(undo is not None and undo['phase'] == 'pending' and undo['target'] == revision,
+            'a server update runs only behind an undo copy of the database')
+    emit(event='phase', phase='update', detail=previous['serverRevision'][:8] + ' to ' + revision[:8])
+    with connected(state, socket_path) as (connection, options, password):
+        saved = make_backup(state, connection, options, socket_path, receipt, reason='before-update', recipe=selection.recipe.id,
+                            revision=previous['serverRevision'], version=version)
+    imported = run_dbimport(state, password, timeout)
+    emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
+    advance_account(state, receipt, previous['serverRevision'], revision)
+    history = list(previous.get('history', [])) + [{'from': previous['serverRevision'], 'to': revision, 'at': int(time.time()), 'backup': saved['id'],
+                                                    'updatesBefore': previous.get('appliedUpdates')}]
+    with connected(state, socket_path) as (connection, _, _):
+        return record_database(state, selection, receipt, connection, imported, history=history, backup_id=saved['id']) | dict(operation='updated')
+
+
+def first_setup(state: Path, socket_path: Path | None, version: str, timeout: float, selection, receipt: dict) -> dict:
+    marker = state / IMPORT_MARKER
+    interrupted = json.loads(marker.read_text()) if marker.is_file() else None
+    with connected(state, socket_path) as (connection, _, password):
+        existing = {name: backup.table_count(connection, name) for name in SQL_DATABASES}
+        if interrupted is not None and interrupted.get('phase') == 'importing':
+            # The first import never finished, so nobody has played on it. Its files cannot run twice.
+            require(not (state / backup.JOURNAL).exists(), 'an unfinished import has an account record; preserving the database')
+            emit(event='phase', phase='restarting-interrupted-import')
+            for name in SQL_DATABASES:
+                backup.recreate(connection, name, selection.recipe.collation)
+            existing = dict.fromkeys(SQL_DATABASES, 0)
+        if not any(existing.values()):
+            for name in SQL_DATABASES:
+                connection.query(f'ALTER DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE {selection.recipe.collation}')
+            atomic_json(marker, dict(formatVersion=1, phase='importing', serverRevision=selection.revision, startedAt=int(time.time())))
+    imported = run_dbimport(state, password, timeout)
+    if marker.is_file():
+        atomic_json(marker, dict(formatVersion=1, phase='imported', serverRevision=selection.revision))
+    emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
+    with connected(state, socket_path) as (connection, _, _):
+        result = record_database(state, selection, receipt, connection, imported, history=[], backup_id=None)
+    marker.unlink(missing_ok=True)
+    return result | dict(operation='created')
+
+
+def backup_database(state: Path, socket_path: Path | None, version: str, reason: str) -> dict:
+    receipt = db.verify(MYSQL, state, version)
+    prepared = database_receipt(state)
+    require(prepared is not None, 'there are no accounts and characters to back up yet')
+    with connected(state, socket_path) as (connection, options, _):
+        manifest = make_backup(state, connection, options, socket_path, receipt, reason=reason, recipe=prepared.get('recipe', ''),
+                               revision=prepared['serverRevision'], version=version)
+    return dict(id=manifest['id'], characterCount=manifest['characterCount'], accountCount=manifest['accountCount'],
+                bytes=sum(row['bytes'] for row in manifest['databases'].values()))
+
+
+def restore_backup(state: Path, socket_path: Path | None, version: str, timeout: float, selection, name: str) -> dict:
+    """Bring back a backup's accounts and characters, then this server's own updates on top of them.
+
+    The current ones are backed up first, and the whole step runs behind an undo copy. A backup from an
+    older revision (or another installation) is brought forward by the same updater that updates servers:
+    its `updates` tables came with it."""
+    require(backup.IDENTIFIER.fullmatch(name), 'unknown backup')
+    check_programs(selection)
+    revision = bind_revision(selection.revision)
+    receipt = db.verify(MYSQL, state, version)
+    prepared = database_receipt(state)
+    require(prepared is not None and prepared['serverRevision'] == revision, 'prepare the server before restoring a backup')
+    undo = backup.guard(state)
+    require(undo is not None and undo['phase'] == 'pending' and undo['operation'] == 'restore', 'a restore runs only behind an undo copy of the database')
+    folder = state / backup.FOLDER / name
+    emit(event='phase', phase='backup-check')
+    manifest = backup.verify(folder)
+    require(manifest['recipe'] in ('', selection.recipe.id), f"this backup belongs to another server ({manifest['recipe']})")
+    with connected(state, socket_path) as (connection, options, password):
+        saved = make_backup(state, connection, options, socket_path, receipt, reason='before-restore', recipe=selection.recipe.id,
+                            revision=revision, version=version)
+        known = applied_names(connection) | {path.name for path in CONTENT.rglob('*.sql')}
+        for database, row in manifest['databases'].items():
+            emit(event='phase', phase='restore', detail=database)
+            backup.recreate(connection, database, selection.recipe.collation)
+            backup.load(folder, database, row, options, socket_path, state / f'run/restore-{uuid.uuid4().hex[:12]}.err', timeout=timeout)
+        foreign = applied_names(connection) - known
+        require(not foreign, f'this backup comes from a newer or different server version: {len(foreign)} of its database updates are '
+                f'unknown to this server ({", ".join(sorted(foreign)[:3])})')
+    if manifest.get('account') is not None:
+        # The account record that belongs to the restored accounts; it now names this MySQL and this revision.
+        document = json.loads((folder / 'account.json').read_text())
+        require(type(document) is dict, "the backup's account record is unreadable")
+        atomic_json(state / backup.JOURNAL, document | dict(serverRevision=revision, mysqlUuid=receipt['uuid'], mysqlVersion=receipt['version']))
+    else:
+        (state / backup.JOURNAL).unlink(missing_ok=True)
+    imported = run_dbimport(state, password, timeout)
+    emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
+    with connected(state, socket_path) as (connection, _, _):
+        result = record_database(state, selection, receipt, connection, imported, history=list(prepared.get('history', [])), backup_id=saved['id'])
+    return dict(restored=name, savedFirst=saved['id'], serverRevision=result['serverRevision'], characterCount=manifest['characterCount'])
 
 
 # ---------------------------------------------------------------- world data
@@ -347,6 +569,13 @@ def safe_member(name: str) -> str:
     return name
 
 
+def child(source: Path, name: str) -> Path | None:
+    """A data folder's own folder, whatever case a Windows copy gave it."""
+    found = [path for path in source.iterdir() if path.name.lower() == name.lower()] if source.is_dir() else []
+    require(len(found) <= 1, f'the data source has more than one {name} folder')
+    return found[0] if found else None
+
+
 def copy_terrain(source: Path, data: Path, progress, link: bool = False) -> dict:
     """Maps, vmaps, mmaps and Cameras from a prepared data directory; the source is only read.
 
@@ -356,13 +585,17 @@ def copy_terrain(source: Path, data: Path, progress, link: bool = False) -> dict
     """
     inventory, total = {}, 0
     for kind in TERRAIN:
-        top = source / kind
-        require(top.is_dir() and not top.is_symlink(), f'terrain source has no {kind}/')
+        top = child(source, kind)
+        if top is None and kind == 'Cameras':
+            # Flight cameras are the one part a server runs without.
+            emit(event='phase', phase='no-cameras', detail='the data source has no Cameras folder')
+            continue
+        require(top is not None and top.is_dir() and not top.is_symlink(), f'terrain source has no {kind}/')
         for path in sorted(top.rglob('*')):
             require(not path.is_symlink(), f'terrain links are refused: {path.name}')
             if not path.is_file():
                 continue
-            name = path.relative_to(source).as_posix(); safe_member(name)
+            name = kind + '/' + path.relative_to(top).as_posix(); safe_member(name)
             target = data / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             digest, count = hashlib.sha256(), 0
             linked = False
@@ -444,12 +677,65 @@ def install_dbc_snapshot(data: Path) -> tuple[dict, dict]:
                            files=len(inventory))
 
 
-def compose_world(store: Path, *, terrain_dir: Path | None = None, terrain_zip: Path | None = None,
-                  link: bool = False, source_kind: str = 'prepared-world-data') -> dict:
-    """Publish a new world data generation: the pack's terrain plus the Esteria DBC snapshot."""
+def copy_dbc(source: Path, data: Path, link: bool = False) -> tuple[dict, dict]:
+    """The dbc folder (with any language folders) of a client extraction or of the owner's data folder."""
+    if not source.exists():
+        source = child(source.parent, source.name) or source
+    require(source.is_dir() and not source.is_symlink(), 'the data source has no dbc folder')
+    inventory, tables = {}, 0
+    for path in sorted(source.rglob('*')):
+        require(not path.is_symlink(), f'links are refused in the dbc folder: {path.name}')
+        if not path.is_file():
+            continue
+        name = safe_member('dbc/' + path.relative_to(source).as_posix())
+        require(path.stat().st_size <= 1 << 30 and len(inventory) < 4096, 'the dbc folder exceeds its bounds')
+        if name.lower().endswith('.dbc'):
+            with path.open('rb') as stream:
+                require(stream.read(4) == b'WDBC', f'{name}: not a DBC table')
+            tables += '/' not in name[4:]
+        target = data / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        linked = False
+        if link:
+            with contextlib.suppress(OSError):
+                os.link(path, target, follow_symlinks=False); linked = True
+        if not linked:
+            with path.open('rb') as incoming, target.open('xb') as outgoing:
+                shutil.copyfileobj(incoming, outgoing, 1 << 20)
+        inventory[name] = identity(target)
+    # AzerothCore reads about 100 tables; a folder with a handful is not a server's.
+    require(tables >= 60 and (data / 'dbc/Map.dbc').is_file(), f'the dbc folder is incomplete ({tables} tables)')
+    digest = hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
+    return inventory, dict(kind='folder', files=len(inventory), inventorySha256=digest)
+
+
+def extract_dbc(archive: Path, data: Path) -> tuple[dict, dict]:
+    """The dbc folder of the official v20.0 archive (already checked by its hash)."""
+    inventory = {}
+    with zipfile.ZipFile(archive) as terrain:
+        for member in terrain.infolist():
+            parts = PurePosixPath(member.filename).parts
+            if not parts or parts[0] != 'dbc' or member.is_dir():
+                continue
+            name = safe_member(member.filename)
+            require(member.file_size <= 1 << 30, f'{name}: member too large')
+            target = data / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with terrain.open(member) as incoming, target.open('xb') as outgoing:
+                shutil.copyfileobj(incoming, outgoing, 1 << 20)
+            inventory[name] = identity(target)
+    require('dbc/Map.dbc' in inventory, 'the archive has no dbc folder')
+    return inventory, dict(kind='azerothcore-client-data-v20.0', files=len(inventory))
+
+
+def compose_world(store: Path, selection, *, terrain_dir: Path | None = None, terrain_zip: Path | None = None,
+                  link: bool = False, source_kind: str = 'prepared-world-data', dbc: str = 'snapshot',
+                  dbc_dir: Path | None = None, source: dict | None = None) -> dict:
+    """Publish a new world data generation: terrain, plus the DBC tables the server reads.
+
+    dbc: 'snapshot' (the server content's own archive), 'folder' or 'client' (dbc_dir), 'official-v20' (the archive)."""
     require((terrain_dir is None) != (terrain_zip is None), 'choose one terrain source')
-    require(source_kind in ('prepared-world-data', 'esteria-map-pack'), 'unknown terrain source kind')
-    revision = server_lock()['sources']['server']['commit']
+    require(source_kind in ('prepared-world-data', 'esteria-map-pack', 'data-folder', 'refreshed'), 'unknown terrain source kind')
+    require(dbc in recipes.DBC_SOURCES and (dbc in ('folder', 'client')) == (dbc_dir is not None), 'choose one DBC source')
+    require(dbc != 'official-v20' or terrain_zip is not None, "the official DBC tables come with the official archive")
     for name in ('staging', 'generations'):
         (store / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     staging = store / 'staging' / uuid.uuid4().hex
@@ -457,24 +743,32 @@ def compose_world(store: Path, *, terrain_dir: Path | None = None, terrain_zip: 
     started = time.monotonic()
     progress = lambda files, size: emit(event='progress', phase='terrain', files=files, bytes=size)
     try:
-        emit(event='phase', phase='dbc-snapshot')
-        dbc, snapshot = install_dbc_snapshot(data)
+        emit(event='phase', phase='dbc-tables')
+        if dbc == 'snapshot':
+            tables, snapshot = install_dbc_snapshot(data)
+        elif dbc == 'official-v20':
+            tables, snapshot = {}, None  # after the archive itself was checked, below
+        else:
+            tables, snapshot = copy_dbc(dbc_dir, data, link=link)
         emit(event='phase', phase='terrain')
         if terrain_dir is not None:
             terrain = copy_terrain(terrain_dir, data, progress, link=link)
-            source = dict(kind=source_kind, path=str(terrain_dir))
+            source = source or dict(kind=source_kind, path=str(terrain_dir))
         else:
             terrain, archive_identity = extract_terrain(terrain_zip, data, progress)
             source = dict(kind='azerothcore-client-data-v20.0', archive=archive_identity)
+            if dbc == 'official-v20':
+                tables, snapshot = extract_dbc(terrain_zip, data)
         terrain_digest = hashlib.sha256(json.dumps(terrain, sort_keys=True).encode()).hexdigest()
-        inputs = dict(formatVersion=1, profile='esteria-custom', serverRevision=revision, dbcSnapshot=snapshot,
+        inputs = dict(formatVersion=1, profile=selection.recipe.id, serverRevision=selection.revision, dbcSnapshot=snapshot,
+                      dbcSource=dbc,
                       terrain=dict(source=source, files=len(terrain), bytes=sum(r['bytes'] for r in terrain.values()),
                                    inventorySha256=terrain_digest),
                       formats=dict(maps='MAPS9/build12340', vmaps='VMAP_4.8', mmaps=MMAP_VERSION))
         key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
         uncovered = maps_without_terrain(data / 'dbc' / 'Map.dbc', terrain)
         receipt = dict(formatVersion=1, scope=SCOPE + '-world-data', generation=key, inputs=inputs,
-                       dbcFiles=dbc, terrainFiles=len(terrain), serverMaps=uncovered['serverMaps'],
+                       dbcFiles=tables, terrainFiles=len(terrain), serverMaps=uncovered['serverMaps'],
                        serverMapsWithoutTerrain=uncovered['withoutTerrain'], worldQualified=False, gameplayQualified=False,
                        seconds=round(time.monotonic() - started, 1))
         (staging / 'terrain-inventory.json').write_text(json.dumps(terrain, sort_keys=True) + '\n')
@@ -484,14 +778,37 @@ def compose_world(store: Path, *, terrain_dir: Path | None = None, terrain_zip: 
             shutil.rmtree(staging)
         else:
             os.rename(staging, final)
-        link = store / ('.current-' + uuid.uuid4().hex)
-        os.symlink('generations/' + key, link)
-        os.replace(link, store / 'current')
+        pointer = store / ('.current-' + uuid.uuid4().hex)
+        os.symlink('generations/' + key, pointer)
+        os.replace(pointer, store / 'current')
         db.sync_directory(store)
         return receipt
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+
+
+def refresh_world(store: Path, selection) -> dict:
+    """The current world data for the server revision the profile runs now.
+
+    A server update brings its own DBC snapshot and wants world data composed for it; the terrain is
+    the same files, linked from the generation that has them. Nothing happens when it already fits."""
+    current = store / 'current'
+    require(current.is_symlink(), 'no world data is installed yet')
+    generation = store / os.readlink(current)
+    receipt = json.loads((generation / 'receipt.json').read_text())
+    inputs = receipt['inputs']
+    require(inputs['profile'] == selection.recipe.id, 'the installed world data belongs to another server recipe')
+    if inputs['serverRevision'] == selection.revision:
+        return receipt | dict(operation='current')
+    kind = inputs.get('dbcSource', 'snapshot')
+    fresh = compose_world(store, selection, terrain_dir=generation / 'data', link=True, source_kind='refreshed',
+                          source=inputs['terrain']['source'], dbc='snapshot' if kind == 'snapshot' else 'folder',
+                          dbc_dir=None if kind == 'snapshot' else generation / 'data/dbc')
+    if generation.name != fresh['generation']:
+        # Its terrain lives on through the links; only the old DBC tables and records go.
+        shutil.rmtree(generation, ignore_errors=True)
+    return fresh | dict(operation='refreshed')
 
 
 def map_ids(path: Path) -> list[int]:
@@ -520,19 +837,19 @@ def maps_without_terrain(map_dbc: Path, terrain: dict) -> dict:
     return dict(serverMaps=len(server), withoutTerrain=[value for value in server if value not in covered][:512])
 
 
-def verify_world(generation: Path, name: str | None = None) -> dict:
+def verify_world(generation: Path, selection, name: str | None = None) -> dict:
     """The published world data, checked before the servers read it.
 
     The app mounts the generation directory under a fixed name, so it passes the generation's own name,
     which the receipt must carry; without one the directory name is used.
     """
     name = generation.name if name is None else name
-    require(re.fullmatch('[0-9a-f]{64}', name) is not None, 'Esteria world data generation name required')
+    require(re.fullmatch('[0-9a-f]{64}', name) is not None, 'world data generation name required')
     receipt = json.loads((generation / 'receipt.json').read_text())
     require(receipt.get('scope') == SCOPE + '-world-data' and receipt.get('generation') == name,
-            'unexpected Esteria world data receipt')
-    require(receipt['inputs']['serverRevision'] == server_lock()['sources']['server']['commit'],
-            'world data was composed for another Esteria server revision')
+            'unexpected world data receipt')
+    require(receipt['inputs']['serverRevision'] == selection.revision,
+            'the world data was composed for another server revision')
     for name, row in receipt['dbcFiles'].items():
         path = generation / 'data' / name
         require(path.is_file() and path.stat().st_size == row['bytes'], f'{name} changed')
@@ -582,18 +899,26 @@ class Server:
         return code
 
 
-def run_servers(state: Path, data: Path, timeout: float, world_generation: str | None = None,
+def run_servers(state: Path, data: Path, timeout: float, selection, world_generation: str | None = None,
                 settings: Path | None = None) -> int:
     """Start authserver, then worldserver; report readiness; stop both on 'shutdown' or EOF."""
-    revision = bind_esteria_revision()
+    check_programs(selection)
+    revision = bind_revision(selection.revision)
+    prepared = database_receipt(state)
+    require(prepared is not None and prepared['serverRevision'] == revision, 'the database is prepared for another server revision')
+    undo = backup.guard(state)
+    require(undo is None or undo['phase'] == 'complete', 'an interrupted database step must be undone first')
     generation = data.parent
-    world = verify_world(generation, world_generation)
-    # Every start renders the configuration from the installed templates and Esteria's values, so it
+    world = verify_world(generation, selection, world_generation)
+    # Every start renders the configuration from the installed templates and the recipe's values, so it
     # matches these programs; the owner's server settings then apply on top, to the worldserver only.
-    configure(state, data)
+    configure(state, data, selection)
+    password = db.read_secret(state / 'accounts/database-secret')
     environment = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'AC_DISABLE_INTERACTIVE': '1',
-                   'AC_CLOSE_IDLE_CONNECTIONS': '0', 'MYSQL_TEST_LOGIN_FILE': os.devnull,
-                   'AC_MANASTORM_NATIVE_DBCPATH': str(CONTENT / 'data/server/manastorm/Manastorm.dbc')}
+                   'AC_CLOSE_IDLE_CONNECTIONS': '0', 'MYSQL_TEST_LOGIN_FILE': os.devnull}
+    for key, text in selection.recipe.environment.items():
+        environment[key] = selection.recipe.expand(text, content=CONTENT, data=data, state=state,
+                                                   database_info=lambda database: database_info(password, database).strip('"'))
     owner, applied, refused = owner_settings(settings, state / 'config', environment)
     # Names only, never values: the support bundle keeps this log.
     emit(event='phase', phase='world-settings', applied=len(applied), keys=applied[:world_settings.MAX_REPORTED],
@@ -614,6 +939,9 @@ def run_servers(state: Path, data: Path, timeout: float, world_generation: str |
                     if not line or line.strip() == 'shutdown':
                         emit(event='stopping', reason='requested-during-startup')
                         return 3
+        # The servers run on this database, so the copy from before its last update is no longer needed.
+        if backup.guard_discard(state):
+            emit(event='phase', phase='undo-copy-removed')
         emit(event='ready', serverRevision=revision, worldGeneration=world['generation'], worldSettingsApplied=len(applied))
         while all(server.alive() for server in servers):
             if selector.select(1.0):
@@ -634,40 +962,87 @@ def run_servers(state: Path, data: Path, timeout: float, world_generation: str |
         selector.close()
 
 
+def guard_command(state: Path, action: str, operation: str | None, target: str | None) -> dict:
+    """The undo copy around an update or a restore; MySQL must be stopped."""
+    if action == 'begin':
+        require(operation in ('update', 'restore') and re.fullmatch('[0-9a-f]{40}', target or ''), 'name the protected step and its server revision')
+        emit(event='phase', phase='undo-copy')
+        record = backup.guard_begin(state, operation=operation, target=target,
+                                    progress=lambda copied, total: emit(event='progress', phase='undo-copy', bytes=copied, total=total))
+        return dict(phase=record['phase'], bytes=record['bytes'])
+    if action == 'rollback':
+        emit(event='phase', phase='undo')
+        record = backup.guard_rollback(state)
+        return dict(phase='undone', operation=record['operation'], target=record['target'])
+    if action == 'finish':
+        backup.guard_finish(state)
+        return dict(phase='complete')
+    record = backup.guard(state)
+    return dict(phase='none') if record is None else {key: record[key] for key in ('phase', 'operation', 'target')}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    database = commands.add_parser('database'); database.add_argument('--state', type=Path, required=True)
-    database.add_argument('--socket', type=Path); database.add_argument('--timeout', type=float, default=7200)
-    database.add_argument('--mysql-version', required=True)
-    world = commands.add_parser('world'); world.add_argument('--store', type=Path, required=True)
+
+    def command(name, help_text, *, recipe=True, mysql=False):
+        added = commands.add_parser(name, help=help_text)
+        if recipe:
+            added.add_argument('--recipe', type=Path, required=True, help="the active profile's recipe and server revision")
+        if mysql:
+            added.add_argument('--state', type=Path, required=True); added.add_argument('--socket', type=Path)
+            added.add_argument('--mysql-version', required=True); added.add_argument('--timeout', type=float, default=10800)
+        return added
+    command('database', 'first setup, or the update to the profile\'s server revision', mysql=True)
+    saved = command('backup', 'dump the accounts and characters', recipe=False, mysql=True)
+    saved.add_argument('--reason', choices=('manual',), default='manual')
+    restored = command('restore', 'bring back a backup', mysql=True); restored.add_argument('--backup', required=True)
+    guarded = command('guard', 'the undo copy around a risky step (MySQL stopped)', recipe=False)
+    guarded.add_argument('--state', type=Path, required=True); guarded.add_argument('--action', required=True, choices=('begin', 'rollback', 'finish', 'status'))
+    guarded.add_argument('--operation'); guarded.add_argument('--target')
+    world = command('world', 'publish world data'); world.add_argument('--store', type=Path, required=True)
     source = world.add_mutually_exclusive_group(required=True)
     source.add_argument('--terrain-dir', type=Path); source.add_argument('--terrain-zip', type=Path)
+    source.add_argument('--refresh', action='store_true', help='compose the installed terrain again for this server revision')
     world.add_argument('--link', action='store_true', help="hard-link this profile's own map pack instead of copying")
-    configured = commands.add_parser('configure'); configured.add_argument('--state', type=Path, required=True)
+    world.add_argument('--dbc', choices=recipes.DBC_SOURCES, default='snapshot'); world.add_argument('--dbc-dir', type=Path)
+    world.add_argument('--data-folder', action='store_true', help='the terrain is a data folder the owner chose')
+    configured = command('configure', 'write the configuration files'); configured.add_argument('--state', type=Path, required=True)
     configured.add_argument('--data', type=Path, required=True)
     configured.add_argument('--overrides', type=Path, help='JSON object of worldserver values written into the file')
-    servers = commands.add_parser('run'); servers.add_argument('--state', type=Path, required=True)
+    servers = command('run', 'run both servers until told to stop'); servers.add_argument('--state', type=Path, required=True)
     servers.add_argument('--data', type=Path, required=True); servers.add_argument('--timeout', type=float, default=600)
     servers.add_argument('--world-generation', help="the world data generation's own name, when it is mounted under another")
     servers.add_argument('--world-settings', type=Path, help=f"the owner's server settings ({SETTINGS_NAME}) for this start")
     args = parser.parse_args()
     try:
+        selection = recipes.Selection.load(args.recipe) if getattr(args, 'recipe', None) else None
+        require(selection is None or selection.recipe.engine == 'azerothcore', 'this recipe is not run by this helper')
         if args.command == 'database':
-            emit(event='done', result=setup_database(args.state, args.socket, args.mysql_version, args.timeout))
+            emit(event='done', result=setup_database(args.state, args.socket, args.mysql_version, args.timeout, selection))
+        elif args.command == 'backup':
+            emit(event='done', result=backup_database(args.state, args.socket, args.mysql_version, args.reason))
+        elif args.command == 'restore':
+            emit(event='done', result=restore_backup(args.state, args.socket, args.mysql_version, args.timeout, selection, args.backup))
+        elif args.command == 'guard':
+            emit(event='done', result=guard_command(args.state, args.action, args.operation, args.target))
         elif args.command == 'world':
-            emit(event='done', result=compose_world(args.store, terrain_dir=args.terrain_dir, terrain_zip=args.terrain_zip,
-                                                    link=args.link, source_kind='esteria-map-pack' if args.link else 'prepared-world-data'))
+            if args.refresh:
+                emit(event='done', result=refresh_world(args.store, selection))
+            else:
+                kind = 'esteria-map-pack' if args.link else 'data-folder' if args.data_folder else 'prepared-world-data'
+                emit(event='done', result=compose_world(args.store, selection, terrain_dir=args.terrain_dir, terrain_zip=args.terrain_zip,
+                                                        link=args.link, source_kind=kind, dbc=args.dbc, dbc_dir=args.dbc_dir))
         elif args.command == 'configure':
             overrides = json.loads(args.overrides.read_text()) if args.overrides else {}
             require(isinstance(overrides, dict) and all(re.fullmatch('[A-Za-z0-9_.]{1,128}', k) for k in overrides),
                     'owner settings must be a flat object of configuration keys')
-            emit(event='done', result=configure(args.state, args.data, overrides))
+            emit(event='done', result=configure(args.state, args.data, selection, overrides))
         else:
-            return run_servers(args.state, args.data, args.timeout, args.world_generation, args.world_settings)
+            return run_servers(args.state, args.data, args.timeout, selection, args.world_generation, args.world_settings)
         return 0
-    except (Failure, db.BootstrapError, OSError, ValueError, KeyError, zipfile.BadZipFile, tarfile.TarError,
-            subprocess.SubprocessError, json.JSONDecodeError) as error:
+    except (Failure, backup.BackupError, db.BootstrapError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, tarfile.TarError,
+            subprocess.SubprocessError) as error:
         emit(event='failed', reason=type(error).__name__, detail=str(error)[:2000])
         return 1
 

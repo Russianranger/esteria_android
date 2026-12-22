@@ -1,0 +1,34 @@
+{
+  "formatVersion": 1,
+  "scope": "azerrothmulti-server-recipe",
+  "id": "esteria-custom",
+  "label": "Esteria custom",
+  "summary": "EsteriaWoW custom fork with the Esteria client, 1000 quest slots",
+  "engine": "azerothcore",
+  "source": {"repository": "Russianranger/EsteriaWoW", "commit": ""},
+  "programs": {"from": "bundle", "kit": "esteria"},
+  "content": {"from": "bundle"},
+  "compatibility": {"clientBuild": 12340, "questLogSlots": 1000, "containerSlots": 254},
+  "clients": {"kinds": ["own"], "default": "own"},
+  "world": {"dbc": ["snapshot"], "terrain": ["client", "stock-profile", "official-v20"]},
+  "database": {"collation": "utf8mb4_general_ci"},
+  "configuration": {
+    "worldserver.conf": {
+      "Eluna.Enabled": "1",
+      "Eluna.ScriptPath": "\"{content}/lua_scripts\""
+    },
+    "modules/playerbots.conf": {
+      "PlayerbotsDatabaseInfo": "{db:acore_playerbots}",
+      "AiPlayerbot.RandomBotAutologin": "0",
+      "AiPlayerbot.MinRandomBots": "0",
+      "AiPlayerbot.MaxRandomBots": "0",
+      "AiPlayerbot.RandomBotAccountCount": "0",
+      "AiPlayerbot.CommandServerPort": "0",
+      "AiPlayerbot.RandomBotMaps": "\"65535\""
+    },
+    "environment": {
+      "AC_MANASTORM_NATIVE_DBCPATH": "{content}/data/server/manastorm/Manastorm.dbc"
+    }
+  },
+  "notes": ["The app's bundle pins the exact commit; a build on the device must be the same one."]
+}

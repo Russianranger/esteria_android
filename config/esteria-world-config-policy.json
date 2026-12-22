@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "scope": "esteria-world-config-overrides-policy",
-  "profile": "esteria-custom",
+  "profile": "azerothcore",
   "maxOverrides": 256,
   "maxValueLength": 255,
   "filePattern": "^(worldserver\\.conf|modules/[A-Za-z0-9_.-]{1,96}\\.conf)$",
@@ -11,7 +11,7 @@
     "LoginDatabaseInfo", "WorldDatabaseInfo", "CharacterDatabaseInfo", "PlayerbotsDatabaseInfo",
     "Updates.EnableDatabases", "Playerbots.Updates.EnableDatabases",
     "Console.Enable", "Ra.Enable", "SOAP.Enabled", "Network.Threads", "Wintergrasp.DeferShutdownTimer",
-    "Eluna.Enabled", "Eluna.ScriptPath", "MaxCoreStuckTime", "CloseIdleConnections", "DisableInteractive",
+    "Eluna.Enabled", "Eluna.ScriptPath", "ALE.Enabled", "ALE.ScriptPath", "MaxCoreStuckTime", "CloseIdleConnections", "DisableInteractive",
     "AiPlayerbot.CommandServerPort"
   ],
   "protectedPatterns": [

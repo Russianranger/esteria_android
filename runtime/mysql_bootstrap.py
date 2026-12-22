@@ -578,7 +578,8 @@ def initialize(mysqld: Path, mysql: Path, state: Path, expected_version: str) ->
     with os.fdopen(fd, 'w') as stream:
         stream.write('[mysqld]\nskip-networking\nmysqlx=OFF\nsecure-file-priv=NULL\n'
                      f'datadir={_cnf_path(stage)}\nsocket={_cnf_path(socket)}\npid-file={_cnf_path(pid_file)}\n'
-                     'innodb-buffer-pool-size=128M\nperformance-schema=OFF\ngeneral-log=OFF\nslow-query-log=OFF\n')
+                     'innodb-buffer-pool-size=128M\nperformance-schema=OFF\ngeneral-log=OFF\nslow-query-log=OFF\n'
+                     'disable-log-bin\n')
     command = [str(mysqld), f'--defaults-file={config}']
     if os.geteuid() == 0:
         command.append('--user=root')

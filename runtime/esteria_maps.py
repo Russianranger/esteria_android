@@ -721,7 +721,7 @@ def helper_identity():
 
 
 def generate(store, game, generation, tools, selection, navigation, navigation_sha256, locale, *, threads=2,
-             stock=None, cancelled=lambda: False):
+             stock=None, dbc=False, cancelled=lambda: False):
     require(locale in order.LOCALES, 'explicit extraction locale required')
     require(threads in (1, 2), 'one or two navigation workers required')
     store, game, tools = storage.canonical(store, create=True), storage.canonical(game), storage.canonical(tools)
@@ -740,6 +740,8 @@ def generate(store, game, generation, tools, selection, navigation, navigation_s
                       importMetadata=storage.imported(game, generation), terrainToolSelectionSha256=tool_selection,
                       navigationGenerator=generator_identity, navigationServerRevision=NAVIGATION_SERVER_REVISION,
                       navigationConfig=NAVIGATION_CONFIG, helpers=helper_identity())
+        if dbc:
+            inputs['dbc'] = True  # the client's own DBC tables too, for a server that reads the client's
         key = hashlib.sha256(storage.encoded(inputs)).hexdigest()
         generations = storage.canonical(store / 'generations', create=True)
         destination = generations / key
@@ -816,7 +818,7 @@ def generate(store, game, generation, tools, selection, navigation, navigation_s
         report('map-pack-assembly')
         final = work / ('final-' + uuid.uuid4().hex); final.mkdir(mode=0o700)
         data = final / 'data'; data.mkdir(mode=0o700)
-        for base, names in ((maps, ('maps', 'Cameras')), (vmaps, ('vmaps',)), (nav, ('mmaps',))):
+        for base, names in ((maps, ('maps', 'Cameras') + (('dbc',) if dbc else ())), (vmaps, ('vmaps',)), (nav, ('mmaps',))):
             for name in names:
                 require((base / name).is_dir(), 'map pack phase has no ' + name)
                 gen.clone(base / name, data / name)
@@ -902,6 +904,7 @@ def main():
     parser.add_argument('--locale', required=True)
     parser.add_argument('--threads', type=int, default=2, choices=(1, 2))
     parser.add_argument('--android-low-memory', action='store_true')
+    parser.add_argument('--with-dbc', action='store_true', help="keep the client's DBC tables in the pack, for a server without its own")
     args = parser.parse_args()
     try:
         def run():
@@ -913,7 +916,7 @@ def main():
                 except (OSError, ValueError) as unusable:
                     emit(event='phase', phase='stock-world-not-comparable', detail=str(unusable)[:300])
             return generate(args.store, args.game, args.generation, args.tools, selection, args.navigation,
-                            args.navigation_sha256, args.locale, threads=args.threads, stock=stock)
+                            args.navigation_sha256, args.locale, threads=args.threads, stock=stock, dbc=args.with_dbc)
         if args.android_low_memory:
             with world_io.android_policy(progress=report):
                 receipt = run()

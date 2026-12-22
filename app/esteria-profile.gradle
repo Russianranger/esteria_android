@@ -5,7 +5,7 @@
 def esteriaHelpers = ['esteria_server.py', 'mysql_bootstrap.py', 'provision_local_realm.py', 'provision_local_account.py',
     'owned_process_group.py', 'esteria_maps.py', 'server_data_generation.py', 'server_data_preflight.py',
     'shader_generation.py', 'extractor_order.py', 'world_io.py', 'esteria_shaders.py', 'stock_content_inspection.py',
-    'stock_shader_translate.py', 'world_config_overrides.py']
+    'stock_shader_translate.py', 'world_config_overrides.py', 'server_backup.py', 'server_recipe.py']
 def esteriaHelperInputs = esteriaHelpers.collectEntries { name -> [(name): rootProject.file('runtime/' + name)] }
 // The Esteria profile's server settings policy, read by the app and enforced again by esteria_server.py.
 esteriaHelperInputs['world-config-policy.json'] = rootProject.file('config/esteria-world-config-policy.json')

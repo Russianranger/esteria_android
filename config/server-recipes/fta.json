@@ -1,0 +1,25 @@
+{
+  "formatVersion": 1,
+  "scope": "azerrothmulti-server-recipe",
+  "id": "fta",
+  "label": "From the Ashes",
+  "summary": "Custom AzerothCore server with NPC bots and FTA's own client, 25 quest slots",
+  "engine": "azerothcore",
+  "source": {"repository": "Russianranger/fta_server_android", "commit": "c514f1f007b79adf47fdfa9ffd83063ff679244e"},
+  "programs": {"from": "build", "kit": "fta"},
+  "content": {"from": "source", "include": ["data/sql", "lua_scripts"]},
+  "compatibility": {"clientBuild": 12340, "questLogSlots": 25, "containerSlots": 36},
+  "clients": {"kinds": ["windows", "own"], "default": "windows"},
+  "world": {"dbc": ["folder", "client"], "terrain": ["folder", "client"]},
+  "database": {"collation": "utf8mb4_unicode_ci"},
+  "configuration": {
+    "modules/mod_ale.conf": {
+      "ALE.Enabled": "true",
+      "ALE.ScriptPath": "\"{content}/lua_scripts\""
+    }
+  },
+  "notes": [
+    "The database seed brings its own accounts (ADMIN, AHBOT, BILLY, BILLY2) and characters; the app adds one account of its own and leaves these alone, because server functions use them.",
+    "NPC bots and the auction house are set for a desktop server; the app starts them lower and Server settings raises them."
+  ]
+}

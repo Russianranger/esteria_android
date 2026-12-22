@@ -12,6 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
 import esteria_server as helper  # noqa: E402
+import server_recipe as recipes  # noqa: E402
+
+REVISION = 'c' * 40
 
 
 def write(root, name, data):
@@ -52,6 +55,7 @@ class EsteriaServerHelperTests(unittest.TestCase):
         write(self.content, 'data/server/esteria-dbc-20261117.tar.gz', payload.getvalue())
         write(self.content, 'data/server/manifest.json', json.dumps(dict(schema=1, snapshot='2026-11-17', mmap_version=20,
               dbc_archive='esteria-dbc-20261117.tar.gz', sha256=hashlib.sha256(payload.getvalue()).hexdigest(), files=files)))
+        self.selection = recipes.Selection(recipes.repository_recipe('esteria-custom'), REVISION)
         self.patches = [unittest.mock.patch.object(helper, 'PROGRAMS', self.programs),
                         unittest.mock.patch.object(helper, 'CONTENT', self.content)]
         for patch in self.patches:
@@ -72,7 +76,7 @@ class EsteriaServerHelperTests(unittest.TestCase):
 
     def test_world_is_terrain_plus_the_esteria_dbc_snapshot(self):
         store = self.root / 'world'
-        receipt = helper.compose_world(store, terrain_dir=self.terrain)
+        receipt = helper.compose_world(store, self.selection, terrain_dir=self.terrain)
         current = (store / 'current').resolve()
         self.assertEqual(current.name, receipt['generation'])
         self.assertEqual((current / 'data/dbc/Spell.dbc').read_bytes(), b'WDBC' + b'\x01' * 16)
@@ -82,37 +86,37 @@ class EsteriaServerHelperTests(unittest.TestCase):
         self.assertEqual((receipt['serverMaps'], receipt['serverMapsWithoutTerrain']), (3, [1, 1171]))
         self.assertEqual(receipt['inputs']['terrain']['source']['kind'], 'prepared-world-data')
         self.assertEqual((self.terrain / 'maps/0003238.map').stat().st_nlink, 1)  # copied, not linked
-        self.assertEqual(helper.verify_world(current)['generation'], receipt['generation'])
+        self.assertEqual(helper.verify_world(current, self.selection)['generation'], receipt['generation'])
         (self.terrain / 'maps/0003238.map').read_bytes()  # source untouched
-        again = helper.compose_world(store, terrain_dir=self.terrain)
+        again = helper.compose_world(store, self.selection, terrain_dir=self.terrain)
         self.assertEqual(again['generation'], receipt['generation'])
         (current / 'data/maps/0003238.map').write_bytes(map_header() + b'extra')
         with self.assertRaisesRegex(helper.Failure, 'changed'):
-            helper.verify_world(current)
+            helper.verify_world(current, self.selection)
 
     def test_an_own_map_pack_is_linked_and_still_checked(self):
         store = self.root / 'world'
-        receipt = helper.compose_world(store, terrain_dir=self.terrain, link=True, source_kind='esteria-map-pack')
+        receipt = helper.compose_world(store, self.selection, terrain_dir=self.terrain, link=True, source_kind='esteria-map-pack')
         current = (store / 'current').resolve()
         self.assertEqual(receipt['inputs']['terrain']['source']['kind'], 'esteria-map-pack')
         self.assertTrue(os.path.samefile(current / 'data/maps/0003238.map', self.terrain / 'maps/0003238.map'))
-        self.assertEqual(helper.verify_world(current)['generation'], receipt['generation'])
+        self.assertEqual(helper.verify_world(current, self.selection)['generation'], receipt['generation'])
         # The app mounts the generation as /esteria-data and passes its own name.
         mounted = self.root / 'esteria-data'; mounted.symlink_to(current, target_is_directory=True)
-        self.assertEqual(helper.verify_world(mounted, receipt['generation'])['generation'], receipt['generation'])
+        self.assertEqual(helper.verify_world(mounted, self.selection, receipt['generation'])['generation'], receipt['generation'])
         with self.assertRaisesRegex(helper.Failure, 'generation name required'):
-            helper.verify_world(mounted)
-        with self.assertRaisesRegex(helper.Failure, 'unexpected Esteria world data receipt'):
-            helper.verify_world(mounted, 'e' * 64)
+            helper.verify_world(mounted, self.selection)
+        with self.assertRaisesRegex(helper.Failure, 'unexpected world data receipt'):
+            helper.verify_world(mounted, self.selection, 'e' * 64)
         write(self.terrain, 'mmaps/0003239.mmtile', mmtile_header(19))
         with self.assertRaisesRegex(helper.Failure, 'mmap version 20'):
-            helper.compose_world(self.root / 'other-world', terrain_dir=self.terrain, link=True, source_kind='esteria-map-pack')
+            helper.compose_world(self.root / 'other-world', self.selection, terrain_dir=self.terrain, link=True, source_kind='esteria-map-pack')
 
     def test_wrong_terrain_formats_are_refused_before_publishing(self):
         write(self.terrain, 'mmaps/0003239.mmtile', mmtile_header(19))
         store = self.root / 'world'
         with self.assertRaisesRegex(helper.Failure, 'mmap version 20'):
-            helper.compose_world(store, terrain_dir=self.terrain)
+            helper.compose_world(store, self.selection, terrain_dir=self.terrain)
         self.assertFalse((store / 'current').exists())
         self.assertEqual(list((store / 'staging').iterdir()), [])
 
@@ -121,13 +125,13 @@ class EsteriaServerHelperTests(unittest.TestCase):
         with zipfile.ZipFile(archive, 'w') as terrain:
             terrain.writestr('maps/0003238.map', map_header())
         with self.assertRaisesRegex(helper.Failure, 'official AzerothCore client-data v20.0'):
-            helper.compose_world(self.root / 'world', terrain_zip=archive)
+            helper.compose_world(self.root / 'world', self.selection, terrain_zip=archive)
 
     def test_configuration_is_private_and_uses_the_local_endpoints(self):
         state = self.root / 'state'
         write(state, 'accounts/database-secret', 'ab' * 32 + '\n')
         os.chmod(state / 'accounts/database-secret', 0o600)
-        written = helper.configure(state, Path('/esteria-data/data'), {'Rate.XP.Kill': 2})
+        written = helper.configure(state, Path('/esteria-data/data'), self.selection, {'Rate.XP.Kill': 2})
         world = (state / 'config/worldserver.conf').read_text()
         self.assertIn('DataDir = "/esteria-data/data"', world)
         self.assertIn('Updates.EnableDatabases = 0', world)
@@ -156,7 +160,7 @@ class EsteriaServerHelperTests(unittest.TestCase):
     def test_module_listeners_stay_on_this_device_and_stale_files_go(self):
         state = self.configured_state()
         write(state, 'config/modules/removed_module.conf', 'Removed.Enable = 1\n')
-        written = helper.configure(state, Path('/esteria-data/data'))
+        written = helper.configure(state, Path('/esteria-data/data'), self.selection)
         plex = (state / 'config/modules/mod_azeroth_plex.conf').read_text()
         self.assertIn('AzerothPlex.BindAddress = "127.0.0.1"', plex)
         self.assertNotIn('0.0.0.0', plex)
@@ -167,18 +171,25 @@ class EsteriaServerHelperTests(unittest.TestCase):
         self.assertIn('modules/classless_wildcard.conf', written)
         # Every start renders again; files whose text is unchanged are not replaced.
         before = {name: (state / 'config' / name).stat().st_ino for name in written}
-        self.assertEqual(helper.configure(state, Path('/esteria-data/data')), written)
+        self.assertEqual(helper.configure(state, Path('/esteria-data/data'), self.selection), written)
         self.assertEqual({name: (state / 'config' / name).stat().st_ino for name in written}, before)
 
     def test_every_value_configure_writes_is_managed_or_left_to_the_owner(self):
         policy = helper.world_settings.Policy.load(helper.policy_path())
         self.assertEqual(helper.policy_path(), Path(helper.__file__).resolve().parents[1] / 'config/esteria-world-config-policy.json')
         logs, data = self.root / 'logs', Path('/esteria-data/data')
-        written = set(helper.world_settings_for(self.root, data, logs, 'ab' * 32))
-        written |= set(helper.module_settings_for('playerbots.conf.dist', 'AiPlayerbot.Enabled = 1\n', 'ab' * 32))
-        listeners = helper.module_settings_for('any.conf.dist', 'AzerothPlex.BindAddress = 0.0.0.0\nAzerothPlex.Port = 8086\n'
+        written = set(helper.world_settings_for(self.selection, 'Eluna.ScriptPath = "x"\n', self.root, data, logs, 'ab' * 32))
+        written |= set(helper.module_settings_for(self.selection, 'playerbots.conf.dist', 'AiPlayerbot.Enabled = 1\n', self.root, data, 'ab' * 32))
+        for name in ('fta', 'azerothcore'):
+            other = recipes.Selection(recipes.repository_recipe(name), REVISION)
+            written |= set(helper.world_settings_for(other, 'ALE.ScriptPath = "x"\nEluna.ScriptPath = "x"\n', self.root, data, logs, 'ab' * 32))
+            for file in other.recipe.settings:
+                self.assertTrue(set(helper.recipe_settings(other, file, state=self.root, data=data, password='ab' * 32)) <= written | {
+                    'ALE.Enabled', 'ALE.ScriptPath'})
+        written |= {'ALE.Enabled', 'ALE.ScriptPath'}
+        listeners = helper.module_settings_for(self.selection, 'any.conf.dist', 'AzerothPlex.BindAddress = 0.0.0.0\nAzerothPlex.Port = 8086\n'
                                                'Battlemon.Sidecar.Bind = 0.0.0.0\n  LauncherApi.Bind = "127.0.0.1"\n'
-                                               '#Commented.Bind = 0.0.0.0\nSome.KeyBinding = 1\n', 'ab' * 32)
+                                               '#Commented.Bind = 0.0.0.0\nSome.KeyBinding = 1\n', self.root, data, 'ab' * 32)
         self.assertEqual(listeners, {'AzerothPlex.BindAddress': '"127.0.0.1"', 'Battlemon.Sidecar.Bind': '"127.0.0.1"',
                                      'LauncherApi.Bind': '"127.0.0.1"'})
         written |= set(listeners)
@@ -200,7 +211,7 @@ class EsteriaServerHelperTests(unittest.TestCase):
 
     def test_owner_settings_reach_only_keys_the_files_define(self):
         state = self.configured_state()
-        helper.configure(state, Path('/esteria-data/data'))
+        helper.configure(state, Path('/esteria-data/data'), self.selection)
         document = state / helper.SETTINGS_NAME
         document.write_text(json.dumps(dict(formatVersion=1, scope='esteria-world-config-overrides', settings=[
             dict(file='worldserver.conf', key='Rate.XP.Kill', value='3'),
@@ -225,13 +236,97 @@ class EsteriaServerHelperTests(unittest.TestCase):
         document.write_text('not json')
         self.assertEqual(helper.owner_settings(document, state / 'config', reserved), ({}, [], ['document']))
 
-    def test_run_takes_the_settings_document(self):
+    def test_run_takes_the_recipe_and_the_settings_document(self):
         calls = []
+        selection = write(self.root, 'state/server-recipe.json', json.dumps(dict(
+            formatVersion=1, scope=recipes.SELECTION_SCOPE, serverRevision=REVISION, recipe=self.selection.recipe.document)))
         with unittest.mock.patch.object(helper, 'run_servers', lambda *args: calls.append(args) or 0), \
-                unittest.mock.patch.object(sys, 'argv', ['esteria_server.py', 'run', '--state', '/work/state', '--data',
+                unittest.mock.patch.object(sys, 'argv', ['esteria_server.py', 'run', '--recipe', str(selection), '--state', '/work/state', '--data',
                                                          '/esteria-data/data', '--world-settings', '/work/state/world-overrides.json']):
             self.assertEqual(helper.main(), 0)
-        self.assertEqual(calls, [(Path('/work/state'), Path('/esteria-data/data'), 600, None, Path('/work/state/world-overrides.json'))])
+        (state, data, timeout, chosen, generation, settings), = calls
+        self.assertEqual((state, data, timeout, generation, settings), (Path('/work/state'), Path('/esteria-data/data'), 600, None,
+                                                                         Path('/work/state/world-overrides.json')))
+        self.assertEqual((chosen.revision, chosen.recipe.id), (REVISION, 'esteria-custom'))
+
+    def test_programs_must_be_the_revision_and_quest_capacity_of_the_profile(self):
+        helper.check_programs(self.selection)
+        with self.assertRaisesRegex(helper.Failure, 'another revision'):
+            helper.check_programs(recipes.Selection(self.selection.recipe, 'd' * 40))
+        with self.assertRaisesRegex(helper.Failure, 'quest capacity'):
+            helper.check_programs(recipes.Selection(recipes.repository_recipe('fta'), REVISION))
+        # A server built on the device names its commit itself.
+        (self.programs / 'provenance/sources.lock.json').unlink()
+        with self.assertRaisesRegex(helper.Failure, 'do not say'):
+            helper.check_programs(self.selection)
+        write(self.programs, 'provenance/server.json', json.dumps(dict(formatVersion=1, serverCommit=REVISION, questLogSlots=25)))
+        helper.check_programs(recipes.Selection(recipes.repository_recipe('fta'), REVISION))
+
+    def test_lua_engines_are_recognised_from_the_templates(self):
+        write(self.content, 'lua_scripts/hello.lua', '-- hello')
+        self.assertEqual(helper.automatic_settings('ALE.Enabled = false\nALE.ScriptPath = "lua_scripts"\nALE.BytecodeCache = true\n', 'ab' * 32),
+                         {'ALE.Enabled': 'true', 'ALE.ScriptPath': f'"{self.content}/lua_scripts"'})
+        self.assertEqual(helper.automatic_settings('Eluna.Enabled = 1\nEluna.ScriptPath = "lua_scripts"\n', 'ab' * 32),
+                         {'Eluna.Enabled': 1, 'Eluna.ScriptPath': f'"{self.content}/lua_scripts"'})
+        bots = helper.automatic_settings('PlayerbotsDatabaseInfo = "x"\nAiPlayerbot.MaxRandomBots = 500\nAiPlayerbot.Enabled = 1\n', 'ab' * 32)
+        self.assertEqual(sorted(bots), ['AiPlayerbot.MaxRandomBots', 'PlayerbotsDatabaseInfo'])
+        self.assertEqual(helper.automatic_settings('Rate.XP.Kill = 1\n', 'ab' * 32), {})
+
+    def test_the_esteria_recipe_writes_what_the_app_always_wrote(self):
+        """The values of v11's fixed Esteria configuration, one by one."""
+        state = self.root / 'state'
+        write(self.programs, 'etc/worldserver.conf.dist', 'Eluna.Enabled = 0\nEluna.ScriptPath = "lua_scripts"\nConsole.Enable = 1\n')
+        write(state, 'accounts/database-secret', 'ab' * 32 + '\n'); os.chmod(state / 'accounts/database-secret', 0o600)
+        helper.configure(state, Path('/esteria-data/data'), self.selection)
+        world = (state / 'config/worldserver.conf').read_text()
+        for line in ('Eluna.Enabled = 1', f'Eluna.ScriptPath = "{self.content}/lua_scripts"', 'Console.Enable = 0', 'MoveMaps.Enable = 1',
+                     f'WorldDatabaseInfo = "127.0.0.1;13306;esteria;{"ab" * 32};acore_world"', 'BindIP = "127.0.0.1"', 'MaxCoreStuckTime = 0'):
+            self.assertIn(line + '\n', world)
+        bots = (state / 'config/modules/playerbots.conf').read_text()
+        for line in ('AiPlayerbot.RandomBotAutologin = 0', 'AiPlayerbot.MinRandomBots = 0', 'AiPlayerbot.MaxRandomBots = 0',
+                     'AiPlayerbot.RandomBotAccountCount = 0', 'AiPlayerbot.CommandServerPort = 0', 'AiPlayerbot.RandomBotMaps = "65535"',
+                     f'PlayerbotsDatabaseInfo = "127.0.0.1;13306;esteria;{"ab" * 32};acore_playerbots"', 'AiPlayerbot.Enabled = 1'):
+            self.assertIn(line + '\n', bots)
+
+    def test_an_update_composes_the_same_terrain_for_the_new_server(self):
+        store = self.root / 'world'
+        first = helper.compose_world(store, self.selection, terrain_dir=self.terrain)
+        self.assertEqual(helper.refresh_world(store, self.selection)['operation'], 'current')
+        inode = (store / 'current/data/maps/0003238.map').stat().st_ino
+        newer = recipes.Selection(self.selection.recipe, 'd' * 40)
+        fresh = helper.refresh_world(store, newer)
+        self.assertEqual(fresh['operation'], 'refreshed')
+        self.assertNotEqual(fresh['generation'], first['generation'])
+        self.assertEqual(fresh['inputs']['terrain']['source'], first['inputs']['terrain']['source'])
+        self.assertEqual((store / 'current/data/maps/0003238.map').stat().st_ino, inode)  # linked, nothing copied
+        self.assertFalse((store / 'generations' / first['generation']).exists())
+        helper.verify_world((store / 'current').resolve(), newer)
+        with self.assertRaisesRegex(helper.Failure, 'another server revision'):
+            helper.verify_world((store / 'current').resolve(), self.selection)
+        with self.assertRaisesRegex(helper.Failure, 'another server recipe'):
+            helper.refresh_world(store, recipes.Selection(recipes.repository_recipe('fta'), REVISION))
+
+    def test_a_data_folder_brings_its_own_tables_and_may_lack_cameras(self):
+        fta = recipes.Selection(recipes.repository_recipe('fta'), REVISION)
+        folder = self.root / 'FTA data'
+        map_dbc = b'WDBC' + struct.pack('<4I', 1, 1, 4, 1) + struct.pack('<I', 0) + b'\x00'
+        for index in range(60):
+            write(folder, f'DBC/Table{index}.dbc', b'WDBC' + bytes(16))
+        write(folder, 'DBC/Map.dbc', map_dbc)
+        write(folder, 'maps/0003238.map', map_header()); write(folder, 'vmaps/000.vmtree', b'VMAP_4.8' + bytes(8))
+        write(folder, 'mmaps/0003238.mmtile', mmtile_header())
+        store = self.root / 'world'
+        receipt = helper.compose_world(store, fta, terrain_dir=folder, dbc='folder', dbc_dir=folder / 'dbc', source_kind='data-folder')
+        self.assertEqual((receipt['terrainFiles'], len(receipt['dbcFiles'])), (3, 61))
+        self.assertTrue((store / 'current/data/dbc/Map.dbc').is_file())
+        helper.verify_world((store / 'current').resolve(), fta)
+        again = helper.refresh_world(store, recipes.Selection(fta.recipe, 'd' * 40))
+        self.assertEqual((again['inputs']['dbcSource'], len(again['dbcFiles'])), ('folder', 61))
+        (folder / 'DBC/Table1.dbc').write_bytes(b'nope')
+        with self.assertRaisesRegex(helper.Failure, 'not a DBC table'):
+            helper.compose_world(self.root / 'other', fta, terrain_dir=folder, dbc='folder', dbc_dir=folder / 'dbc', source_kind='data-folder')
+        with self.assertRaisesRegex(helper.Failure, 'choose one DBC source'):
+            helper.compose_world(self.root / 'other', fta, terrain_dir=folder, dbc='folder')
 
 
 import unittest.mock  # noqa: E402
