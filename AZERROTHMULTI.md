@@ -576,8 +576,8 @@ FTA's worldserver crashes on exit after its last database connection closes (its
 every run). `esteria_server.py run` therefore reports whether everything was saved, and the app calls a
 stop that did not save a failed one.
 
-**Not proven:** a real `Wow.exe`. The public client's web server now refuses CI machines. The test for it
-is ready (`azerrothmulti-windows-client.yml`, `play`). On the device: graphics with Turnip, the client's
+**Not proven at v12:** a real `Wow.exe`. The public client's web server refuses CI machines; its torrent does not
+("A real `Wow.exe`, played once" below). On the device: graphics with Turnip, the client's
 memory beside the server, speed and heat.
 
 **From the Ashes' client (new finding, `c514f1f`).** FTA's players run a patched 32-bit `Wow.exe` with
@@ -664,8 +664,8 @@ world server on purpose.
 | The same: the app's own pages and buttons (`screens.py`) | 51036732176 | success; Esteria ready in 65 s, then 20 s; the never-seen server built with one stop in 18 min 44 s and ready in 12 s; the support bundle names no profile. In 51027362359 this test had lost its way on a page near the end (a swipe a busy screen missed), so it was repeated on the same package with a more patient scroll |
 | Stand-in client under Wine and FEX on ARM64 Linux | 50975905336 | success |
 
-**Not proven:** a real `Wow.exe`; on the device graphics, speed, heat, memory beside the client, and whether the
-lighter load is enough there. The lookup at GitHub runs only on a device, because the Android fixture has no network.
+**Not proven at v13:** a real `Wow.exe` ("A real `Wow.exe`" below: v13's servers crash it at the character screen); on
+the device graphics, speed, heat, memory beside the client, and whether the lighter load is enough there. The lookup at GitHub runs only on a device, because the Android fixture has no network.
 
 **One session on the Thor, for v12 and v13 together** (a support bundle after each step that surprises):
 
@@ -677,6 +677,60 @@ lighter load is enough there. The lookup at GitHub runs only on a device, becaus
    the Thermal Anvil's model. Then with its own `Wow.exe`: does it draw, does it take input, how warm and how fast is it,
    what memory is left beside the server.
 4. Look for a newer version of a server over the network, and leave the game with Quit both times: saved, and it starts again.
+
+## A real `Wow.exe`, played once (2026-12-22)
+
+On the owner's word, for one run (`azerrothmulti-windows-client.yml`, `play=public-client`, run 51102311479): the public
+ChromieCraft 3.3.5a client, 17.7 GB, by its project's own torrent (description `2ba2833b…`, pinned in
+`tools/public_client.py`), started by the app's runner in the app's Wine filesystem on GitHub's ARM64 Linux, beside real
+servers. The client was deleted with the machine; only pictures and logs were kept. `Wow.exe` is build 12340, SHA-256
+`aa63a575…`. The run is marked failed because the client did not get into the world.
+
+| What | Result |
+| --- | --- |
+| The program under Wine and FEX | Runs as it is: first picture 9 s after its start, later 4.6 s; film, login screen with its scene, realm list and character screen drawn correctly through DXVK (about 2 pictures a second, all on the processor there) |
+| Login | The filled-in name and the typed password are accepted, on AzerothCore `46f7c899` and From the Ashes `c514f1f` |
+| Closing | Alt+F4 ends it in 5 s with exit code 0, and its settings stay in the app |
+| Memory | 445 MB resident, 27 to 29 threads |
+| Into the world | No. With Warden on, as in every AzerothCore configuration and in v13: `ERROR #132 … 0xC000001D (ILLEGAL_INSTRUCTION)` outside every module right after the character list, in four of four starts. With Warden off (the second part, From the Ashes): no crash, but the client stopped at its list of one realm, which the test did not choose from |
+
+**Warden** is the server's check for cheats. It sends the client a piece of x86 code to run, and that code dies under
+translation. This app's own client answers nothing at all; AzerothCore `46f7c899` throws such a client out ten minutes
+after it entered the world (`Warden.ClientResponseDelay`; the robot, made to behave like it, was thrown out in run
+51093123629). From the Ashes `c514f1f` and EsteriaWoW `a53fb1b5` do not have that limit yet, newer versions may. On a
+player's own device there is nobody to check, so the app's servers start with `Warden.Enabled = 0` since v14. The owner
+can switch it on in Server settings.
+
+## What v14 does (2026-12-22)
+
+What that run showed, and what an evening with such a client showed after it:
+
+- **Warden is off** on every server the app runs (above). v13 crashes a real `Wow.exe` at the character screen.
+- **Straight to the characters.** The server says what its realm is called, and the runner writes it into the client's
+  settings (`realmName`). Without it a client that already has a character stops at a list of one realm.
+- **A crash says why.** A client that crashed waits behind a window of its own. The runner notices its crash report, ends
+  it, and the app names the error. The support bundle takes the report without the lines and names that say who plays,
+  with what the client logged about its connection, picture and sound (`client-report.log`). The Direct3D log, meant for
+  the bundle since v12, had been refused there as an unknown role.
+- **The film of a first start** can be skipped from the gear: with the ConsolePort layout no button is Esc before the world.
+- **The reason is what the launcher shows.** `tools/android_app/play.py` plays an evening as the owner will, through the
+  app's own buttons on Android: a From the Ashes profile with its built server, a client folder on the device's storage
+  (the stand-in as its `Wow.exe`), link, allow, prepare, start, log in, stop, start again and crash. Its first run found
+  that the launcher said "stopped with recovery checks required" where the reason belonged. Following that up showed that
+  a client Android ends for memory did not count as one, so the server's load stayed as it was; now it does. A client that
+  closed when asked, without a crash report, counts as closed whatever number it leaves.
+
+| What | Run | Result |
+| --- | --- | --- |
+| Host checks and package, versionCode 14 | 51150086247, 51150086171 at `ed6a666` | success |
+| The installed APK on Android 13 ARM64 under PRoot, every job (screens, play, client, package, Esteria, From the Ashes, a never-seen server) | 51167319513 | success |
+| Of these, the evening with a server's own Windows client (`play`), drawn by the runtime's software driver because the fixture has no graphics chip | 51167276301 and 51167319513 | success: ready to play 160 s after Prepare was tapped, the game on the screen 27 to 36 s after Start; password typed, realm known, folder unchanged, saved and closed; a client without a driver and a crash each named in the launcher; the support bundle names neither account, folder nor profile |
+| Stand-in client under Wine and FEX on ARM64 Linux, with a crash | 51167378270 | success |
+| The test for a real client, rehearsed with the stand-in on AzerothCore and From the Ashes, as the app sets them now | 51138781665 | success |
+| Robot player: Esteria new and updated, From the Ashes | 51145472211 | success |
+
+**Not proven:** that a real `Wow.exe` enters the world; it has not been started again since the fix. On the device,
+graphics, speed, heat and memory. The list for the session on the Thor above stands, with v14 in place of v13.
 
 ## Two kinds of client (owner decision, 2026-12-21)
 
@@ -713,5 +767,6 @@ and the `HKLM\Software\Microsoft\Wow64` values `x86` and `amd64`. DXVK belongs i
 folder rather than beside `Wow.exe`: FTA ships its own `d3d9.dll` there, a proxy for native Direct3D 9
 that should load the system one (to confirm with the real files).
 
-Still unproven: a real `Wow.exe`, and on the device under PRoot with Turnip its speed, heat and memory
-beside the server. A stand-in client program has proved the runner itself ("What v12 does").
+A real `Wow.exe` runs up to its character screen ("A real `Wow.exe`, played once"); that it enters the world, and on the
+device under PRoot with Turnip its speed, heat and memory beside the server, are still unproven. A stand-in client program
+has proved the runner itself ("What v12 does").
