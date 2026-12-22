@@ -87,7 +87,7 @@ def ended(moment, pid):
 def no_graphics(pid):
     page('Play'); moment = now(); tap('Start local game')
     ended(moment, pid)
-    status("The server's own client ended early: it ended by itself after", '(exit code 4)', 'saved and stopped normally'); shot('no-graphics')
+    status("The server's own client ended early: it ended by itself after", '(exit code 3)', 'saved and stopped normally'); shot('no-graphics')
     shell('sh', '-c', f'touch {FILES}/state/qa-software-graphics')
 
 
