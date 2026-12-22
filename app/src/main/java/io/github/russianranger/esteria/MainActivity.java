@@ -70,22 +70,25 @@ public final class MainActivity extends Activity {
             if (service != null) {
                 String latestStatus = service.status();
                 if (!android.text.TextUtils.equals(status.getText(), latestStatus)) status.setText(latestStatus);
-                for (Button action : actions) action.setEnabled(!service.busy());
-                startGame.setEnabled(!service.busy()&&completeProfile());
-                exportSupport.setEnabled(service.supportExportAvailable());
+                // Each button gets its state once: one that goes on and off within a refresh keeps the screen from ever resting.
+                boolean busy=service.busy();
+                for (Button action : actions)
+                    if(action!=startGame&&action!=exportSupport&&action!=launcherForceStop&&action!=scanStorage&&action!=trimStorage)enable(action,!busy);
+                enable(startGame,!busy&&completeProfile());
+                enable(exportSupport,service.supportExportAvailable());
                 launcherForceStop.setVisibility(service.forceStopAvailable()?View.VISIBLE:View.GONE);
-                launcherForceStop.setEnabled(service.forceStopAvailable());
-                if(clientLanguage!=null)clientLanguage.setEnabled(!service.busy());
-                preparationSpeed.setEnabled(!service.busy());
-                scanStorage.setEnabled(service.storageMaintenanceAvailable());
-                trimStorage.setEnabled(service.storageTrimAvailable());
+                enable(launcherForceStop,service.forceStopAvailable());
+                enable(clientLanguage,!busy);
+                enable(preparationSpeed,!busy);
+                enable(scanStorage,service.storageMaintenanceAvailable());
+                enable(trimStorage,service.storageTrimAvailable());
                 if(!android.text.TextUtils.equals(storageSummary.getText(),service.storageStatus()))storageSummary.setText(service.storageStatus());
                 io.github.russianranger.esteria.core.profile.ServerProfile profile=service.activeProfile();
                 String profileText="Server profile: "+profile.label+" · "+profile.summary;
                 if(!android.text.TextUtils.equals(profileLabel.getText(),profileText))profileLabel.setText(profileText);
                 launcher.showRealm("Local realm   ·   "+profile.label,realmDetails(profile,service.clientFiles()));
                 for(View view:esteriaOnly)view.setVisibility(profile.isStock()?View.GONE:View.VISIBLE);
-                cancel.setEnabled(service.busy());
+                enable(cancel,service.busy());
                 cancel.setVisibility(service.busy()?View.VISIBLE:View.GONE);
                 ClientLaunchSetup.UiReview review=service.uiReview();
                 if(review==null) {
@@ -247,6 +250,7 @@ public final class MainActivity extends Activity {
         Button button = new Button(this); button.setText(label); button.setOnClickListener(v -> action.run());
         button.setFocusable(true); actions.add(button); layout.addView(button); launcher.style(button,false); return button;
     }
+    private static void enable(View view,boolean on) { if(view!=null&&view.isEnabled()!=on)view.setEnabled(on); }
     private TextView text(String text, int size, int color) {
         TextView view = new TextView(this); view.setText(text); view.setTextSize(size); view.setTextColor(color); return view;
     }
