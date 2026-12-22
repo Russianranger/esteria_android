@@ -1,0 +1,56 @@
+name: AzeRRothMulti toolchain kit
+# The build environment every server built from a stored source shares (tools/toolchain_kit.py): taken
+# byte for byte from the Esteria kit the app pins, with the Lua releases AzerothCore modules declare.
+# The kit is an artifact to import into the app; its kit.json is printed so the app can pin it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - .github/workflows/azerrothmulti-toolchain-kit.yml
+      - tools/toolchain_kit.py
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azerrothmulti-toolchain-kit
+  cancel-in-progress: true
+env:
+  # The Esteria kit pinned in the app (app/src/main/assets/build-kit/kits/esteria.kit.json), build kit run 50233258502.
+  KIT_ARTIFACT: 17197879010
+jobs:
+  toolchain:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The pinned Esteria kit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$KIT_ARTIFACT/zip" > "$RUNNER_TEMP/kit.zip"
+          mkdir "$RUNNER_TEMP/kit"; unzip -q "$RUNNER_TEMP/kit.zip" -d "$RUNNER_TEMP/kit"; rm "$RUNNER_TEMP/kit.zip"
+      - name: Its environment and the declared Lua releases as a kit of their own
+        run: |
+          set -euo pipefail
+          python3 tools/toolchain_kit.py --kit "$RUNNER_TEMP/kit" --output out/toolchain --workflow-run "$GITHUB_RUN_ID" --revision "$GITHUB_SHA"
+          sha256sum out/toolchain/kit.json
+          echo "AZM-KIT-JSON-BEGIN"
+          gzip -9 < out/toolchain/kit.json | base64 -w 76
+          echo "AZM-KIT-JSON-END"
+      - name: The environment starts, offline
+        run: |
+          docker import --platform linux/arm64 out/toolchain/environment/build-environment-arm64.tar.gz azm-build-env
+          docker run --rm --network none azm-build-env sh -c 'cmake --version | head -1; gcc --version | head -1; ninja --version; ccache --version | head -1; python3 --version || echo "no python"'
+      - name: Retain the kit for import into the app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: azerrothmulti-toolchain-kit-${{ github.sha }}
+          path: out/toolchain/
+          compression-level: 0
+          retention-days: 90
+          if-no-files-found: error
