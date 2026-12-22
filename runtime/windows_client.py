@@ -288,6 +288,10 @@ def prepare_prefix(prefix: Path, layers: Path, environment: dict) -> dict:
         require(target.parent.is_dir(), 'the Wine prefix has no 32-bit system folder')
         target.unlink(missing_ok=True); shutil.copyfile(layers / layer / 'd3d9.dll', target)
     require(wait_for_server(environment, 120), 'Wine did not finish setting up its prefix')
+    # An interrupted or short setup leaves a prefix that starts 64-bit programs only; it is made again next time.
+    for folder in ('syswow64', 'system32'):
+        require(all((windows / folder / name).is_file() for name in ('ntdll.dll', 'kernel32.dll', 'user32.dll')),
+                'Wine did not finish its own system files (' + folder + ')')
     marker.write_text(json.dumps(wanted, sort_keys=True))
     return dict(operation='created', seconds=round(time.monotonic() - began, 1))
 

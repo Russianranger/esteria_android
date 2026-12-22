@@ -3,7 +3,9 @@ package io.github.russianranger.esteria.runtime;
 import android.content.Context;
 import io.github.russianranger.esteria.core.profile.ServerProfile;
 import io.github.russianranger.esteria.core.profile.ServerRecipe;
+import io.github.russianranger.esteria.core.diagnostics.FailureCauses;
 import io.github.russianranger.esteria.core.runtime.install.RuntimeWork;
+import io.github.russianranger.esteria.core.server.ServerLoad;
 import io.github.russianranger.esteria.core.runtime.process.OwnedProcess;
 import io.github.russianranger.esteria.core.runtime.process.ProotLaunch;
 import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
@@ -77,7 +79,61 @@ public final class RecipeServerOnAndroid {
         InstalledApp.require(backups.size() >= 2 && backups.get(0).characterCount >= 1, "the backups do not show the character");
         InstalledApp.say("backups " + backups.size());
         EsteriaServer.restore(context, root, runtime, server, backups.get(0).id, RecipeServerOnAndroid::progress, GO); InstalledApp.say("restored " + backups.get(0).id);
-        InstalledApp.require(same(third, play(context, root, runtime, server, false)), "the character stands somewhere else after the restore");
+        JSONObject fourth = play(context, root, runtime, server, false);
+        InstalledApp.require(same(third, fourth), "the character stands somewhere else after the restore");
+        troubles(context, root, runtime, server);
+        InstalledApp.require(same(fourth, play(context, root, runtime, server, false)), "the character stands somewhere else after the servers were ended");
+    }
+
+    /** What the app says when a server cannot start and when Android ends one, and the lighter load it takes after that. */
+    private static void troubles(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server) throws Exception {
+        try (java.net.ServerSocket taken = new java.net.ServerSocket(8085, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            EsteriaServer.Failure failed = failing(context, root, runtime, server, false);
+            InstalledApp.say("taken port: " + failed.getMessage());
+            InstalledApp.require(failed.cause != null && failed.cause.id.equals(FailureCauses.PORT), "a taken port is not named");
+        }
+        ServerLoad before = EsteriaServer.load(context, root);
+        InstalledApp.say("server load " + before.level() + " on " + (EsteriaServer.deviceMemory(context) >> 20) + " MB");
+        EsteriaServer.Failure ended = failing(context, root, runtime, server, true);
+        InstalledApp.say("ended server: " + ended.getMessage());
+        InstalledApp.require(ended.cause != null && ended.cause.id.equals(FailureCauses.MEMORY), "a server Android ended is not named");
+        InstalledApp.require(ServerLoad.lighter(root, EsteriaServer.deviceMemory(context), ended.cause.text, System.currentTimeMillis()) == before.level() < ServerLoad.LEAST
+            && EsteriaServer.load(context, root).level() == Math.min(ServerLoad.LEAST, before.level() + 1), "the next start is no lighter");
+    }
+
+    /** A session whose servers do not start, or whose world server is ended once they are ready ({@code kill}); its failure as the app words it. */
+    private static EsteriaServer.Failure failing(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server, boolean kill) throws Exception {
+        ServerDatabaseService.Handle database = ServerDatabaseService.start(context, root, runtime);
+        try {
+            ServerDatabaseService.awaitReady(database, System.nanoTime() + TimeUnit.MINUTES.toNanos(3), new AtomicBoolean());
+            EsteriaServer.Session servers = EsteriaServer.startServers(context, root, runtime, server, EsteriaServer.currentWorld(root));
+            try {
+                servers.awaitReady(RecipeServerOnAndroid::progress, GO, TimeUnit.MINUTES.toNanos(20));
+                InstalledApp.require(kill, "the servers started on a taken port");
+                kill("/worldserver");
+                long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
+                while (servers.isAlive() && System.nanoTime() < deadline) Thread.sleep(200);
+                servers.poll(null);
+                InstalledApp.require(!servers.isAlive() && servers.failure() != null, "a server ended unnoticed");
+                return servers.ended("The server stopped while you played");
+            } catch (EsteriaServer.Failure failed) { return failed; }
+            finally { if (servers.isAlive()) servers.stop(Duration.ofSeconds(30)); }
+        } finally { database.stop(Duration.ofSeconds(30)); }
+    }
+
+    /** Ends this app's processes of one program as Android does for memory: at once, without a word. */
+    private static void kill(String program) throws IOException {
+        int found = 0;
+        try (Stream<Path> processes = Files.list(Paths.get("/proc"))) {
+            for (Path process : (Iterable<Path>) processes::iterator) {
+                if (!process.getFileName().toString().matches("[0-9]+")) continue;
+                String command;
+                try { command = InstalledApp.text(process.resolve("cmdline"), StandardCharsets.UTF_8); } catch (IOException notOurs) { continue; }
+                if (command.split("\0", 2)[0].endsWith(program)) { android.os.Process.sendSignal(Integer.parseInt(process.getFileName().toString()), 9); found++; }
+            }
+        }
+        InstalledApp.require(found > 0, "no " + program + " runs");
+        InstalledApp.say("ended " + found + " " + program);
     }
 
     /** From the Ashes: its archive in the vault as a download leaves it, and a build of its pinned kit that finished. */

@@ -77,27 +77,32 @@ public final class GuideActivity extends Activity {
         section(page, index, SERVER, "Your server: bundled or built on this device",
             "Bundled server (recommended). Built by the project's CI from the pinned sources this app records, and included in "
                 + "the app. It is ready at once: nothing to download or compile. Choose it to play.",
-            "Built on this device. Compiles the same server here from a build kit, with no network. Choose it to see the server "
-                + "made from its pinned sources on your own device; later versions use the same path for servers from other sources. "
-                + "It costs hours of heavy work, as much memory as it is allowed, a few GB of storage, heat and battery: keep the "
-                + "device charging.",
+            "Built on this device. Compiles a server here from its source, with no network: the same version as the bundled one, a "
+                + "newer one, or a server the app does not carry. It costs hours of heavy work the first time, as much memory as it is "
+                + "allowed, a few GB of storage, heat and battery: keep the device charging. Later versions take less, because what did "
+                + "not change is not compiled again.",
             "Going back is instant: Setup → step 1 → Use the bundled server. The device build stays for later. Each profile keeps "
                 + "its own choice.",
-            "Some servers exist only as a build: From the Ashes, for example, is built here from its own source. Such a profile "
-                + "shows \"Not built yet\" in step 1 until its build is finished and chosen with Use this build.");
+            "Some servers exist only as a build: From the Ashes, for example, or any AzerothCore server you add by its link. Such a "
+                + "profile shows \"Not built yet\" in step 1 until its build is finished and in use.");
         section(page, index, UPDATES, "Server updates and backups",
             "When an app update (or a newer build on this device) brings another version of a profile's server, the next start "
                 + "or Prepare brings the profile along by itself: it backs up your accounts and characters, applies the server's "
                 + "own database updates, and installs the new version's data tables with the maps you already have.",
             "The whole database is copied before that. If anything goes wrong, or Android ends the app halfway, it is put back "
                 + "exactly as it was, and the message says what failed.",
+            "Until the new version has run once, the build screen offers Go back: the version before, with the database as it was. "
+                + "After that the database only goes forward, and older versions are refused; a backup brings your characters back.",
             "Options → Backups lists every backup with the characters in it. Back up now makes one, Export saves it as a file "
                 + "outside the app, Import brings one in, and Restore puts its accounts and characters back (the ones you have at "
                 + "that moment are backed up first). A backup from an older version of the same server can be restored too.");
         section(page, index, RECIPES, "Servers, recipes and clients",
             "A recipe is a small file that tells the app about one server: its source, its settings, where its data comes from "
-                + "and which clients fit. The app has recipes for Stock 3.3.5a, Esteria and From the Ashes; Options → Server recipes "
-                + "shows them and imports others. A profile is made from one recipe.",
+                + "and which clients fit. The app has recipes for Stock 3.3.5a, Esteria, From the Ashes and any other AzerothCore server; "
+                + "Options → Server recipes shows them and imports others. A profile is made from one recipe.",
+            "Any AzerothCore server from GitHub: Profiles → Add a profile → AzerothCore, and switch to it. Step 1: choose the server's "
+                + "source, paste its link, allow the download, and use it for the profile (modules that lie beside the server can be "
+                + "added the same way). Then build it. Step 2: link the client its players use. Step 3: Prepare, then maps.",
             "From the Ashes, step by step: Profiles → Add a profile → From the Ashes, and switch to it. Step 1: build it from its kit "
                 + "and choose Use this build; get its source when asked (its database files come from there). Step 2: link the "
                 + "client folder its players use. Step 3: Prepare, then maps: from the client, or from the server's data folder.",
@@ -108,7 +113,10 @@ public final class GuideActivity extends Activity {
                 + "once, and again when the program changes. It runs inside the app, and your folder is only read: settings, caches and "
                 + "logs stay in the app. The first start sets up Windows for it, which takes a few minutes. When the login screen shows, "
                 + "tap the gear and choose Log in: the account name is filled in, and the app types your password.",
-            "The app adds its controller AddOns (ConsolePort) to either client, unless the client folder already has a ConsolePort.");
+            "The app adds its controller AddOns (ConsolePort) to either client, unless the client folder already has a ConsolePort.",
+            "This app's own client can come newer than the app: step 2 → Client build imports a client package (ZIP) from the people who "
+                + "build that client. The app shows its SHA-256 and asks before anything of it runs, and each profile chooses which build it "
+                + "plays with. The one that comes with the app always stays.");
         section(page, index, PROCESS, "Setting up a profile, step by step",
             "1 · Server: the bundled server is ready by default; you can build your own instead.",
             "2 · Client: link your client folder on the SD card (read in place, no copy) or import a folder or ZIP, and choose its "
@@ -122,12 +130,12 @@ public final class GuideActivity extends Activity {
             "Steps can be done in any order. The next one is highlighted, finished ones show ✓, and one that needs you shows ! "
                 + "with what to do.");
         section(page, index, BUILD, "Building the server on this device",
-            "1 · Get the build kit: Setup → step 1 → Build the server on this device → Where to get the build kit. Download the "
-                + "artifact named azerrothmulti-build-kit-esteria-… from GitHub (signed in) and keep it as a ZIP. This version also "
-                + "pins a From the Ashes kit (azerrothmulti-build-kit-fta-…): choose it at the top of the build screen. Each kit "
-                + "has its own build folder, history and measurements.",
-            "2 · Import build kit (ZIP). Every file is checked against the kit this app version pins. Export build kit saves a "
-                + "copy you can import again without GitHub.",
+            "1 · Get the build tools once: Setup → step 1 → Build the server on this device → Where to get the ZIP. Download the "
+                + "artifact named azerrothmulti-toolchain-kit-… from GitHub (signed in), keep it as a ZIP and import it. These tools build "
+                + "every server and version. The older kits, one per server, still work.",
+            "2 · Choose the version: the build screen lists what is stored here for the profile's server. Look for a newer version "
+                + "asks GitHub for its latest commit and stores that version's source after you allow the download. Nothing is "
+                + "downloaded while a build runs.",
             "3 · Measure workers 1–4 (recommended once, about 20–40 minutes): compiles the same 12 objects with 1 to 4 workers and "
                 + "charts the time and memory of each, so you can choose Max allowed workers.",
             "4 · The pre-build check: charging, battery, storage, memory and temperature, plus your choice of the bottom-screen "
@@ -135,8 +143,9 @@ public final class GuideActivity extends Activity {
             "5 · Build: unpack and patch, configure, compile and link (the long part), install, check. The build starts at Max "
                 + "allowed workers over about 30 seconds, runs fewer when memory runs short and goes back up after headroom. A job "
                 + "that fails or that Android stops runs again in the next compile pass (up to three).",
-            "6 · Use this build: the active profile runs the programs built here. Use the bundled server goes back at once. "
-                + "The profile must be made from the template of the server you built.",
+            "6 · Use this build: the active profile runs the programs built here, with that version's database files and scripts; the "
+                + "next start brings the database along behind a backup. The pre-build check can do this by itself when the build "
+                + "finishes. Use the bundled server or Go back returns.",
             "Stop at any time: finished steps are kept and Resume continues. If Android ends the app during a build, the app "
                 + "offers to resume one worker lower. Each build's receipt (time, workers, memory, processes, passes, sizes) is in "
                 + "the build history and the support bundle.");
@@ -170,7 +179,14 @@ public final class GuideActivity extends Activity {
                 + "under that at 6 workers or fewer; lower Max allowed workers if it repeats.",
             "The build stopped for storage: free space (Tools → Check reclaimable storage, or Android's storage settings), then "
                 + "Resume. A full build uses a few GB; the build stops by itself below 600 MB.",
-            "The compile failed in 3 passes: a real error that repeats. Tools → Export support bundle, and send it.",
+            "A build that failed says why when it can: a library or download the tools do not carry, an error in that version of the "
+                + "source, or memory. Try the version before or a newer one; most servers fix such errors within days. When it says "
+                + "nothing known, Tools → Export support bundle, and send it.",
+            "The servers stopped or did not start: the message on Play says why when their log names it, and what helps: maps of "
+                + "another version, a database that does not fit, memory. The support bundle has the whole log.",
+            "Android closed the game for memory: the next start gives the server a lighter load by itself (fewer computer players, "
+                + "wandering bots and auctions). Options → Server load shows it and lets you choose; what you set in Server settings "
+                + "always wins.",
             "The build tried to reach the network: builds never download. The message names the address; send the support bundle.",
             "The kit import failed: download the kit ZIP again (a partial download fails its check) and make sure it is the kit for "
                 + "this app version. An interrupted import continues where it stopped.",

@@ -490,6 +490,18 @@ public final class BuildTests {
             journal.running = true;
             journal.lastAllowed = 4;
             journal.write(file);
+            // A step that failed keeps its reason beside its words, and a new attempt forgets both.
+            Path other = temporary.resolve("failed.json");
+            BuildJournal ended = BuildJournal.read(other);
+            ended.steps.get(BuildJournal.Step.COMPILE).status = "running";
+            ended.fail(BuildJournal.Step.COMPILE, "Bot.cpp:9:1: error: \"x\"", io.github.russianranger.esteria.core.diagnostics.FailureCauses.build("/a/Bot.cpp:9:1: error: \"x\""));
+            ended.write(other);
+            ended = BuildJournal.read(other);
+            check(ended.failed() != null && ended.failed().cause.equals("source") && ended.failed().why.contains("Bot.cpp, line 9") && !ended.failed().fix.isEmpty()
+                && ended.result.equals("Compile and link failed") && ended.summaryLines().get(2).contains("Bot.cpp, line 9"), "a named failure");
+            ended.fail(BuildJournal.Step.COMPILE, "exit 3", null);
+            ended.write(other);
+            check(BuildJournal.read(other).failed().cause.isEmpty() && BuildJournal.read(other).summaryLines().get(2).endsWith("exit 3"), "an unknown one keeps its words");
             BuildJournal again = BuildJournal.read(file);
             check(again.label.equals("Esteria \"server\"") && again.maxWorkers == 6 && again.lastAllowed == 4, "round trip");
             check(again.recoverAfterRestart() && again.steps.get(BuildJournal.Step.CONFIGURE).status.equals("stopped")

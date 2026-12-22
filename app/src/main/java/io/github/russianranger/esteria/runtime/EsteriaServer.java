@@ -1,10 +1,13 @@
 package io.github.russianranger.esteria.runtime;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.os.Looper;
+import io.github.russianranger.esteria.core.diagnostics.FailureCauses;
 import io.github.russianranger.esteria.core.runtime.install.RuntimeWork;
 import io.github.russianranger.esteria.core.runtime.process.OwnedProcess;
 import io.github.russianranger.esteria.core.runtime.process.ProotLaunch;
+import io.github.russianranger.esteria.core.server.ServerLoad;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
@@ -409,8 +412,21 @@ public final class EsteriaServer {
         Files.setPosixFilePermissions(temporary, PosixFilePermissions.fromString("rw-------"));
         Files.move(temporary, settings, java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         return guest(context, root, runtime, server, server.serverMounts(), Arrays.asList("configure", "--state", "/work/state",
-                "--data", "/esteria-data/data", "--overrides", "/work/state/owner-world-settings.json"), progress, cancelled,
-                TimeUnit.MINUTES.toNanos(5));
+                "--data", "/esteria-data/data", "--load", String.valueOf(load(context, root).level()),
+                "--overrides", "/work/state/owner-world-settings.json"), progress, cancelled, TimeUnit.MINUTES.toNanos(5));
+    }
+
+    /** How much of the device the active profile's servers may take ({@link ServerLoad}). */
+    public static ServerLoad load(Context context, Path root) { return ServerLoad.read(root, deviceMemory(context)); }
+
+    /** The device's memory as Android reports it to apps; 0, the smallest device, while it cannot be read. */
+    public static long deviceMemory(Context context) {
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        try {
+            ActivityManager manager = context.getSystemService(ActivityManager.class);
+            if (manager != null) manager.getMemoryInfo(memory);
+        } catch (RuntimeException unavailable) { return 0; }
+        return memory.totalMem;
     }
 
     /** authserver and worldserver for one game session; stop() asks both to exit and waits. */
@@ -419,12 +435,23 @@ public final class EsteriaServer {
         private final Path logs;
         private volatile boolean ready;
         private volatile String failure;
+        /** The last words of the server that ended, from its own log; "" when the helper gave none. */
+        private volatile String lastWords = "";
+        private volatile String detail = "";
         private long consumed;
         Session(OwnedProcess process, Path logs) { this.process = process; this.logs = logs; }
         public boolean isAlive() { return process.isAlive(); }
         public Path logsDirectory() { return logs; }
         public boolean isReady() { return ready && process.isAlive(); }
+        /** True once both servers had been ready, whatever came after. */
+        boolean wasReady() { return ready; }
         public String failure() { return failure; }
+        /** Why the servers ended or did not start, when their last words name it; null otherwise. */
+        public FailureCauses.Cause cause() { return failure == null ? null : FailureCauses.server(failure + "\n" + lastWords); }
+        /** The failure for people, the whole of it as its cause; {@code what} is said when nothing known is found. */
+        Failure ended(String what) { return failed(what, said(), lastWords, cause(), logs); }
+        /** The helper's sentence without its error class; the class alone when there is no sentence. */
+        String said() { return detail.isEmpty() ? String.valueOf(failure).trim() : detail; }
         public Map<String, Path> diagnosticLogs() {
             Map<String, Path> result = new TreeMap<>(process.logPaths());
             return Collections.unmodifiableMap(result);
@@ -436,7 +463,7 @@ public final class EsteriaServer {
             while (!ready) {
                 if (cancelled != null && cancelled.isCancelled()) throw new RuntimeWork.CancelledException();
                 poll(progress);
-                if (failure != null) throw new IOException("The servers failed: " + failure);
+                if (failure != null) throw ended("The servers failed");
                 if (!process.isAlive()) throw new IOException("The servers exited during startup (exit " + process.exitCode() + ")");
                 if (System.nanoTime() > deadline) throw new IOException("The servers did not become ready in time");
                 try { Thread.sleep(200); } catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException("Server start interrupted", error); }
@@ -448,7 +475,10 @@ public final class EsteriaServer {
                 String kind = event.optString("event");
                 if (kind.equals("ready")) ready = true;
                 else if (kind.equals("done")) done = event.optJSONObject("result");
-                else if (kind.equals("failed")) failure = event.optString("reason") + " " + event.optString("detail");
+                else if (kind.equals("failed")) {
+                    lastWords = event.optString("log"); detail = event.optString("detail").trim();
+                    failure = event.optString("reason") + " " + event.optString("detail");
+                }
                 else if (kind.equals("phase") && progress != null) progress.update(describe(event), "", 0, -1);
                 else if (kind.equals("navigation") && progress != null) progress.update(navigation(event), "", 0, -1);
                 else if (kind.equals("progress") && progress != null)
@@ -504,6 +534,10 @@ public final class EsteriaServer {
                 }
                 return text;
             }
+            if (phase.equals("server-load")) {
+                String settings = event.optString("detail");
+                return "Server load " + ServerLoad.label(Math.max(0, Math.min(ServerLoad.LEAST, event.optInt("load")))) + (settings.isEmpty() ? "" : ": " + settings);
+            }
             // A phase with a reason keeps it, so the log says why (for example why the stock world was not used).
             String detail = event.optString("detail"), text = phase(phase);
             return detail.isEmpty() ? text : text + ": " + detail.substring(0, Math.min(300, detail.length()));
@@ -557,7 +591,7 @@ public final class EsteriaServer {
         Path session = session(root);
         writeSelection(work, server);
         List<String> arguments = new ArrayList<>(Arrays.asList("run", "--recipe", "/work/" + SELECTION, "--state", "/work/state", "--data", "/esteria-data/data",
-                "--world-generation", published.getFileName().toString()));
+                "--world-generation", published.getFileName().toString(), "--load", String.valueOf(load(context, root).level())));
         if (writeWorldSettings(context, work)) arguments.addAll(Arrays.asList("--world-settings", "/work/" + WORLD_SETTINGS));
         OwnedProcess process = ProotProcess.startInteractive(context, runtime.installer(), runtime.packagePlan(), work, session,
                 command(generation, arguments),
@@ -637,15 +671,38 @@ public final class EsteriaServer {
         }
         reader.poll(null);
         RuntimeWork.checkMemoryPressureExit(process.exitCode());
-        if (process.exitCode() != 0 || reader.done == null)
-            throw new Failure("The server's " + name + " step failed" + (reader.failure == null ? " (exit " + process.exitCode() + ")" : ": " + reader.failure.trim()), session);
+        if (process.exitCode() != 0 || reader.done == null) {
+            String said = reader.failure == null ? "exit " + process.exitCode() : reader.said();
+            throw failed("The server's " + name + " step failed", said, reader.lastWords, FailureCauses.database(said), session);
+        }
         return new Outcome(reader.done, session);
     }
 
-    /** A helper run that ended without its result; its session logs stay readable for the support bundle. */
+    /**
+     * A helper run that ended without its result, in words for its owner: what is known to help first. {@link #cause}
+     * names a known reason (null otherwise), the exception's own cause keeps everything the program said for the log,
+     * and its session logs stay readable for the support bundle.
+     */
     public static final class Failure extends IOException {
         public final Path session;
-        Failure(String message, Path session) { super(message); this.session = session; }
+        public final FailureCauses.Cause cause;
+        Failure(String message, Path session) { this(message, session, null, null); }
+        Failure(String message, Path session, FailureCauses.Cause cause, Throwable everything) { super(message, everything); this.session = session; this.cause = cause; }
+        /** The first failure of a known reason in an exception's chain, or null. */
+        public static Failure known(Throwable error) {
+            for (Throwable link = error; link != null; link = link.getCause()) {
+                if (link instanceof Failure && ((Failure) link).cause != null) return (Failure) link;
+                for (Throwable other : link.getSuppressed()) if (other instanceof Failure && ((Failure) other).cause != null) return (Failure) other;
+            }
+            return null;
+        }
+    }
+
+    /** {@code what} happened, why in plain words when it is known, else the program's first words; all of it goes to the log. */
+    private static Failure failed(String what, String said, String lastWords, FailureCauses.Cause cause, Path session) {
+        IOException everything = new IOException(what + ": " + said + (lastWords.isEmpty() ? "" : "\n" + lastWords.substring(Math.max(0, lastWords.length() - 1600))));
+        String text = cause != null ? what + ". " + cause + "." : what + ": " + (said.length() > 400 ? said.substring(0, 400) + "…" : said);
+        return new Failure(text, session, cause, everything);
     }
 
     private static List<String> command(String generation, List<String> arguments) {

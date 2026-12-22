@@ -46,6 +46,16 @@ public final class ProcessExitDiagnosticsTest {
                 "java.lang.OutOfMemoryError: Failed to allocate"));
         assertEquals("not-established-by-exit-record", ProcessExitDiagnostics.memoryClassification(ApplicationExitInfo.REASON_CRASH, "crash"));
         assertEquals("not-established-by-exit-record", ProcessExitDiagnostics.memoryClassification(ApplicationExitInfo.REASON_SIGNALED, "SIGKILL"));
+        // What gives the servers a lighter load: a kill Android calls one for memory, or a bare SIGKILL where it never says so.
+        int kill = android.system.OsConstants.SIGKILL;
+        assertTrue(ProcessExitDiagnostics.forMemory(ApplicationExitInfo.REASON_LOW_MEMORY, kill, true));
+        assertTrue(ProcessExitDiagnostics.forMemory(ApplicationExitInfo.REASON_SIGNALED, kill, false));
+        assertFalse(ProcessExitDiagnostics.forMemory(ApplicationExitInfo.REASON_SIGNALED, kill, true));
+        assertFalse(ProcessExitDiagnostics.forMemory(ApplicationExitInfo.REASON_USER_REQUESTED, kill, false));
+        assertFalse(ProcessExitDiagnostics.forMemory(ApplicationExitInfo.REASON_CRASH_NATIVE, android.system.OsConstants.SIGSEGV, false));
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(0, ProcessExitDiagnostics.memoryKillSince(context, 0));
+        assertEquals(0, ProcessExitDiagnostics.memoryKillSince(context, System.currentTimeMillis() + 60_000));
         assertEquals("not-established-by-exit-record", ProcessExitDiagnostics.memoryClassification(ApplicationExitInfo.REASON_CRASH_NATIVE, "memory fault"));
         assertEquals("not-established-by-exit-record", ProcessExitDiagnostics.memoryClassification(ApplicationExitInfo.REASON_USER_REQUESTED, "low memory mentioned by user"));
         assertEquals("UNKNOWN(999)", ProcessExitDiagnostics.reasonName(999));

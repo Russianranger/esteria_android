@@ -286,7 +286,7 @@ public final class ServerSettingsActivity extends Activity {
         about.append("\nDefault: ").append(shown(setting, base));
         if (launch != null) about.append(" (the app's lighter tick; the file says ").append(setting.value).append(')');
         if (rules.heavy(setting.key)) about.append("\nRaising this can increase CPU load, heat and start-up time.");
-        if (setting.key.startsWith("AiPlayerbot.") && (setting.key.contains("RandomBot") || setting.key.contains("AddClassAccount")))
+        if (setting.key.matches("(AiPlayerbot|Playerbots)\\..*") && (setting.key.contains("RandomBot") || setting.key.contains("AddClassAccount")))
             about.append("\nRandom bots have not been tested on the Thor. The first start creates their accounts and characters, " +
                 "which takes longer, and every active bot costs CPU. Start with a few (5 to 10).");
         TextView info = text(about.toString(), 14, RealmLauncher.GOLD);

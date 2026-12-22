@@ -7,6 +7,7 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.system.Os;
 import android.system.OsConstants;
+import io.github.russianranger.esteria.core.diagnostics.FailureCauses;
 import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
 import io.github.russianranger.esteria.core.serverbuild.BuildSlots;
 import io.github.russianranger.esteria.core.serverbuild.BuildText;
@@ -300,7 +301,7 @@ public final class ServerBuild {
         BuildJournal.StepRecord record = journal.steps.get(step);
         record.status = "running";
         record.attempts++;
-        record.detail = "";
+        record.detail = record.cause = record.why = record.fix = "";
         journal.running = true;
         journal.write(journalFile);
         status.step(step.label);
@@ -336,11 +337,10 @@ public final class ServerBuild {
             throw new RuntimeWork.CancelledException();
         }
         if (run.exit != 0) {
-            record.status = "failed";
-            record.detail = failureText(run.session, run.exit);
-            journal.result = step.label + " failed";
+            FailureCauses.Cause cause = FailureCauses.build(lastWords(run.session));
+            journal.fail(step, failureText(run.session, run.exit), cause);
             journal.write(journalFile);
-            throw new IOException(step.label + " failed: " + record.detail);
+            throw new Failed(step.label + " failed" + (cause == null ? ": " + record.detail : ". " + cause + "."), new IOException(record.detail));
         }
         record.status = "done";
         journal.write(journalFile);
@@ -660,6 +660,19 @@ public final class ServerBuild {
             }
             return lines;
         }
+    }
+
+    /** A build step that ended with an error, in words for its owner; the cause has the step's own. */
+    public static final class Failed extends IOException {
+        Failed(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /** What a failed step printed last: of a compile only its last pass, since the passes before ran again what Android had stopped. */
+    private static String lastWords(Path session) {
+        List<String> out = tail(session.resolve("logs/stdout.log"), 20_000);
+        int from = 0;
+        for (int i = 0; i < out.size(); i++) if (out.get(i).startsWith("azm: some jobs failed or were stopped; compile pass")) from = i + 1;
+        return String.join("\n", out.subList(from, out.size())) + "\n" + String.join("\n", tail(session.resolve("logs/stderr.log"), 2_000));
     }
 
     /** The lines that explain a failed step: ninja's FAILED block or the script's error, and the tail of stderr. */

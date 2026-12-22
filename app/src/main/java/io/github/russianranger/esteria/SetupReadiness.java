@@ -4,6 +4,7 @@ import android.content.Context;
 import io.github.russianranger.esteria.core.profile.ProfileRegistry;
 import io.github.russianranger.esteria.core.profile.ServerProfile;
 import io.github.russianranger.esteria.core.profile.ServerRecipe;
+import io.github.russianranger.esteria.core.server.ServerLoad;
 import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
 import io.github.russianranger.esteria.core.serverbuild.KitManifest;
 import io.github.russianranger.esteria.runtime.BuiltServerSetup;
@@ -59,10 +60,12 @@ final class SetupReadiness {
     final String clientBuild;
     /** Step 2 waits for the owner's word that the linked folder's own client program may run. */
     final boolean clientNeedsWord;
+    /** How much of the device this profile's servers may take; null for a stock profile. */
+    final ServerLoad load;
 
     private SetupReadiness(Step[] steps, boolean stopped, long interruptions, String progress, String kitId, int resume, boolean deviceBuild,
-            boolean misfit, boolean esteria, boolean noSource, boolean unchosen, boolean needsWord, String clientBuild) {
-        this.clientBuild = clientBuild;
+            boolean misfit, boolean esteria, boolean noSource, boolean unchosen, boolean needsWord, String clientBuild, ServerLoad load) {
+        this.clientBuild = clientBuild; this.load = load;
         clientMisfit = misfit; esteriaClient = esteria; sourceMissing = noSource; sourceUnchosen = unchosen; clientNeedsWord = needsWord;
         this.steps = steps;
         int highlight = READY;
@@ -181,7 +184,7 @@ final class SetupReadiness {
         }
         // The app's own client: the build that comes with the app, or a client package this profile chose.
         String clientBuild = "";
-        if (recipe != null && !profile.isStock() && own == null && root != null && recipe.ownClient()) {
+        if (recipe != null && !profile.isStock() && root != null && recipe.ownClient() && (named == null || !named.windowsClient())) {
             try {
                 io.github.russianranger.esteria.core.clientpackage.ClientPackage chosen = io.github.russianranger.esteria.core.clientpackage.ClientPackageStore.chosen(root);
                 clientBuild = chosen != null ? chosen.label() : io.github.russianranger.esteria.runtime.ClientRuntimeSetup.packagedFor(recipe)
@@ -285,7 +288,8 @@ final class SetupReadiness {
         if (building && all) all = false;
         ready = new Step(all ? State.DONE : State.TODO, all ? "Ready to play" : building ? "Waiting for the server build to finish" : missing);
         return new SetupReadiness(new Step[]{server, client, world, extras, ready}, stopped, interruptions, progress, kitId, resume, deviceBuild,
-            misfit, esteria, noSource, noSource && commit.isEmpty(), ask, clientBuild);
+            misfit, esteria, noSource, noSource && commit.isEmpty(), ask, clientBuild,
+            root == null || profile.isStock() ? null : EsteriaServer.load(context, root));
     }
 
     /** The person answered the "Android stopped the build" prompt for this stop. */

@@ -141,13 +141,13 @@ class Device:
             began = time.monotonic()
             servers = subprocess.Popen(PYTHON + [str(HELPERS / 'esteria_server.py'), 'run', '--recipe', str(STATE / 'server-recipe.json'),
                                                  '--state', str(STATE), '--data', '/esteria-data/data', '--world-generation', generation.name,
-                                                 '--timeout', '1500'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                                                 '--timeout', '1500', '--load', str(self.arguments.load)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             phases, ready, memory = [], None, None
             try:
                 for line in servers.stdout:
                     event = json.loads(line)
                     if event['event'] == 'phase': phases.append(event['phase'])
-                    if event['event'] == 'failed': raise RuntimeError('the servers failed: ' + str(event)[:4000])
+                    if event['event'] == 'failed': raise RuntimeError(f"the servers failed: {event.get('detail')}\n{event.get('log', '')[-4000:]}")
                     if event['event'] == 'ready': ready = round(time.monotonic() - began, 1); break
                 require(ready is not None, 'the servers stopped before they were ready')
                 say(servers='ready', seconds=ready, phases=phases)
@@ -182,7 +182,7 @@ class Device:
             try:
                 for line in servers.stdout:
                     event = json.loads(line)
-                    require(event['event'] != 'failed', str(event)[:2000])
+                    require(event['event'] != 'failed', f"{event.get('detail')}\n{event.get('log', '')[-2000:]}")
                     if event['event'] == 'ready': break
                 before = self.character_row(); (shared / 'ready').write_text('ready'); say(serving=before)
                 deadline = time.monotonic() + seconds
@@ -260,6 +260,7 @@ def main() -> int:
     parser.add_argument('--recipe', required=True); parser.add_argument('--mysql-version', required=True)
     parser.add_argument('--release', action='append', required=True, type=Release, help='programs=DIR,content=DIR,revision=COMMIT; repeat for updates')
     parser.add_argument('--data-zip', type=Path, required=True); parser.add_argument('--dbc', default='snapshot')
+    parser.add_argument('--load', type=int, default=0, help='how much the servers may take (esteria_server.py --load)')
     parser.add_argument('--race', type=int, default=1); parser.add_argument('--character-class', type=int, default=1)
     parser.add_argument('--stand-ins', action='store_true', help="stand-ins for the server's own creature models, for runs without its Data folder")
     parser.add_argument('--report', type=Path, required=True)

@@ -9,6 +9,7 @@ import struct
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -185,7 +186,7 @@ class EsteriaServerHelperTests(unittest.TestCase):
             requests = io.StringIO('shutdown\n')
             with contextlib.ExitStack() as stack:
                 for name, value in dict(check_programs=lambda *_: None, database_receipt=lambda _: dict(serverRevision=REVISION), AUTH_PORT=ports['authserver'],
-                                        verify_world=lambda *_: dict(generation='g'), configure=lambda *_: None, WORLD_PORT=ports['worldserver'],
+                                        verify_world=lambda *_: dict(generation='g'), configure=lambda *_, **__: None, WORLD_PORT=ports['worldserver'],
                                         owner_settings=lambda *_: ({}, [], []), emit=lambda **event: events.append(event)).items():
                     stack.enter_context(unittest.mock.patch.object(helper, name, value))
                 stack.enter_context(unittest.mock.patch.object(helper.sys, 'stdin', requests))
@@ -196,6 +197,47 @@ class EsteriaServerHelperTests(unittest.TestCase):
             self.assertEqual((stopped['worldserver']['saved'], stopped['authserver']['saved']), (saved, True))
             self.assertEqual(stopped['worldserver']['exitCode'], 0 if case == 'clean' else -11)
             self.assertEqual(events[-1]['event'], 'failed' if case == 'lost' else 'stopped')
+
+    def test_a_server_that_does_not_start_leaves_its_last_words(self):
+        state = self.configured_state(); (state / 'run').mkdir(exist_ok=True); (state / 'logs/servers').mkdir(parents=True, exist_ok=True)
+        program = '#!' + sys.executable + '\nimport os, signal, sys\nfor n in range(4000): print("loading", n)\nprint("Failed to find map files for starting areas", flush=True)\nEND\n'
+        for end, said in (('sys.exit(1)', 'authserver exited during startup (exit code 1)'),
+                          ('os.kill(os.getpid(), signal.SIGKILL)', 'authserver exited during startup (crashed: SIGKILL)')):
+            write(self.programs, 'bin/authserver', program.replace('END', end)).chmod(0o755)
+            with contextlib.ExitStack() as stack:
+                for name, value in dict(check_programs=lambda *_: None, database_receipt=lambda _: dict(serverRevision=REVISION), AUTH_PORT=1,
+                                        verify_world=lambda *_: dict(generation='g'), configure=lambda *_, **__: None, listening=lambda _: False,
+                                        owner_settings=lambda *_: ({}, [], []), emit=lambda **_: None).items():
+                    stack.enter_context(unittest.mock.patch.object(helper, name, value))
+                selector = unittest.mock.Mock(); selector.select = lambda timeout: time.sleep(0.05)
+                stack.enter_context(unittest.mock.patch.object(helper.selectors, 'DefaultSelector', lambda: selector))
+                with self.assertRaises(helper.Failure) as failed:
+                    helper.run_servers(state, Path('/esteria-data/data'), 20, self.selection)
+            self.assertEqual(str(failed.exception), said)
+            self.assertTrue(failed.exception.log.endswith('loading 3999\nFailed to find map files for starting areas\n'))
+            self.assertLessEqual(len(failed.exception.log), helper.LAST_WORDS)
+
+    def test_a_port_that_answers_already_is_not_taken_for_the_server(self):
+        state = self.configured_state(); (state / 'run').mkdir(exist_ok=True)
+        with socket.create_server(('127.0.0.1', 0)) as other, contextlib.ExitStack() as stack:
+            for name, value in dict(check_programs=lambda *_: None, database_receipt=lambda _: dict(serverRevision=REVISION), AUTH_PORT=other.getsockname()[1],
+                                    verify_world=lambda *_: dict(generation='g'), configure=lambda *_, **__: None,
+                                    owner_settings=lambda *_: ({}, [], []), emit=lambda **_: None).items():
+                stack.enter_context(unittest.mock.patch.object(helper, name, value))
+            stack.enter_context(unittest.mock.patch.object(helper.selectors, 'DefaultSelector', unittest.mock.Mock()))
+            with self.assertRaisesRegex(helper.Failure, 'Address already in use'):
+                helper.run_servers(state, Path('/esteria-data/data'), 20, self.selection)
+
+    def test_the_log_says_what_a_load_leaves_the_servers(self):
+        state, events = self.configured_state(), []
+        write(self.programs, 'etc/modules/playerbots.conf.dist', 'Playerbots.MinRandomBots = 500\nPlayerbots.MaxRandomBots = 500\nPlayerbots.RandomBotAutologin = 1\n')
+        for load, bots in ((0, 80), (1, 40), (3, 0)):
+            events.clear()
+            with unittest.mock.patch.object(helper, 'emit', lambda **event: events.append(event)):
+                helper.configure(state, Path('/esteria-data/data'), self.selection, load=load)
+            said, = [event for event in events if event.get('phase') == 'server-load']
+            self.assertEqual(said['load'], load)
+            self.assertIn(f'Playerbots.MaxRandomBots {bots}', said['detail'])
 
     def test_module_listeners_stay_on_this_device_and_stale_files_go(self):
         state = self.configured_state()
@@ -238,6 +280,10 @@ class EsteriaServerHelperTests(unittest.TestCase):
         self.assertEqual(listeners, {'AzerothPlex.BindAddress': '"127.0.0.1"', 'Battlemon.Sidecar.Bind': '"127.0.0.1"',
                                      'LauncherApi.Bind': '"127.0.0.1"'})
         written |= set(listeners)
+        # A playerbots server nobody described: the module's names since its renaming, held to what the load allows.
+        generic = recipes.Selection(recipes.repository_recipe('azerothcore'), REVISION)
+        bots = 'Playerbots.RandomBotAutologin = 1\nPlayerbots.MinRandomBots = 500\nPlayerbots.MaxRandomBots = 500\nPlayerbots.RandomBotAccountCount = 200\nPlayerbots.CommandServerPort = 8888\n'
+        written |= set(helper.module_settings_for(generic, 'playerbots.conf.dist', bots, self.root, data, 'ab' * 32, 3))
         self.assertTrue(helper.OWNER_CHOICES <= written)
         for key in written - helper.OWNER_CHOICES:
             self.assertTrue(policy.protected(key), key)
@@ -289,9 +335,9 @@ class EsteriaServerHelperTests(unittest.TestCase):
                 unittest.mock.patch.object(sys, 'argv', ['esteria_server.py', 'run', '--recipe', str(selection), '--state', '/work/state', '--data',
                                                          '/esteria-data/data', '--world-settings', '/work/state/world-overrides.json']):
             self.assertEqual(helper.main(), 0)
-        (state, data, timeout, chosen, generation, settings), = calls
-        self.assertEqual((state, data, timeout, generation, settings), (Path('/work/state'), Path('/esteria-data/data'), 600, None,
-                                                                         Path('/work/state/world-overrides.json')))
+        (state, data, timeout, chosen, generation, settings, load), = calls
+        self.assertEqual((state, data, timeout, generation, settings, load), (Path('/work/state'), Path('/esteria-data/data'), 600, None,
+                                                                               Path('/work/state/world-overrides.json'), 0))
         self.assertEqual((chosen.revision, chosen.recipe.id), (REVISION, 'esteria-custom'))
 
     def test_programs_must_be_the_revision_and_quest_capacity_of_the_profile(self):
@@ -313,9 +359,30 @@ class EsteriaServerHelperTests(unittest.TestCase):
                          {'ALE.Enabled': 'true', 'ALE.ScriptPath': f'"{self.content}/lua_scripts"'})
         self.assertEqual(helper.automatic_settings('Eluna.Enabled = 1\nEluna.ScriptPath = "lua_scripts"\n', 'ab' * 32),
                          {'Eluna.Enabled': 1, 'Eluna.ScriptPath': f'"{self.content}/lua_scripts"'})
-        bots = helper.automatic_settings('PlayerbotsDatabaseInfo = "x"\nAiPlayerbot.MaxRandomBots = 500\nAiPlayerbot.Enabled = 1\n', 'ab' * 32)
-        self.assertEqual(sorted(bots), ['AiPlayerbot.MaxRandomBots', 'PlayerbotsDatabaseInfo'])
+        for prefix in ('AiPlayerbot', 'Playerbots'):  # the module renamed its settings in 2026
+            bots = helper.automatic_settings(f'PlayerbotsDatabaseInfo = "x"\n{prefix}.RandomBotAccountCount = 200\n{prefix}.CommandServerPort = 8888\n', 'ab' * 32)
+            self.assertEqual((set(bots), bots[prefix + '.CommandServerPort']),
+                             ({'PlayerbotsDatabaseInfo', prefix + '.CommandServerPort', prefix + '.RandomBotAccountCount'}, 0))
         self.assertEqual(helper.automatic_settings('Rate.XP.Kill = 1\n', 'ab' * 32), {})
+
+    def test_a_server_takes_what_the_device_has(self):
+        """Limits by name for servers nobody described, steps down for every server, and never a raised value."""
+        unknown = 'Playerbots.RandomBotAutologin = 1\nPlayerbots.MinRandomBots = 500\nPlayerbots.MaxRandomBots = 500\nMapUpdate.Threads = 6\nRate.XP.Kill = 1\n'
+        self.assertEqual(helper.limited(unknown, {}, {}, 0), {'Playerbots.MinRandomBots': 80, 'Playerbots.MaxRandomBots': 80, 'MapUpdate.Threads': 2})
+        self.assertEqual(helper.limited(unknown, {}, {}, 3), {'Playerbots.MinRandomBots': 0, 'Playerbots.MaxRandomBots': 0, 'MapUpdate.Threads': 1, 'Playerbots.RandomBotAutologin': 0})
+        modest = 'AiPlayerbot.MinRandomBots = 0\nAiPlayerbot.MaxRandomBots = 10\nMapUpdate.Threads = 1\nNpcBot.WanderingBots.Continents.Count = 50\n'
+        self.assertEqual(helper.limited(modest, {}, {}, 0), {})
+        self.assertEqual(helper.limited(modest, {}, {}, 2), {})
+        # A recipe's own values stand at the first load and step down after it.
+        own = {'NpcBot.WanderingBots.Continents.Count': '400', 'MapUpdate.Threads': '4'}
+        self.assertEqual(helper.limited('NpcBot.WanderingBots.Continents.Count = 3000\nMapUpdate.Threads = 4\n', dict(own), own, 0), own)
+        self.assertEqual(helper.limited('NpcBot.WanderingBots.Continents.Count = 3000\nMapUpdate.Threads = 4\n', dict(own), own, 1),
+                         {'NpcBot.WanderingBots.Continents.Count': 150, 'MapUpdate.Threads': 2})
+        fta = recipes.Selection(recipes.repository_recipe('fta'), REVISION)
+        text = 'Auctionator.NeutralSeller.MaxAuctions = 13000\nAuctionator.AllianceSeller.MaxAuctions = 12500\n'
+        wanted = {load: helper.module_settings_for(fta, 'mod_auctionator.conf.dist', text, self.root, self.root, 'ab' * 32, load) for load in helper.LOADS}
+        self.assertEqual([wanted[load]['Auctionator.NeutralSeller.MaxAuctions'] for load in helper.LOADS], ['2000', 1000, 500, 200])
+        self.assertEqual([wanted[load]['Auctionator.AllianceSeller.MaxAuctions'] for load in helper.LOADS], ['1500', 1000, 500, 200])
 
     def test_the_esteria_recipe_writes_what_the_app_always_wrote(self):
         """The values of v11's fixed Esteria configuration, one by one."""

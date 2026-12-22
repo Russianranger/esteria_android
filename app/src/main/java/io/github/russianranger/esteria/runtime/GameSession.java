@@ -271,6 +271,21 @@ public final class GameSession {
         public boolean needsForceStop(){return needsForce&&isClientAlive();}
         public boolean wasForced(){OwnedProcess child=process;return child!=null&&child.wasForced();}
         public boolean recoveryRequired(){return recovery;}
+        /** Why a recipe profile's servers ended by themselves or did not start; null while they run, after a stop
+         * that was asked for, and for the stock profile. */
+        public EsteriaServer.Failure serverFailure(){
+            EsteriaServer.Session session=esteriaServers;if(session==null)return null;
+            try{session.poll(null);}catch(IOException unreadable){/* What was read before stands. */}
+            String said=session.failure();
+            return said==null||said.startsWith("stopped-without-saving")?null:session.ended(session.wasReady()?"The server stopped while you played":"The server did not start");
+        }
+        /** False when a recipe profile's servers ended after a stop without having saved everything, or had to be terminated. */
+        public boolean savedAtEnd(){EsteriaServer.Session session=esteriaServers;return session==null||session.isAlive()||!session.wasForced()&&session.saved();}
+        /** Android ended the client: neither the game's own end nor a forced stop. 137 is a shell's word for SIGKILL. */
+        public boolean clientKilled(){
+            OwnedProcess child=process;
+            return child!=null&&!child.isAlive()&&!child.wasForced()&&!forceRequested.get()&&child.exitCode()==137;
+        }
         /** A foreign/changed handoff is preserved after native dependencies stop;
          * this needs support/manual recovery, not another native force request. */
         public boolean handoffRecoveryRequired(){return handoffRecovery;}

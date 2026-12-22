@@ -33,8 +33,27 @@ final class ProcessExitDiagnostics {
         return facts;
     }
 
+    /**
+     * When Android ended this app for memory after {@code began} (epoch milliseconds), by its own exit records; 0 when
+     * it did not, or does not say. Devices whose low-memory killer does not report itself show a plain SIGKILL.
+     */
+    static long memoryKillSince(Context context, long began) {
+        if (Build.VERSION.SDK_INT < 30 || began <= 0) return 0;
+        try { return Api30.memoryKillSince(context, began); } catch (RuntimeException unavailable) { return 0; }
+    }
+
     @android.annotation.TargetApi(30)
     private static final class Api30 {
+        static long memoryKillSince(Context context, long began) {
+            ActivityManager manager = context.getSystemService(ActivityManager.class);
+            if (manager == null) return 0;
+            boolean reported = ActivityManager.isLowMemoryKillReportSupported();
+            for (ApplicationExitInfo item : manager.getHistoricalProcessExitReasons(context.getPackageName(), 0, 8)) {
+                if (item == null || item.getTimestamp() < began || !context.getPackageName().equals(item.getProcessName())) continue;
+                if (forMemory(item.getReason(), item.getStatus(), reported)) return item.getTimestamp();
+            }
+            return 0;
+        }
         static void collect(Context context, Map<String, String> facts) {
             ActivityManager manager = context.getSystemService(ActivityManager.class);
             if (manager == null) {
@@ -68,6 +87,12 @@ final class ProcessExitDiagnostics {
             facts.put("process.exitHistory.recordCount", Integer.toString(count));
             facts.put("process.exitHistory.status", "available");
         }
+    }
+
+    /** {@code reported}: this device names low-memory kills; where it does not, they are SIGKILLs without a reason. */
+    static boolean forMemory(int reason, int status, boolean reported) {
+        return reason == ApplicationExitInfo.REASON_LOW_MEMORY
+            || !reported && reason == ApplicationExitInfo.REASON_SIGNALED && status == android.system.OsConstants.SIGKILL;
     }
 
     static String reasonName(int reason) {

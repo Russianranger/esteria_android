@@ -67,6 +67,8 @@ import io.github.russianranger.esteria.companion.CompanionHub;
 import io.github.russianranger.esteria.core.companion.CompanionLink;
 import io.github.russianranger.esteria.runtime.EsteriaProfileSetup;
 import io.github.russianranger.esteria.runtime.EsteriaServer;
+import io.github.russianranger.esteria.core.diagnostics.FailureCauses;
+import io.github.russianranger.esteria.core.server.ServerLoad;
 import io.github.russianranger.esteria.runtime.BuiltServerSetup;
 import io.github.russianranger.esteria.runtime.ServerVersions;
 import io.github.russianranger.esteria.runtime.CharacterBackups;
@@ -167,6 +169,8 @@ public final class SessionService extends Service {
     static final String CLIENT_PACKAGE_REMOVE = "io.github.russianranger.esteria.CLIENT_PACKAGE_REMOVE";
     /** The package's SHA-256, as it was shown when its owner allowed it. */
     static final String CLIENT_PACKAGE = "clientPackage";
+    /** How much of the device the active profile's servers may take (LOAD_LEVEL: a level, or ServerLoad.AUTOMATIC). */
+    static final String SERVER_LOAD = "io.github.russianranger.esteria.SERVER_LOAD", LOAD_LEVEL = "loadLevel";
     static final String KIT_ID = "kitId";
     static final String PROFILE_ID = "profileId";
     static final String MAP_SOURCE = "mapSource";
@@ -305,7 +309,7 @@ public final class SessionService extends Service {
             Path currentClient;
             if (getSharedPreferences("session", MODE_PRIVATE).getBoolean("interrupted", false)) {
                 String action = getSharedPreferences("session", MODE_PRIVATE).getString("operationAction", "");
-                status = START.equals(action)?"The previous local session was interrupted. Startup will check the retained database and files; export a support bundle if it fails."
+                status = START.equals(action)||ESTERIA_SERVER_TEST.equals(action)?interruptedSession(getSharedPreferences("session", MODE_PRIVATE).getLong("operationBegan",0))
                         :isRuntimeSetup(action) ? setupPaused(action, true)
                         : "Previous operation was interrupted. Select the same folder or archive to resume where source metadata permits. Existing game data remains active.";
             }
@@ -396,7 +400,7 @@ public final class SessionService extends Service {
         operationIdForLog=operationId;operationBeganNanos=System.nanoTime();lastLoggedPreparationPhase="";loggedRuntimeFilePhases.clear();
         log("Operation began id="+operationId+" action="+activeAction);
         getSharedPreferences("session", MODE_PRIVATE).edit().putString("operation", operationId)
-                .putString("operationAction", intent.getAction()).putBoolean("interrupted", true).commit();
+                .putString("operationAction", intent.getAction()).putLong("operationBegan", System.currentTimeMillis()).putBoolean("interrupted", true).commit();
         boolean buildAction=BUILD_SERVER.equals(activeAction)||BUILD_MEASURE.equals(activeAction);
         if(buildAction){main.removeCallbacks(buildNotification);main.postDelayed(buildNotification,3000);}
         worker.execute(() -> {
@@ -425,7 +429,8 @@ public final class SessionService extends Service {
                 log("Import paused");
             } catch (Exception e) {
                 if(EXPORT.equals(intent.getAction()))supportStatus="";
-                status = START.equals(intent.getAction())?(lastRecoveryRequired?"The local session stopped with recovery checks required. Export the support bundle for details."
+                String plain=cancelled.get()&&!(e instanceof SessionEnded)?null:plainReason(e);
+                status = plain!=null ? plain : START.equals(intent.getAction())?(lastRecoveryRequired?"The local session stopped with recovery checks required. Export the support bundle for details."
                         :"Local startup or shutdown did not complete normally: "+e.getMessage()+". Export the support bundle for details.")
                         :cancelled.get() ? "Operation cancelled. Existing game data remains active."
                         : e instanceof LinkedClient.Unavailable ? e.getMessage()
@@ -455,6 +460,65 @@ public final class SessionService extends Service {
             }
         });
         return START_NOT_STICKY;
+    }
+    /** A session that ended by itself, in words for its owner; the exception's cause keeps the rest for the log. */
+    private static final class SessionEnded extends IOException {
+        SessionEnded(String message,Throwable cause){super(message,cause);}
+    }
+    /** What a failure says when its message is already meant for the owner; null for every other. */
+    private static String plainReason(Throwable error) {
+        return error instanceof SessionEnded||error instanceof EsteriaServer.Failure||error instanceof EsteriaServer.Undone
+            ||error instanceof io.github.russianranger.esteria.serverbuild.ServerBuild.Failed?error.getMessage():null;
+    }
+    /** The status after Android ended the app during a session: when it was for memory, the servers get a lighter load, once. */
+    private String interruptedSession(long began) {
+        String checked="The next start checks the database and files first; export a support bundle if it fails.";
+        if(activeProfile.isStock()||activeProfile.missing())return "The previous local session was interrupted. "+checked;
+        long at=ProcessExitDiagnostics.memoryKillSince(this,began);
+        if(at<=0)return "The previous local session was interrupted. "+checked;
+        String what="Android closed "+BuildConfig.APP_NAME+" during play because memory ran short";
+        return what+"; the last minutes of play may be missing. "+(at>EsteriaServer.load(this,root).judged?lighterLoad(what,at)+" ":"")+checked;
+    }
+    /** After Android ended something for memory: the next start asks for less, unless its owner chose the load. One sentence. */
+    private String lighterLoad(String reason,long at) {
+        try {
+            long memory=EsteriaServer.deviceMemory(this);
+            boolean lower=ServerLoad.lighter(root,memory,reason,at);
+            ServerLoad now=ServerLoad.read(root,memory);
+            log("Server load after a memory stop lowered="+lower+" level="+now.level()+" automatic="+now.automatic()+" steps="+now.steps());
+            if(lower)return "The next start gives the server a lighter load: "+ServerLoad.label(now.level())+" ("+ServerLoad.meaning(now.level())+"). Options → Server load changes it.";
+            return now.automatic()?"The server already has the least load; close other apps before you start."
+                :"You chose the server load "+ServerLoad.label(now.level())+" yourself; a lighter one asks for less memory (Options → Server load).";
+        } catch(IOException unwritable) {
+            log("Server load not changed: "+unwritable.getMessage());
+            return "Close other apps, or choose a lighter server load (Options → Server load).";
+        }
+    }
+    /** Why a recipe profile's session ended by itself, in words for its owner; null when nothing known is to say. */
+    private String sessionEnding(GameSession.Handle owner) {
+        if(activeProfile.isStock())return null;
+        EsteriaServer.Failure server=owner.serverFailure();
+        if(server!=null)return serverEnding(server);
+        if(!owner.savedAtEnd())return "The world server did not finish saving before it ended; the last minutes of play may be missing. Export the support bundle (Tools) for the details.";
+        if(owner.clientKilled()) {
+            String what="Android ended the game, as it does when memory runs short";
+            return what+". "+lighterLoad(what,System.currentTimeMillis());
+        }
+        return null;
+    }
+    private String serverEnding(EsteriaServer.Failure server) {
+        if(server.cause==null)return server.getMessage()+". Export the support bundle (Tools) for the details.";
+        if(!FailureCauses.MEMORY.equals(server.cause.id))return server.getMessage();
+        return server.cause.text+". "+lighterLoad(server.cause.text,System.currentTimeMillis());
+    }
+    private void chooseServerLoad(int level) throws IOException {
+        if(activeProfile.isStock())throw new IOException("Only a server profile has a server load");
+        long memory=EsteriaServer.deviceMemory(this);
+        ServerLoad.choose(root,level,memory);
+        ServerLoad now=ServerLoad.read(root,memory);
+        refreshReadiness();
+        log("Server load chosen level="+(level==ServerLoad.AUTOMATIC?"automatic":Integer.toString(level))+" now="+now.level());
+        status="Server load: "+(now.automatic()?"automatic, now ":"")+ServerLoad.label(now.level())+" ("+ServerLoad.meaning(now.level())+"). It applies from the next start.";
     }
     private void runOperation(Intent intent)throws Exception {
         String action=intent.getAction();
@@ -564,6 +628,7 @@ public final class SessionService extends Service {
                 else if (CLIENT_PACKAGE_IMPORT.equals(intent.getAction())) importClientPackage(intent.getData());
                 else if (CLIENT_PACKAGE_USE.equals(intent.getAction())) useClientPackage(intent.getStringExtra(CLIENT_PACKAGE));
                 else if (CLIENT_PACKAGE_REMOVE.equals(intent.getAction())) removeClientPackage(intent.getStringExtra(CLIENT_PACKAGE));
+                else if (SERVER_LOAD.equals(intent.getAction())) chooseServerLoad(intent.getIntExtra(LOAD_LEVEL,ServerLoad.AUTOMATIC));
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -922,7 +987,12 @@ public final class SessionService extends Service {
             lastRecoveryRequired=owner.recoveryRequired();lastClientExitAcknowledged=owner.clientExitAcknowledged();
             // An owner keeps its start failure and close() reports it again: that exception is
             // already on its way out and cannot suppress itself (v37 replaced the real error so).
-            if(cleanup!=null&&cleanup!=operationFailure){if(operationFailure!=null)operationFailure.addSuppressed(cleanup);else throw cleanup;}
+            if(cleanup!=null&&cleanup!=operationFailure&&operationFailure!=null)operationFailure.addSuppressed(cleanup);
+            Throwable failed=operationFailure!=null?operationFailure:cleanup;
+            // Servers or a game that ended by themselves say why, in place of what noticed it.
+            String ending=failed instanceof RuntimeWork.CancelledException?null:sessionEnding(owner);
+            if(ending!=null)throw new SessionEnded(ending,failed);
+            if(cleanup!=null&&operationFailure==null)throw cleanup;
         }
         status=lastRecoveryRequired?"Session stopped. Recovery checks are required before the next launch.":"Local session stopped.";
     }
@@ -1415,6 +1485,9 @@ public final class SessionService extends Service {
             facts.put("server.prepared",String.valueOf(server.prepared()));
             facts.put("server.updateNeeded",String.valueOf(EsteriaServer.updateNeeded(root,server)));
             facts.put("server.worldRefreshNeeded",String.valueOf(EsteriaServer.worldRefreshNeeded(root,server)));
+            ServerLoad load=EsteriaServer.load(this,root);
+            facts.put("server.load",load.level()+" "+ServerLoad.label(load.level())+(load.automatic()?" (automatic, lowered "+load.steps()+" times)":" (chosen)"));
+            if(!load.reason.isEmpty())facts.put("server.loadLowered",load.at+" "+load.reason);
         } catch(IOException|RuntimeException unavailable){facts.put("server.problem",String.valueOf(unavailable.getMessage()));}
     }
     private static void requireTemplate(io.github.russianranger.esteria.core.profile.ServerProfile template) throws IOException {
@@ -1677,7 +1750,8 @@ public final class SessionService extends Service {
             status="Starting the "+label+" authserver and worldserver…";
             servers=EsteriaServer.startServers(this,root,runtime,server,world);
             rememberEsteriaLogs(servers.logsDirectory());
-            servers.awaitReady((phase,path,done,total)->status=label+" servers: "+phase+"…",cancelled::get,java.util.concurrent.TimeUnit.MINUTES.toNanos(25));
+            try{servers.awaitReady((phase,path,done,total)->status=label+" servers: "+phase+"…",cancelled::get,java.util.concurrent.TimeUnit.MINUTES.toNanos(25));}
+            catch(EsteriaServer.Failure failed){throw new SessionEnded(serverEnding(failed),failed);}
             long seconds=java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-began);
             log("Servers ready recipe="+server.recipe().id+" seconds="+seconds);
             status=label+" servers started and listened on 3724 and 8085 after "+seconds+" s. Stopping them now; Start local game runs them with the client.";

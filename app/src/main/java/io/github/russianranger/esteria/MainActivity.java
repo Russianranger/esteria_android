@@ -73,7 +73,7 @@ public final class MainActivity extends Activity {
 
     private Button startGame,exportSupport,launcherForceStop;
     // Options page entries; each shows its current choice.
-    private Button frameLimit,prootAcceleration,controllerLayoutOption,lookSensitivity,sustainedPerformance,bottomScreenOption;
+    private Button frameLimit,prootAcceleration,controllerLayoutOption,lookSensitivity,sustainedPerformance,bottomScreenOption,serverLoad;
     private TextView profileLabel;
     /** Setup's step cards and each step's main action (the controller lands on the highlighted step's). */
     private final Ui.StepCard[] steps=new Ui.StepCard[5];
@@ -316,6 +316,10 @@ public final class MainActivity extends Activity {
             +"Change them here at any time without starting the server; they apply the next time you start the local game. "
             +"Database, paths, network and logging stay managed by "+BuildConfig.APP_NAME+". Building the server on this device "
             +"is in Setup → step 1.");
+        serverLoad=button(layout,"Server load",this::showServerLoad);esteriaOnly.add(serverLoad);
+        esteriaOnly.add(Ui.about(this,layout,"How much of the device the servers may take: computer players, wandering bots, auctions and map "
+            +"threads, for servers that have them. Automatic starts with what this device's memory allows and goes one level down when Android "
+            +"ends a session because memory ran short. What you set yourself in Server settings always wins."));
         button(layout,"Backups · accounts and characters",()->startActivity(new Intent(this,BackupsActivity.class)));
         button(layout,"Server recipes · which servers this app knows",this::showRecipes);
         button(layout,"Server sources · stored source archives",()->startActivity(new Intent(this,SourcesActivity.class)));
@@ -388,9 +392,32 @@ public final class MainActivity extends Activity {
         relabel(lookSensitivity,"Right-stick sensitivity · "+lookPercent()+"%");
         relabel(sustainedPerformance,sustainedLabel());
         relabel(bottomScreenOption,"Bottom screen in game · "+BottomScreenHold.mode(this).label);
+        SetupReadiness ready=service==null?null:service.readiness();
+        if(serverLoad!=null&&ready!=null&&ready.load!=null)relabel(serverLoad,"Server load · "+loadLabel(ready.load));
         String monitor="Bottom-screen monitor during builds · "+BuildMonitor.label(this);
         if(monitorOption!=null)relabel(monitorOption,monitor);
         if(monitorSetup!=null)relabel(monitorSetup,monitor);
+    }
+    private static String loadLabel(io.github.russianranger.esteria.core.server.ServerLoad load) {
+        return (load.automatic()?"Automatic, now ":"")+io.github.russianranger.esteria.core.server.ServerLoad.label(load.level());
+    }
+    private void showServerLoad() {
+        SetupReadiness ready=service==null?null:service.readiness();
+        if(ready==null||ready.load==null)return;
+        io.github.russianranger.esteria.core.server.ServerLoad load=ready.load;
+        int levels=io.github.russianranger.esteria.core.server.ServerLoad.LEAST+1;
+        String[] labels=new String[levels+1];
+        labels[0]="Automatic · by this device's memory"+(!load.automatic()?"":", now "+io.github.russianranger.esteria.core.server.ServerLoad.label(load.level())
+            +(load.steps()==0?"":" (lowered "+(load.steps()==1?"once":load.steps()+" times")+" after memory ran short)"));
+        for(int level=0;level<levels;level++)labels[level+1]=io.github.russianranger.esteria.core.server.ServerLoad.label(level)+" · "
+            +io.github.russianranger.esteria.core.server.ServerLoad.meaning(level);
+        android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this,R.style.RealmDialog)
+            .setTitle("Server load")
+            .setSingleChoiceItems(labels,load.automatic()?0:load.level()+1,(shown,index)->{
+                shown.dismiss();
+                operation(new Intent(this,SessionService.class).setAction(SessionService.SERVER_LOAD).putExtra(SessionService.LOAD_LEVEL,index-1));
+            }).setNegativeButton("Cancel",null);
+        dialog.show();
     }
     private void toggleBuildMonitor() {
         if(!BuildMonitor.twoScreens(this)){

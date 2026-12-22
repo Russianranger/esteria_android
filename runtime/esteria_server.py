@@ -78,6 +78,7 @@ MMAP_MAGIC, MMAP_VERSION = 0x4D4D4150, 20
 MAX_TERRAIN_FILES = 200_000
 MAX_TERRAIN_BYTES = 64 << 30
 LOG_LIMIT = 256 << 10
+LAST_WORDS = 12_000  # characters of a failed program's log that go with its failure
 # Module listeners stay on this device: the client reaches them at 127.0.0.1, and the templates
 # would otherwise bind some of them to every network the handheld joins. A module setting that
 # names its listener's address (AzerothPlex.BindAddress, Battlemon.Sidecar.Bind, LauncherApi.Bind
@@ -89,12 +90,27 @@ LISTENER_BIND = re.compile(r'^[ \t]*([A-Za-z0-9_.]+(?:Bind|BindAddress|BindIP))[
 OWNER_CHOICES = frozenset({
     'vmap.enableLOS', 'vmap.enableHeight', 'MoveMaps.Enable',
     'AiPlayerbot.RandomBotAutologin', 'AiPlayerbot.MinRandomBots', 'AiPlayerbot.MaxRandomBots',
-    'AiPlayerbot.RandomBotAccountCount', 'AiPlayerbot.RandomBotMaps'})
+    'AiPlayerbot.RandomBotAccountCount', 'AiPlayerbot.RandomBotMaps',
+    'Playerbots.RandomBotAutologin', 'Playerbots.MinRandomBots', 'Playerbots.MaxRandomBots', 'Playerbots.RandomBotAccountCount'})
+# How much a server may take from the device (--load): 0 what the recipe says, up to 3, the least. The app chooses it
+# from the device's memory, and goes one step down when Android ended a session for memory. These settings decide
+# memory and processor time in any AzerothCore server that has them, found by name in its own templates: at 0 they
+# limit what a template asks for where the recipe says nothing, above 0 also what the recipe says. Nothing is raised.
+LOADS = (0, 1, 2, 3)
+LOAD_LIMITS = (
+    (re.compile(r'(?:AiPlayerbot|Playerbots)\.(?:Min|Max)RandomBots'), (80, 40, 20, 0)),
+    (re.compile(r'NpcBot\.WanderingBots\.Continents\.Count'), (300, 150, 75, 0)),
+    (re.compile(r'Auctionator\.(?:Alliance|Horde|Neutral)Seller\.MaxAuctions'), (2000, 1000, 500, 200)),
+    (re.compile(r'MapUpdate\.Threads'), (2, 2, 1, 1)))
 SETTINGS_NAME = 'world-overrides.json'
 
 
 class Failure(Exception):
-    pass
+    """What went wrong; ``log``: the last words of the program that failed, from which the app reads the cause."""
+
+    def __init__(self, reason, log: str = ''):
+        super().__init__(reason)
+        self.log = log
 
 
 def require(condition, reason):
@@ -290,11 +306,33 @@ def defined(template: str) -> set[str]:
     return set(re.findall(r'^[ \t]*([A-Za-z0-9_][A-Za-z0-9_.\-]*)[ \t]*=', template, re.M))
 
 
+def template_value(template: str, key: str) -> str | None:
+    found = re.search(r'^[ \t]*' + re.escape(key) + r'[ \t]*=[ \t]*"?([^"\r\n]*?)"?[ \t]*$', template, re.M)
+    return found[1] if found else None
+
+
+def limited(template: str, settings: dict, recipe: dict, load: int) -> dict:
+    """The settings with this load's limits (LOAD_LIMITS); ``recipe``: the values that are the recipe's own."""
+    limits = {}
+    for key in defined(template) | set(settings):
+        for pattern, limit in LOAD_LIMITS:
+            if pattern.fullmatch(key) and (load or key not in recipe):
+                value = str(settings.get(key, template_value(template, key) or ''))
+                if re.fullmatch('[0-9]{1,9}', value) and int(value) > limit[load]:
+                    limits[key] = limit[load]
+    settings = settings | limits
+    # Without random bots nothing logs them in; mod-playerbots was renamed once, so both names are known.
+    for prefix in ('AiPlayerbot.', 'Playerbots.'):
+        if settings.get(prefix + 'MaxRandomBots') == 0 and prefix + 'RandomBotAutologin' in defined(template) and prefix + 'RandomBotAutologin' not in recipe:
+            settings[prefix + 'RandomBotAutologin'] = 0
+    return settings
+
+
 def automatic_settings(template: str, password: str) -> dict:
     """What any AzerothCore server needs here, for the keys its own templates define.
 
-    A Lua engine finds the server's scripts in its content; mod-playerbots gets its database, starts
-    without random bots (Server settings raises them) and opens no command port."""
+    A Lua engine finds the server's scripts in its content; mod-playerbots gets its database, as many
+    random bots as the load allows (limited) with accounts to match, and opens no command port."""
     keys, settings = defined(template), {}
     scripts = CONTENT / 'lua_scripts'
     for engine, enabled in (('Eluna', 1), ('ALE', 'true')):
@@ -304,9 +342,10 @@ def automatic_settings(template: str, password: str) -> dict:
                 settings[engine + '.Enabled'] = enabled
     if 'PlayerbotsDatabaseInfo' in keys:
         settings['PlayerbotsDatabaseInfo'] = database_info(password, 'acore_playerbots')
-    for key in ('RandomBotAutologin', 'MinRandomBots', 'MaxRandomBots', 'RandomBotAccountCount', 'CommandServerPort'):
-        if 'AiPlayerbot.' + key in keys:
-            settings['AiPlayerbot.' + key] = 0
+    for prefix in ('AiPlayerbot.', 'Playerbots.'):
+        for key in ('RandomBotAccountCount', 'CommandServerPort'):  # 0: as many accounts as the bots need, and no port
+            if prefix + key in keys:
+                settings[prefix + key] = 0
     return settings
 
 
@@ -317,26 +356,26 @@ def recipe_settings(selection, name: str, *, state: Path, data: Path, password: 
             for key, text in selection.recipe.settings.get(name, {}).items()}
 
 
-def world_settings_for(selection, template: str, state: Path, data: Path, logs: Path, password: str) -> dict:
+def world_settings_for(selection, template: str, state: Path, data: Path, logs: Path, password: str, load: int = 0) -> dict:
     """The worldserver.conf values the app writes over the template."""
-    return common_settings(state, logs, password) | {
+    recipe = recipe_settings(selection, 'worldserver.conf', state=state, data=data, password=password)
+    return limited(template, common_settings(state, logs, password) | {
         'WorldDatabaseInfo': database_info(password, 'acore_world'),
         'CharacterDatabaseInfo': database_info(password, 'acore_characters'),
         'DataDir': quoted(data), 'RealmID': 1, 'WorldServerPort': WORLD_PORT, 'BindIP': quoted('127.0.0.1'),
         'Updates.EnableDatabases': 0, 'Console.Enable': 0, 'Ra.Enable': 0, 'SOAP.Enabled': 0,
         'PidFile': quoted(state / 'run/worldserver.pid'), 'vmap.enableLOS': 1, 'vmap.enableHeight': 1,
         'MoveMaps.Enable': 1, 'Appender.Console': '"1,3,0"', 'MaxCoreStuckTime': 0,
-    } | automatic_settings(template, password) | recipe_settings(selection, 'worldserver.conf', state=state, data=data, password=password)
+    } | automatic_settings(template, password) | recipe, recipe, load)
 
 
-def module_settings_for(selection, template: str, text: str, state: Path, data: Path, password: str) -> dict:
+def module_settings_for(selection, template: str, text: str, state: Path, data: Path, password: str, load: int = 0) -> dict:
     """The values the app writes over one module template (named as installed, *.conf.dist)."""
-    name = 'modules/' + template[:-len('.dist')]
-    return {key: LOOPBACK for key in LISTENER_BIND.findall(text)} | automatic_settings(text, password) | \
-        recipe_settings(selection, name, state=state, data=data, password=password)
+    recipe = recipe_settings(selection, 'modules/' + template[:-len('.dist')], state=state, data=data, password=password)
+    return limited(text, {key: LOOPBACK for key in LISTENER_BIND.findall(text)} | automatic_settings(text, password) | recipe, recipe, load)
 
 
-def configure(state: Path, data: Path, selection, overrides: dict | None = None) -> dict:
+def configure(state: Path, data: Path, selection, overrides: dict | None = None, load: int = 0) -> dict:
     """Write authserver.conf, worldserver.conf and every module's .conf into state/config.
 
     The files hold the templates with the app's and the recipe's values only; the owner's server settings
@@ -350,17 +389,19 @@ def configure(state: Path, data: Path, selection, overrides: dict | None = None)
                    'PidFile': quoted(state / 'run/authserver.pid'), 'Appender.Console': '"1,3,0"'}
     auth |= recipe_settings(selection, 'authserver.conf', state=state, data=data, password=password)
     template = (PROGRAMS / 'etc/worldserver.conf.dist').read_text()
-    world = world_settings_for(selection, template, state, data, logs, password)
+    world = world_settings_for(selection, template, state, data, logs, password, load)
     world |= dict(overrides or {})
     (state / 'run').mkdir(mode=0o700, exist_ok=True)
-    written = {}
+    written, loaded = {}, dict(world)
     for name, source, settings in (('authserver', (PROGRAMS / 'etc/authserver.conf.dist').read_text(), auth), ('worldserver', template, world)):
         text = overlay(source, settings)
         write_private_if_changed(config / f'{name}.conf', text); written[name + '.conf'] = hashlib.sha256(text.encode()).hexdigest()
     modules = PROGRAMS / 'etc/modules'
     for template in sorted(modules.glob('*.conf.dist')) if modules.is_dir() else []:
         source = template.read_text()
-        text = overlay(source, module_settings_for(selection, template.name, source, state, data, password))
+        settings = module_settings_for(selection, template.name, source, state, data, password, load)
+        loaded |= settings
+        text = overlay(source, settings)
         target = config / 'modules' / template.name[:-len('.dist')]
         write_private_if_changed(target, text); written['modules/' + target.name] = hashlib.sha256(text.encode()).hexdigest()
     # A module the installed programs no longer ship leaves no file behind for the settings screen.
@@ -368,6 +409,9 @@ def configure(state: Path, data: Path, selection, overrides: dict | None = None)
         for stale in sorted((config / 'modules').glob('*.conf')):
             if 'modules/' + stale.name not in written and stale.is_file() and not stale.is_symlink():
                 stale.unlink()
+    # What the servers run with, by name and number, for the log.
+    emit(event='phase', phase='server-load', load=load, detail=', '.join(
+        f'{key} {value}' for key, value in sorted(loaded.items()) if any(pattern.fullmatch(key) for pattern, _ in LOAD_LIMITS))[:600])
     unknown = sorted(set(selection.recipe.settings) - set(written))
     if unknown:
         emit(event='phase', phase='recipe-files-missing', detail=', '.join(unknown)[:300])
@@ -1192,7 +1236,7 @@ class Server:
 
 
 def run_servers(state: Path, data: Path, timeout: float, selection, world_generation: str | None = None,
-                settings: Path | None = None) -> int:
+                settings: Path | None = None, load: int = 0) -> int:
     """Start authserver, then worldserver; report readiness; stop both on 'shutdown' or EOF."""
     check_programs(selection)
     revision = bind_revision(selection.revision)
@@ -1204,7 +1248,7 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
     world = verify_world(generation, selection, world_generation)
     # Every start renders the configuration from the installed templates and the recipe's values, so it
     # matches these programs; the owner's server settings then apply on top, to the worldserver only.
-    configure(state, data, selection)
+    configure(state, data, selection, load=load)
     link_compiled_configuration(state)
     password = db.read_secret(state / 'accounts/database-secret')
     environment = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'AC_DISABLE_INTERACTIVE': '1',
@@ -1222,12 +1266,16 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
     try:
         for name, port in (('authserver', AUTH_PORT), ('worldserver', WORLD_PORT)):
             emit(event='phase', phase=name + '-starting')
+            # Another program's port would answer in this server's place, and the game would reach the wrong one.
+            require(not listening(port), f'{name} cannot listen on {port}: Address already in use')
             server = Server(name, state, (environment | owner) if name == 'worldserver' else environment)
             servers.append(server)
             deadline = time.monotonic() + timeout
             while not listening(port):
-                require(server.alive(), f'{name} exited during startup ({server.ending()}): {tail(server.log)}')
-                require(time.monotonic() < deadline, f'{name} did not listen on {port} in time: {tail(server.log)}')
+                if not server.alive():
+                    raise Failure(f'{name} exited during startup ({server.ending()})', tail(server.log, LAST_WORDS))
+                if time.monotonic() >= deadline:
+                    raise Failure(f'{name} did not listen on {port} in time', tail(server.log, LAST_WORDS))
                 if selector.select(0.5):
                     line = sys.stdin.readline()
                     if not line or line.strip() == 'shutdown':
@@ -1245,8 +1293,9 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
                     emit(event='stopping', reason='requested')
                     break
         else:
-            failed = [server.name for server in servers if not server.alive()]
-            emit(event='failed', reason='server-exited', servers=failed)
+            failed = [server for server in servers if not server.alive()]
+            emit(event='failed', reason='server-exited', servers=[server.name for server in failed],
+                 detail='; '.join(f'{server.name} {server.ending()}' for server in failed), log=tail(failed[0].log, LAST_WORDS))
             outcome = 4
             return outcome
         outcome = 0
@@ -1321,6 +1370,8 @@ def main() -> int:
     servers.add_argument('--data', type=Path, required=True); servers.add_argument('--timeout', type=float, default=600)
     servers.add_argument('--world-generation', help="the world data generation's own name, when it is mounted under another")
     servers.add_argument('--world-settings', type=Path, help=f"the owner's server settings ({SETTINGS_NAME}) for this start")
+    for one in (configured, servers):
+        one.add_argument('--load', type=int, choices=LOADS, default=0, help='how much the server may take: 0 what the recipe says, 3 the least')
     args = parser.parse_args()
     try:
         selection = recipes.Selection.load(args.recipe) if getattr(args, 'recipe', None) else None
@@ -1349,13 +1400,13 @@ def main() -> int:
             overrides = json.loads(args.overrides.read_text()) if args.overrides else {}
             require(isinstance(overrides, dict) and all(re.fullmatch('[A-Za-z0-9_.]{1,128}', k) for k in overrides),
                     'owner settings must be a flat object of configuration keys')
-            emit(event='done', result=configure(args.state, args.data, selection, overrides))
+            emit(event='done', result=configure(args.state, args.data, selection, overrides, args.load))
         else:
-            return run_servers(args.state, args.data, args.timeout, selection, args.world_generation, args.world_settings)
+            return run_servers(args.state, args.data, args.timeout, selection, args.world_generation, args.world_settings, args.load)
         return 0
     except (Failure, backup.BackupError, db.BootstrapError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, tarfile.TarError,
             zlib.error, subprocess.SubprocessError) as error:
-        emit(event='failed', reason=type(error).__name__, detail=str(error)[:2000])
+        emit(event='failed', reason=type(error).__name__, detail=str(error)[:2000], log=getattr(error, 'log', ''))
         return 1
 
 

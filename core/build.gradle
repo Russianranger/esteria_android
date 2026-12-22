@@ -326,6 +326,22 @@ tasks.register('recordedFailureTest', JavaExec) {
 }
 check.dependsOn recordedFailureTest
 
+// Why a server, its database step or a build failed, from their own last words; and how much of the device a server may take.
+tasks.register('failureCausesTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.diagnostics.FailureCausesTests'
+    maxHeapSize = '32m'
+}
+check.dependsOn failureCausesTest
+tasks.register('serverLoadTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.server.ServerLoadTests'
+    maxHeapSize = '32m'
+}
+check.dependsOn serverLoadTest
+
 // Source vault (AzeRRothMulti Phase 3): content-addressed source objects, their index and
 // origins, and family/commit detection from GitHub-shaped ZIP and tar.gz archives (host only).
 tasks.register('sourceVaultTest', JavaExec) {

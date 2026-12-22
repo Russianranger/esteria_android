@@ -34,6 +34,7 @@
   ],
   "heavyPatterns": [
     "^Visibility\\.Distance\\.",
-    "^Auctionator\\.[A-Za-z]+Seller\\.(MaxAuctions|CycleMinutes)$"
+    "^Auctionator\\.[A-Za-z]+Seller\\.(MaxAuctions|CycleMinutes)$",
+    "^Playerbots\\.(MinRandomBots|MaxRandomBots|RandomBotAutologin|RandomBotAccountCount|AddClassAccountPoolSize|MaxAddedBots|RandomBotMaps)$"
   ]
 }

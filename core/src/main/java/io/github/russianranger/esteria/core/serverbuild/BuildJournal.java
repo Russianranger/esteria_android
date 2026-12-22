@@ -1,6 +1,7 @@
 package io.github.russianranger.esteria.core.serverbuild;
 
 import io.github.russianranger.esteria.core.companion.CompanionJson;
+import io.github.russianranger.esteria.core.diagnostics.FailureCauses;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -33,6 +34,22 @@ public final class BuildJournal {
         public String status = "pending";   // pending, running, done, failed, stopped
         public long millis, attempts;
         public String detail = "";
+        /** Why the step failed, when its last words name it (diagnostics/FailureCauses): the reason's id, its text and the way out. */
+        public String cause = "", why = "", fix = "";
+        void failed(FailureCauses.Cause found) { cause = found == null ? "" : found.id; why = found == null ? "" : found.text; fix = found == null ? "" : found.fix; }
+    }
+
+    /** The step that failed, or null. */
+    public StepRecord failed() {
+        for (StepRecord record : steps.values()) if ("failed".equals(record.status)) return record;
+        return null;
+    }
+
+    /** A step ended with an error: its words, and the reason when they name one. */
+    public void fail(Step step, String detail, FailureCauses.Cause cause) {
+        StepRecord record = steps.get(step);
+        record.status = "failed"; record.detail = detail; record.failed(cause);
+        result = step.label + " failed";
     }
 
     public String kitId = "", label = "";
@@ -74,6 +91,9 @@ public final class BuildJournal {
                 target.millis = CompanionJson.whole(record, "millis");
                 target.attempts = CompanionJson.whole(record, "attempts");
                 target.detail = CompanionJson.string(record, "detail");
+                target.cause = CompanionJson.string(record, "cause");
+                target.why = CompanionJson.string(record, "why");
+                target.fix = CompanionJson.string(record, "fix");
             }
         }
         return journal;
@@ -98,7 +118,10 @@ public final class BuildJournal {
             StepRecord record = item.getValue();
             out.append(first ? "\n" : ",\n").append("    ").append(BuildText.json(item.getKey().id)).append(": {\"status\": ")
                 .append(BuildText.json(record.status)).append(", \"millis\": ").append(record.millis).append(", \"attempts\": ")
-                .append(record.attempts).append(", \"detail\": ").append(BuildText.json(record.detail)).append('}');
+                .append(record.attempts).append(", \"detail\": ").append(BuildText.json(record.detail));
+            if (!record.cause.isEmpty()) out.append(", \"cause\": ").append(BuildText.json(record.cause)).append(", \"why\": ").append(BuildText.json(record.why))
+                .append(", \"fix\": ").append(BuildText.json(record.fix));
+            out.append('}');
             first = false;
         }
         out.append("\n  }\n}\n");
@@ -139,7 +162,8 @@ public final class BuildJournal {
         for (Map.Entry<Step, StepRecord> item : steps.entrySet()) {
             StepRecord record = item.getValue();
             String time = record.millis > 0 ? " · " + BuildText.duration(record.millis) : "";
-            lines.add(item.getKey().label + ": " + record.status + time + (record.detail.isEmpty() ? "" : " · " + record.detail));
+            String said = record.why.isEmpty() ? record.detail : record.why;
+            lines.add(item.getKey().label + ": " + record.status + time + (said.isEmpty() ? "" : " · " + said));
         }
         return Collections.unmodifiableList(lines);
     }

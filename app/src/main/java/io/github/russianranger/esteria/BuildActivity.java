@@ -28,6 +28,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import io.github.russianranger.esteria.core.companion.CompanionJson;
+import io.github.russianranger.esteria.core.diagnostics.FailureCauses;
 import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
 import io.github.russianranger.esteria.core.serverbuild.BuildText;
 import io.github.russianranger.esteria.core.serverbuild.KitManifest;
@@ -379,8 +380,8 @@ public final class BuildActivity extends Activity {
         BuildStatus status = BuildStatus.CURRENT;
         if (journal != null) {
             String result = journal.result;
-            String detail = "";
-            for (BuildJournal.StepRecord record : journal.steps.values()) if ("failed".equals(record.status)) detail = record.detail;
+            BuildJournal.StepRecord failed = journal.failed();
+            String detail = failed == null ? "" : failed.detail;
             if ("stopped".equals(result)) {
                 title = "You stopped the build";
                 text = "Finished steps and compiled objects are kept; Resume continues where it stopped.";
@@ -390,6 +391,28 @@ public final class BuildActivity extends Activity {
                 text = result.substring("Stopped: ".length()) + " A full build uses a few GB.";
                 options.add(new Object[]{"Free storage (Android settings)", (Runnable) this::openStorageSettings});
                 options.add(new Object[]{"Resume the build", (Runnable) () -> preflight(false)});
+            } else if (failed != null && !failed.cause.isEmpty()) {
+                title = failed.why;
+                text = failed.fix + ".\n\n" + result + ":\n" + firstLines(detail, 6);
+                boolean another = false;
+                switch (failed.cause) {
+                    case FailureCauses.MEMORY: {
+                        int resume = Math.max(1, Math.min(resumeWorkers(journal), ServerBuild.maxWorkers(this) - 1));
+                        options.add(new Object[]{"Resume with " + resume + " worker" + (resume == 1 ? "" : "s"), (Runnable) () -> { ServerBuild.setMaxWorkers(this, resume); preflight(false); }});
+                        break;
+                    }
+                    case FailureCauses.STORAGE:
+                        options.add(new Object[]{"Free storage (Android settings)", (Runnable) this::openStorageSettings});
+                        options.add(new Object[]{"Resume the build", (Runnable) () -> preflight(false)});
+                        break;
+                    case FailureCauses.DOWNLOAD:
+                        if (kit != null && kit.madeHere() && !kit.fetchable().isEmpty()) options.add(new Object[]{"Get the missing downloads…", (Runnable) this::confirmDownloads});
+                        another = true;
+                        break;
+                    default: another = true;
+                }
+                if (another && forProfile()) options.add(new Object[]{"Choose another version…", (Runnable) this::getVersion});
+                if (another) options.add(new Object[]{"Export support bundle…", (Runnable) this::chooseSupportExport});
             } else if (result.endsWith(" failed") && detail.contains("passes")) {
                 title = "The compile failed the same way in every pass";
                 text = "This is a real error, not a stopped job. Export the support bundle and send it.\n\n" + firstLines(detail, 6);
@@ -446,9 +469,11 @@ public final class BuildActivity extends Activity {
         if (shown != null && shown != choice) { choice = shown; kit = shown.kit; stateReadAt = 0; }
         StringBuilder key = new StringBuilder(choice == null ? "" : choice.key()).append('|').append(named == null ? "" : named.name).append('|').append(databaseRevision);
         for (BuildChoices.Choice each : all) key.append('|').append(each.key()).append(each.title()).append(each.needsKit).append(each.needsSource);
+        key.append('|').append(choicesError);
         if (key.toString().equals(choicesShown)) return;
         choicesShown = key.toString();
-        setText(choicesIntro, forProfile() ? "For " + named.name + " (" + named.template().label + "):" : all.isEmpty() ? "Nothing here can be built yet."
+        String unreadable = choicesError;
+        setText(choicesIntro, !unreadable.isEmpty() ? "The versions here could not be read: " + unreadable : forProfile() ? "For " + named.name + " (" + named.template().label + "):" : all.isEmpty() ? "Nothing here can be built yet."
             : "This version of the app has kits for these servers. A profile made from the server's template can use the build.");
         choiceList.removeAllViews();
         boolean others = false;
