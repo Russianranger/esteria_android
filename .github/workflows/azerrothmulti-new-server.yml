@@ -1,5 +1,5 @@
 name: AzeRRothMulti new server
-# Servers the app has never seen, added by link and recipe alone: their sources are downloaded as the app
+# Servers from their sources alone, first of all ones the app has never seen, added by link and recipe: their sources are downloaded as the app
 # downloads them, the app's own helper makes the build kits, the app's guest scripts build them in the shared
 # toolchain, and the robot plays on them inside the server runtime the APK carries. The public AzerothCore is
 # taken at two versions, so the second is an update under a played character and shows what the cache of
@@ -10,7 +10,7 @@ on:
       server:
         description: Which server to test
         type: choice
-        options: [all, azerothcore, playerbots]
+        options: [all, azerothcore, playerbots, fta, esteria]
         default: all
   push:
     branches: [azerrothmulti]
@@ -23,7 +23,7 @@ on:
       - runtime/server_recipe.py
       - runtime/esteria_server.py
       - tools/server_robot_test.py
-      - config/server-recipes/azerothcore.json
+      - config/server-recipes/**
       - app/src/main/assets/build-kit/guest/**
 permissions:
   contents: read
@@ -52,12 +52,27 @@ jobs:
             repository: azerothcore/azerothcore-wotlk
             versions: 46f7c899dc7688865030d23a2b308ccfde857d8e 9c50e518649bfe29cfed28fa54d033ae1b4fd77a
             loads: 0
+            data: --dbc official-v20
           - server: playerbots
             recipe: tools/robot-servers/azerothcore-playerbots.json
             repository: mod-playerbots/azerothcore-wotlk
             versions: 020e207d73eb66a1b69abce654df262aba905259
             # With computer players: what the app's first and its lighter load take from the device's memory.
             loads: 0 2
+            data: --dbc official-v20
+          # The owner's servers the way their newer versions will come: from the stored source, not from a pinned kit or the APK.
+          - server: fta
+            recipe: config/server-recipes/fta.json
+            repository: Russianranger/fta_server_android
+            versions: c514f1f007b79adf47fdfa9ffd83063ff679244e
+            loads: 0
+            data: --dbc official-v20 --stand-ins
+          - server: esteria
+            recipe: config/server-recipes/esteria-custom.json
+            repository: Russianranger/EsteriaWoW
+            versions: a53fb1b513ab38170693fd5a93300d8e11eb77b8
+            loads: 0
+            data: --dbc snapshot
     steps:
       - name: Skip a server that was not asked for
         id: wanted
@@ -93,6 +108,7 @@ jobs:
       - name: Build it from its stored sources with the device's steps
         if: steps.wanted.outputs.run == 'true' && steps.built.outputs.cache-hit != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           RECIPE: ${{ matrix.recipe }}
           REPOSITORY: ${{ matrix.repository }}
         run: |
@@ -119,7 +135,7 @@ jobs:
             docker run --rm --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/out/robot-$load:/out" \
               -v "$RUNNER_TEMP/work-$load:/work" -v "$RUNNER_TEMP/world-$load:/esteria-world" azm-server-runtime \
               /usr/bin/python3 -B /app/tools/server_robot_test.py --recipe "/app/$RECIPE" --mysql-version "$MYSQL_VERSION" --load "$load" \
-              $(cat "$RUNNER_TEMP/in/releases") --data-zip /in/Data.zip --dbc official-v20 --report /out/report.json | tee "out/robot-progress-$load.log"
+              $(cat "$RUNNER_TEMP/in/releases") --data-zip /in/Data.zip ${{ matrix.data }} --report /out/report.json | tee "out/robot-progress-$load.log"
           done
       - name: Result
         if: always() && steps.wanted.outputs.run == 'true'

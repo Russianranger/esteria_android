@@ -26,11 +26,6 @@ on:
         description: Client test only, also run the small console probe
         type: boolean
         default: false
-  push:
-    branches: [azerrothmulti]
-    paths:
-      - .github/workflows/azerrothmulti-android.yml
-      - tools/android_app/**
 permissions:
   contents: read
   actions: read

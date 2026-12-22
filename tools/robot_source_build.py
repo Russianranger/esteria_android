@@ -13,10 +13,12 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -48,6 +50,26 @@ def download(repository: str, commit: str, target: Path) -> Path:
     return target
 
 
+def submodules(repository: str, commit: str, archive: Path) -> list[tuple[str, str, str]]:
+    """What the source's .gitmodules declares, each at the commit this one pins (path, address, commit), asked as the app asks GitHub."""
+    with zipfile.ZipFile(archive) as source:
+        top = source.namelist()[0].split('/')[0]
+        try:
+            declared = source.read(top + '/.gitmodules').decode()
+        except KeyError:
+            return []
+    found = []
+    for section in re.split(r'(?m)^\[submodule ', declared)[1:]:
+        path, address = (re.search(r'(?m)^\s*' + key + r'\s*=\s*(\S+)', section)[1] for key in ('path', 'url'))
+        command = ['curl', '-fsSL', '--retry', '5', f'https://api.github.com/repos/{repository}/contents/{path}?ref={commit}']
+        if os.environ.get('GH_TOKEN'):
+            command += ['-H', 'Authorization: Bearer ' + os.environ['GH_TOKEN']]
+        row = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
+        require(row.get('type') == 'submodule' and re.fullmatch('[0-9a-f]{40}', row.get('sha', '')), f'{path} is not a submodule here')
+        found.append((path, address.removesuffix('.git').removeprefix('https://github.com/'), row['sha']))
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--recipe', type=Path, required=True); parser.add_argument('--repository'); parser.add_argument('--commit')
@@ -65,6 +87,9 @@ def main():
     vault = args.work / 'vault'; vault.mkdir()
     download(repository, commit, vault / 'server')
     parts = []
+    for number, (path, address, at) in enumerate(submodules(repository, commit, vault / 'server')):
+        download(address, at, vault / f'submodule-{number}')
+        parts.append((path, at, f'https://github.com/{address}', f'/vault/submodule-{number}'))
     for name, address, at in recipe.modules:
         download(address, at, vault / name)
         parts.append((f'modules/{name}', at, f'https://github.com/{address}', f'/vault/{name}'))
