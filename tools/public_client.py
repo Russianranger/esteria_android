@@ -189,8 +189,9 @@ def unpack(source: Path, output: Path, workers: int) -> None:
         for _ in pool.map(one, sorted(members, key=lambda row: -row[2])): pass
     program = next((output / name for _, name, _ in members if name.lower() == 'wow.exe'), None)
     corpus.require(program is not None, 'the archive has no Wow.exe')
-    raw = program.read_bytes()
-    say(unpacked=len(members), seconds=round(time.monotonic() - began), program=dict(bytes=len(raw), md5=hashlib.md5(raw).hexdigest(), sha256=hashlib.sha256(raw).hexdigest()))
+    raw = program.read_bytes(); header = int.from_bytes(raw[60:64], 'little')
+    say(unpacked=len(members), seconds=round(time.monotonic() - began), program=dict(
+        bytes=len(raw), md5=hashlib.md5(raw).hexdigest(), sha256=hashlib.sha256(raw).hexdigest(), above2GiB=bool(int.from_bytes(raw[header + 22:header + 24], 'little') & 0x20)))
 
 
 def main() -> int:

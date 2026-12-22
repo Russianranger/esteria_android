@@ -21,4 +21,5 @@ for log in "$folder"/wine*.log "$folder"/*_d3d9.log; do
   if [ "$(stat -c %s "$log")" -gt 6000 ]; then head -c 2500 "$log"; printf '\n[...]\n'; fi
   tail -c 3500 "$log"
 done
+for text in "$folder"/client-*.txt; do [ -s "$text" ] || continue; echo "== $(basename "$text")"; head -c 5000 "$text" | tr -d '\r'; done
 for report in "$folder"/crash-*; do [ -f "$report" ] || continue; echo "== $(basename "$report")"; head -c 14000 "$report" | tr -d '\r'; done

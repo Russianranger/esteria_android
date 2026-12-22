@@ -86,7 +86,7 @@ jobs:
           set -euo pipefail
           mkdir -p out
           sudo apt-get update -qq; sudo apt-get install --no-install-recommends -y aria2 python3-pil > /dev/null
-          nohup python3 -u tools/public_client.py --output "$RUNNER_TEMP/client" --minutes 170 ${REHEARSAL:+--check} > out/client.log 2>&1 &
+          nohup python3 -u tools/public_client.py --output "$RUNNER_TEMP/client" --minutes 160 ${REHEARSAL:+--check} > out/client.log 2>&1 &
           echo $! > "$RUNNER_TEMP/client.pid"
           [ -z "$REHEARSAL" ] || bash tools/windows_client_standin.sh "$RUNNER_TEMP/client" "$RUNNER_TEMP/ends-at-once.exe" | tail -3
           # A torrent nobody answers for shows soon; do not start servers for nothing.
@@ -96,16 +96,15 @@ jobs:
         run: bash tools/windows_client_inputs.sh "$RUNNER_TEMP"
       - name: The app's server runtime and the public server data
         run: bash tools/robot_inputs.sh "$RUNNER_TEMP/in"
-      # The same key and paths as azerrothmulti-new-server.yml, whose runs keep these programs.
-      - name: AzerothCore as the new-server test built it
+      - name: AzerothCore from its stored source, as an earlier run built it
         id: azerothcore
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            ${{ runner.temp }}/in/programs-*
-            ${{ runner.temp }}/in/content-*
+            ${{ runner.temp }}/in/programs-46f7c899
+            ${{ runner.temp }}/in/content-46f7c899
             ${{ runner.temp }}/in/releases
-          key: new-server-azerothcore-46f7c899dc7688865030d23a2b308ccfde857d8e 9c50e518649bfe29cfed28fa54d033ae1b4fd77a-${{ hashFiles('config/server-recipes/azerothcore.json', 'runtime/source_kit.py', 'runtime/source_archive.py', 'runtime/server_recipe.py', 'tools/robot_source_build.py', 'app/src/main/assets/build-kit/**') }}
+          key: windows-client-azerothcore-46f7c899-${{ hashFiles('config/server-recipes/azerothcore.json', 'runtime/source_kit.py', 'runtime/source_archive.py', 'runtime/server_recipe.py', 'tools/robot_source_build.py', 'app/src/main/assets/build-kit/**') }}
       - name: Build it when no earlier run kept it
         if: steps.azerothcore.outputs.cache-hit != 'true'
         env:
@@ -120,6 +119,15 @@ jobs:
             --toolchain "$RUNNER_TEMP/toolchain" --ccache "$RUNNER_TEMP/ccache" --work "$RUNNER_TEMP/build" --programs "$RUNNER_TEMP/in/programs-46f7c899" \
             --content "$RUNNER_TEMP/in/content-46f7c899" --logs out/build
           echo " --release programs=/in/programs-46f7c899,content=/in/content-46f7c899,revision=$COMMIT" > "$RUNNER_TEMP/in/releases"
+      - name: Keep it for the next run
+        if: steps.azerothcore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ runner.temp }}/in/programs-46f7c899
+            ${{ runner.temp }}/in/content-46f7c899
+            ${{ runner.temp }}/in/releases
+          key: ${{ steps.azerothcore.outputs.cache-primary-key }}
       - name: From the Ashes programs built from the kit the app pins
         id: fta
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -145,13 +153,14 @@ jobs:
       - name: Play on From the Ashes
         if: always() && steps.fta.outputs.cache-hit == 'true'
         run: |
-          # Only a client that draws can show more here.
+          # Only a client that draws can show more here, and only while there is time for it.
           grep -q '"reached": "first-picture"' out/play-azerothcore.log || exit 0
+          [ $(($(date +%s) - $(stat -c %Y "$RUNNER_TEMP/client.pid"))) -lt 14400 ] || { echo 'no time left'; exit 0; }
           bash tools/robot_fta_content.sh "$RUNNER_TEMP/in"
           source "$RUNNER_TEMP/in/fta.env"
           bash tools/windows_client_play.sh serve fta config/server-recipes/fta.json '{"AC_PLAYER_SAVE_INTERVAL": "10000", "AC_WARDEN_ENABLED": "0"}' \
             --release "programs=/in/fta-programs,content=/in/fta-content,revision=$REVISION" --dbc official-v20 --stand-ins
-          bash tools/windows_client_play.sh play fta "$RUNNER_TEMP/client" --stay 60 ${REHEARSAL:+--rehearse}
+          bash tools/windows_client_play.sh play fta "$RUNNER_TEMP/client" --patience 1800 --stay 60 ${REHEARSAL:+--rehearse}
       - name: Rehearsal, a client that ends at once is started in the other ways too
         if: inputs.play == 'rehearsal'
         run: |
@@ -161,7 +170,7 @@ jobs:
             -v "$RUNNER_TEMP/client-broken:/work" -v "$RUNNER_TEMP/layers:/layers:ro" -v "$RUNNER_TEMP/shared-azerothcore:/shared" -v "$PWD/out/play-broken:/out" azm-wine \
             /usr/bin/python3 -B /app/tools/windows_client_drive.py play --client /client-folder --work /work/windows-client --layers /layers --shared /shared \
             --output /out --patience 120 | tee out/play-broken.log || true
-          test "$(grep -c '"options"' out/play-broken.log)" = 6
+          test "$(grep -c '"options"' out/play-broken.log)" = 7
       - name: The pictures and logs
         if: always()
         run: |

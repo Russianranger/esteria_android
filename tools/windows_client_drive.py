@@ -323,10 +323,12 @@ class Visit:
         return True
 
     def log_in(self) -> bool:
+        seen = set()
+
         def act(number):
-            film = movie()
-            if film:
-                say(visit=self.title, film=film); self.picture('film'); self.screen.display.press(ESCAPE); time.sleep(4); self.look()
+            # A first start plays its films. Escape ends one, but on the login screen it would end the client: once for each film.
+            while (film := movie()) and film not in seen:
+                seen.add(film); say(visit=self.title, film=film); self.picture('film'); self.screen.display.press(ESCAPE); time.sleep(8); self.look()
             if number == 2 or number > 3: self.screen.display.click(self.screen.display.width // 2, self.screen.display.height - 40)
             self.picture(f'login-{number}')
             # The name is filled in and the cursor stands in the password; the third time both are typed.
@@ -377,6 +379,12 @@ class Visit:
         finally:
             result['exit'] = self.client.end()
         time.sleep(1)
+        # What the client wrote about itself, for people; the account's name is nobody's business.
+        state, name = self.args.work / 'state', self.title.replace(' ', '-')
+        for path, limit in [(state / 'WTF/Config.wtf', 20000), *((path, 30000) for path in sorted((state / 'Logs').glob('*.log')))]:
+            if path.is_file():
+                text = path.read_text(errors='replace')[:limit]
+                (self.args.output / f'client-{name}-{path.name}.txt').write_text('\n'.join(line for line in text.splitlines() if 'accountname' not in line.lower()) + '\n')
         result['events'] = [event for event in self.client.events if event.get('phase') == 'windows-client-exited' or event.get('event') == 'failed']
         for log in sorted((self.args.work / 'state/Errors').glob('*.txt'), key=lambda path: path.stat().st_mtime):
             target = self.args.output / f'crash-{log.name.replace(" ", "_")}'
@@ -384,13 +392,23 @@ class Visit:
         say(result=result); return result
 
 
+def without_film(args) -> None:
+    """The player's setting that a client writes after its first films; the runner keeps it."""
+    path = args.work / 'state/WTF/Config.wtf'
+    lines = [line for line in path.read_text(errors='replace').splitlines() if 'set movie ' not in line.lower()] if path.is_file() else []
+    path.parent.mkdir(parents=True, exist_ok=True); path.write_text('\r\n'.join([*lines, 'SET movie "0"']) + '\r\n', newline='')
+
+
 # Only when the client does not get into the world as the app starts it: what else it may need. For learning, not for the app.
+# Title, whether the app's AddOns are there, other options, other values in the client's environment.
 OTHER_WAYS = (
-    ('wine says more', [], {'WINEDEBUG': '+timestamp,+pid,err+all,fixme+all,+loaddll,+seh'}),
-    ('careful translation', [], {'FEX_TSOENABLED': '1', 'FEX_VECTORTSOENABLED': '1', 'FEX_MEMCPYSETTSOENABLED': '1', 'FEX_MULTIBLOCK': '0', 'FEX_X87REDUCEDPRECISION': '0',
-                                 'FEX_SMCCHECKS': 'full'}),
-    ('wine draws', [], {'WINEDLLOVERRIDES': 'winemenubuilder,mshtml,mscoree=;winepulse.drv=;d3d9=b'}),
-    ('opengl', ['--argument=-opengl'], None),
+    ('no film', True, [], None),
+    ('wine says more', True, [], {'WINEDEBUG': '+timestamp,+pid,err+all,fixme+all,+loaddll,+seh'}),
+    ('no addons', False, [], None),
+    ('careful translation', True, [], {'FEX_TSOENABLED': '1', 'FEX_VECTORTSOENABLED': '1', 'FEX_MEMCPYSETTSOENABLED': '1', 'FEX_MULTIBLOCK': '0',
+                                       'FEX_X87REDUCEDPRECISION': '0', 'FEX_SMCCHECKS': 'full'}),
+    ('wine draws', True, [], {'WINEDLLOVERRIDES': 'winemenubuilder,mshtml,mscoree=;winepulse.drv=;d3d9=b'}),
+    ('opengl', True, ['--argument=-opengl'], None),
 )
 
 
@@ -426,13 +444,17 @@ def play(args, screen: Screen) -> None:
             say(visit=title, error=f'{type(error).__name__}: {error}'[:400])
         result = row.leave(); results.append(result); time.sleep(6)
         return result
-    first = visit('first', patience=args.patience, look_around=True)
-    if first['marks'].get('client-started'):
-        second = visit('second', patience=args.patience, stay=args.stay)
+    first, way = visit('first', patience=args.patience, look_around=True), (as_the_app, None)
+    if 'character-entered' not in first['marks']:
+        limit, way = time.monotonic() + args.learning, None
+        for title, addons_too, options, environment in OTHER_WAYS:
+            if time.monotonic() > limit: break
+            without_film(args); other = [*(as_the_app if addons_too else []), *options]
+            row = visit(title, extra=other, environment=environment, patience=min(args.patience / 2, 1200), look_around=True)
+            if 'character-entered' in row['marks']: way = (other, environment); break
+    if way is not None:
+        second = visit('second', extra=way[0], environment=way[1], patience=args.patience, stay=args.stay)
         walked = all('walked' in row['marks'] for row in (first, second))
-    if not any('character-entered' in row['marks'] for row in results):
-        for title, extra, environment in OTHER_WAYS:
-            if 'character-entered' in visit(title, extra=[*as_the_app, *extra], environment=environment, patience=args.patience / 2)['marks']: break
     say(visits=[dict(visit=row['visit'], marks=row['marks'], exit=row['exit'], closed=row.get('closedByAltF4'), crashes=row.get('crashReports', [])) for row in results])
     (args.shared / 'stop').write_text('done')
     require(walked, 'the client did not play twice as the app starts it')
@@ -446,6 +468,7 @@ def main() -> int:
     parser.add_argument('--layers', type=Path, required=True); parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--shared', type=Path); parser.add_argument('--addons', type=Path); parser.add_argument('--screen', default='1280x720')
     parser.add_argument('--patience', type=float, default=2700, help='seconds one start of a real client may take')
+    parser.add_argument('--learning', type=float, default=2400, help='seconds for other ways to run a client that does not get into the world')
     parser.add_argument('--stay', type=float, default=420, help='seconds the second visit stays in the world')
     parser.add_argument('--rehearse', action='store_true', help='the stand-in instead of a real client, the robot player beside it')
     args = parser.parse_args()
