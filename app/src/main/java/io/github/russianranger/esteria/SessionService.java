@@ -483,11 +483,12 @@ public final class SessionService extends Service {
     private String lighterLoad(String reason,long at) {
         try {
             long memory=EsteriaServer.deviceMemory(this);
-            boolean lower=ServerLoad.lighter(root,memory,reason,at);
+            boolean possible=EsteriaServer.loadMatters(root),lower=ServerLoad.lighter(root,memory,reason,at,possible);
             ServerLoad now=ServerLoad.read(root,memory);
-            log("Server load after a memory stop lowered="+lower+" level="+now.level()+" automatic="+now.automatic()+" steps="+now.steps());
+            log("Server load after a memory stop lowered="+lower+" possible="+possible+" level="+now.level()+" automatic="+now.automatic()+" steps="+now.steps());
             if(lower)return "The next start gives the server a lighter load: "+ServerLoad.label(now.level())+" ("+ServerLoad.meaning(now.level())+"). Options → Server load changes it.";
-            return now.automatic()?"The server already has the least load; close other apps before you start."
+            return !possible?"This server has no computer players, wandering bots or auctions to turn down; close other apps before you start."
+                :now.automatic()?"The server already has the least load; close other apps before you start."
                 :"You chose the server load "+ServerLoad.label(now.level())+" yourself; a lighter one asks for less memory (Options → Server load).";
         } catch(IOException unwritable) {
             log("Server load not changed: "+unwritable.getMessage());

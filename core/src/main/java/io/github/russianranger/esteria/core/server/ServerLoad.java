@@ -4,13 +4,18 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * How much of the device a profile's servers may take, from what their makers set (0) to the least (3). The app
@@ -21,7 +26,7 @@ import java.util.UUID;
 public final class ServerLoad {
     public static final int FULL = 0, LEAST = 3, AUTOMATIC = -1;
     public static final String FILE = "state/server-load.properties";
-    private static final int MAX_FILE = 4096, MAX_REASON = 300;
+    private static final int MAX_FILE = 4096, MAX_REASON = 300, MAX_CONFIGURATION = 4 << 20;
     private static final String[] LABELS = {"Full", "Reduced", "Light", "Least"};
     private static final String[] MEANINGS = {
         "what the server's makers set, with at most 80 computer players where they set no number",
@@ -75,13 +80,32 @@ public final class ServerLoad {
         write(root, level, 0, "", 0, before.judged);
     }
 
+    /** What a level limits, and the least it leaves ({@code LOAD_LIMITS} in runtime/esteria_server.py). */
+    private static final Pattern LIMITED = Pattern.compile("(?m)^[ \\t]*(?:((?:AiPlayerbot|Playerbots)\\.MaxRandomBots|NpcBot\\.WanderingBots\\.Continents\\.Count)"
+        + "|(Auctionator\\.(?:Alliance|Horde|Neutral)Seller\\.MaxAuctions)|(MapUpdate\\.Threads))[ \\t]*=[ \\t]*\"?([0-9]{1,9})");
+
+    /** Whether a lighter load would change anything for the server configured in this folder (worldserver.conf, modules/*.conf). */
+    public static boolean reducible(Path configuration) {
+        List<Path> files = new ArrayList<>();
+        files.add(configuration.resolve("worldserver.conf"));
+        try (DirectoryStream<Path> modules = Files.newDirectoryStream(configuration.resolve("modules"), "*.conf")) { for (Path file : modules) files.add(file); }
+        catch (IOException none) { /* A server without modules. */ }
+        for (Path file : files) try {
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_CONFIGURATION) continue;
+            for (Matcher found = LIMITED.matcher(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)); found.find();)
+                if (Long.parseLong(found.group(4)) > (found.group(2) != null ? 200 : found.group(3) != null ? 1 : 0)) return true;
+        } catch (IOException unreadable) { /* It says nothing. */ }
+        return false;
+    }
+
     /**
-     * Android ended a session for memory at {@code at}: the next start takes one level less. False when it stays:
-     * the owner chose the level, or there is nothing less. The ending is noted as judged either way.
+     * Android ended a session for memory at {@code at}: the next start takes one level less. False when it stays: the
+     * owner chose the level, nothing less is left, or it would change nothing ({@code possible}). The ending is noted
+     * as judged either way.
      */
-    public static boolean lighter(Path root, long totalBytes, String reason, long at) throws IOException {
+    public static boolean lighter(Path root, long totalBytes, String reason, long at, boolean possible) throws IOException {
         ServerLoad before = read(root, totalBytes);
-        boolean lower = before.automatic() && before.level() < LEAST;
+        boolean lower = possible && before.automatic() && before.level() < LEAST;
         if (lower) write(root, AUTOMATIC, before.steps + 1, clean(reason), at, Math.max(before.judged, at));
         else write(root, before.chosen, before.steps, before.reason, before.at, Math.max(before.judged, at));
         return lower;

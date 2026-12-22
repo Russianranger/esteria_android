@@ -419,6 +419,9 @@ public final class EsteriaServer {
     /** How much of the device the active profile's servers may take ({@link ServerLoad}). */
     public static ServerLoad load(Context context, Path root) { return ServerLoad.read(root, deviceMemory(context)); }
 
+    /** Whether the active profile's server has anything a lighter load turns down, by the configuration its last start wrote. */
+    public static boolean loadMatters(Path root) throws IOException { return ServerLoad.reducible(work(root).resolve("state/config")); }
+
     /** The device's memory as Android reports it to apps; 0, the smallest device, while it cannot be read. */
     public static long deviceMemory(Context context) {
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();

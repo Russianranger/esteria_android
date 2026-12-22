@@ -270,9 +270,10 @@ def esteria(pid):
     for each in servers:
         shell('kill', '-9', str(each))
     finished('ESTERIA_SERVER_TEST', moment, 10); alive(pid)
-    status('Android ended the server', 'memory'); shot('server-ended')
+    # Esteria's computer players are off, so there is nothing a lighter load would turn down, and the app says so.
+    status('Android ended the server', 'no computer players'); shot('server-ended')
     page('Options'); after = see('Server load · Automatic').text; say('load', first, '→', after)
-    require(after != first or 'Least' in first, 'the next start is no lighter')
+    require(after == first, 'the load went down without anything to turn down')
 
     page('Play'); tap('Test-start the servers'); wait_for_world_server()
     shell('kill', '-9', pid); say('the app was ended')

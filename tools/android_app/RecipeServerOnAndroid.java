@@ -97,8 +97,11 @@ public final class RecipeServerOnAndroid {
         EsteriaServer.Failure ended = failing(context, root, runtime, server, true);
         InstalledApp.say("ended server: " + ended.getMessage());
         InstalledApp.require(ended.cause != null && ended.cause.id.equals(FailureCauses.MEMORY), "a server Android ended is not named");
-        InstalledApp.require(ServerLoad.lighter(root, EsteriaServer.deviceMemory(context), ended.cause.text, System.currentTimeMillis()) == before.level() < ServerLoad.LEAST
-            && EsteriaServer.load(context, root).level() == Math.min(ServerLoad.LEAST, before.level() + 1), "the next start is no lighter");
+        // Esteria has nothing to turn down (its computer players are off); From the Ashes has bots and auctions.
+        boolean matters = EsteriaServer.loadMatters(root);
+        InstalledApp.require(matters == server.recipe().id.equals("fta"), "whether a load matters is misread: " + matters);
+        InstalledApp.require(ServerLoad.lighter(root, EsteriaServer.deviceMemory(context), ended.cause.text, System.currentTimeMillis(), matters) == matters
+            && EsteriaServer.load(context, root).level() == before.level() + (matters ? 1 : 0), "the next start's load is wrong");
     }
 
     /** A session whose servers do not start, or whose world server is ended once they are ready ({@code kill}); its failure as the app words it. */
