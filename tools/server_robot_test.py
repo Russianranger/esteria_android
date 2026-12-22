@@ -211,15 +211,21 @@ class Device:
                     event = json.loads(line)
                     require(event['event'] != 'failed', f"{event.get('detail')}\n{event.get('log', '')[-2000:]}")
                     if event['event'] == 'ready': break
-                before = self.character_row(); (shared / 'ready').write_text('ready'); say(serving=before)
+                before = self.character_row(); say(serving=before)
                 deadline = time.monotonic() + seconds
                 while time.monotonic() < deadline and not (shared / 'stop').exists():
-                    account = self.query(f"SELECT online FROM acore_auth.account WHERE id={int(intent['accountId'])}")
-                    online = self.query(f"SELECT online FROM acore_characters.characters WHERE name='{NAME}'")
-                    now = dict(sessionOnline=account == ['1'], characterOnline=online == ['1'])
+                    require(servers.poll() is None, 'the servers ended while the client played')
+                    # Every accepted password gives the account a new session key; its hash only says that it is another one.
+                    account = self.query("SELECT online, LEFT(SHA2(IFNULL(session_key, ''), 256), 16) FROM acore_auth.account "
+                                         f"WHERE id={int(intent['accountId'])}")[0].split('\t')
+                    character = self.character_row()
+                    now = dict(sessionOnline=account[0] == '1', characterOnline=character['online'] == 1)
                     for key, value in now.items():
+                        if value != seen.get(key + 'Now', False): seen[key + 'Now'] = value; say(client=key, now=value)
                         if value and not seen[key]: seen[key] = True; say(reached=key)
+                    now |= dict(login=account[1], position=[character[axis] for axis in 'xyz'])
                     (shared / 'world.new').write_text(json.dumps(now)); os.replace(shared / 'world.new', shared / 'world.json')
+                    (shared / 'ready').write_text('ready')
                     time.sleep(2)
                 time.sleep(25)  # the server lets a closed client's character stand for a moment before it saves it
             finally:

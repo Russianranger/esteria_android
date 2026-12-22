@@ -1,15 +1,19 @@
 name: AzeRRothMulti Windows client
 # The app's own runner for servers' Windows clients (runtime/windows_client.py) in the app's Wine filesystem.
 # standin: a 32-bit program of ours that behaves like a client proves every step of the runner on each change.
-# play: a real 3.3.5a Wow.exe against a From the Ashes server; only by hand, because the public client's host
-# refuses CI machines. The picture is drawn by the CPU here; speed says nothing about a device.
+# play, only by hand: a client plays on an AzerothCore and a From the Ashes server, each started twice as the app
+#   starts it. With "public-client" that is the real 3.3.5a Wow.exe of the ChromieCraft project, which its own torrent
+#   brings for this one run (tools/public_client.py); only on the owner's word. "rehearsal" takes the stand-in with the
+#   robot player beside it and asks only whether the torrent answers.
+# The picture is drawn by the processor here; its speed says nothing about a device.
 on:
   workflow_dispatch:
     inputs:
       play:
-        description: also play with the public 3.3.5a client
-        type: boolean
-        default: false
+        description: Which client also plays on real servers
+        type: choice
+        options: ['no', rehearsal, public-client]
+        default: 'no'
   push:
     branches: [azerrothmulti]
     paths:
@@ -25,16 +29,18 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: azerrothmulti-windows-client-${{ github.ref }}
-  cancel-in-progress: true
+  group: azerrothmulti-windows-client-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 env:
   MYSQL_VERSION: 8.0.46-0ubuntu0.24.04.4
   RUNTIME_URL: https://github.com/Russianranger/esteria_android/releases/download/deps-server-arm64-b06de55-21a9e8020aac/server-runtime-arm64.tar.gz
   DATA_URL: https://github.com/wowgaming/client-data/releases/download/v20.0/Data.zip
   DATA_SHA256: a3d4df635ae6c2c8f08052c32a79e0f806955150ad36b014a823dd08a32a4610
+  # The kit pinned in the app (app/src/main/assets/build-kit/kits/toolchain.kit.json), run 50964989199.
+  TOOLCHAIN_ARTIFACT: 17507598011
 jobs:
   standin:
-    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti' && (github.event_name == 'push' || inputs.play == 'no')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -66,84 +72,107 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
   play:
-    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti' && github.event_name == 'workflow_dispatch' && inputs.play
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti' && github.event_name == 'workflow_dispatch' && inputs.play != 'no'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 240
+    timeout-minutes: 355
+    env:
+      REHEARSAL: ${{ inputs.play == 'rehearsal' && '1' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: The public client, verified piece by piece (in the background)
+      - name: The client, in the background
         run: |
+          set -euo pipefail
           mkdir -p out
-          nohup python3 tools/public_client.py --output "$RUNNER_TEMP/client" > out/client.log 2>&1 &
+          sudo apt-get update -qq; sudo apt-get install --no-install-recommends -y aria2 python3-pil > /dev/null
+          nohup python3 -u tools/public_client.py --output "$RUNNER_TEMP/client" --minutes 170 ${REHEARSAL:+--check} > out/client.log 2>&1 &
           echo $! > "$RUNNER_TEMP/client.pid"
-          # A source that is gone shows at once; do not build a server for nothing.
-          sleep 60; cat out/client.log
-          kill -0 "$(cat "$RUNNER_TEMP/client.pid")"
+          [ -z "$REHEARSAL" ] || bash tools/windows_client_standin.sh "$RUNNER_TEMP/client" "$RUNNER_TEMP/ends-at-once.exe" | tail -3
+          # A torrent nobody answers for shows soon; do not start servers for nothing.
+          sleep 90; cat out/client.log
+          kill -0 "$(cat "$RUNNER_TEMP/client.pid")" || [ -n "$REHEARSAL" ]
       - name: The app's Wine filesystem, Direct3D layer and controller AddOns
         run: bash tools/windows_client_inputs.sh "$RUNNER_TEMP"
       - name: The app's server runtime and the public server data
         run: bash tools/robot_inputs.sh "$RUNNER_TEMP/in"
-      - name: From the Ashes programs built from this exact kit
-        id: programs
+      # The same key and paths as azerrothmulti-new-server.yml, whose runs keep these programs.
+      - name: AzerothCore as the new-server test built it
+        id: azerothcore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ runner.temp }}/in/programs-*
+            ${{ runner.temp }}/in/content-*
+            ${{ runner.temp }}/in/releases
+          key: new-server-azerothcore-46f7c899dc7688865030d23a2b308ccfde857d8e 9c50e518649bfe29cfed28fa54d033ae1b4fd77a-${{ hashFiles('config/server-recipes/azerothcore.json', 'runtime/source_kit.py', 'runtime/source_archive.py', 'runtime/server_recipe.py', 'tools/robot_source_build.py', 'app/src/main/assets/build-kit/**') }}
+      - name: Build it when no earlier run kept it
+        if: steps.azerothcore.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: 46f7c899dc7688865030d23a2b308ccfde857d8e
+        run: |
+          set -euo pipefail
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$TOOLCHAIN_ARTIFACT/zip" > "$RUNNER_TEMP/toolchain.zip"
+          mkdir "$RUNNER_TEMP/toolchain"; unzip -q "$RUNNER_TEMP/toolchain.zip" -d "$RUNNER_TEMP/toolchain"; rm "$RUNNER_TEMP/toolchain.zip"
+          docker import --platform linux/arm64 "$RUNNER_TEMP/toolchain/environment/build-environment-arm64.tar.gz" azm-build-env > /dev/null
+          python3 tools/robot_source_build.py --recipe config/server-recipes/azerothcore.json --repository azerothcore/azerothcore-wotlk --commit "$COMMIT" \
+            --toolchain "$RUNNER_TEMP/toolchain" --ccache "$RUNNER_TEMP/ccache" --work "$RUNNER_TEMP/build" --programs "$RUNNER_TEMP/in/programs-46f7c899" \
+            --content "$RUNNER_TEMP/in/content-46f7c899" --logs out/build
+          echo " --release programs=/in/programs-46f7c899,content=/in/content-46f7c899,revision=$COMMIT" > "$RUNNER_TEMP/in/releases"
+      - name: From the Ashes programs built from the kit the app pins
+        id: fta
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/in/fta-programs
           key: fta-programs-${{ hashFiles('app/src/main/assets/build-kit/kits/fta.kit.json', 'app/src/main/assets/build-kit/guest/**') }}
-      - name: Build the server from its kit when no earlier run kept it
-        if: steps.programs.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # In both tests the server saves a character every ten seconds, so that a step shows; the first also gives a client
+      # five minutes instead of ten to answer Warden's questions, the second asks none.
+      - name: An AzerothCore server with a character, held open
         run: |
-          python3 tools/robot_kit_build.py --kit app/src/main/assets/build-kit/kits/fta.kit.json --artifact 17020319195 \
-            --work "$RUNNER_TEMP/build" --programs "$RUNNER_TEMP/in/fta-programs" --logs out/build
-      - name: Prepare the server, let the robot make its character, and keep it open
-        run: |
-          set -euo pipefail
-          bash tools/robot_fta_content.sh "$RUNNER_TEMP/in"
-          source "$RUNNER_TEMP/in/fta.env"
-          mkdir -p out/robot "$RUNNER_TEMP/work" "$RUNNER_TEMP/world" "$RUNNER_TEMP/shared"
-          docker run -d --name server --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/out/robot:/out" \
-            -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/world:/esteria-world" -v "$RUNNER_TEMP/shared:/shared" azm-server-runtime \
-            /usr/bin/python3 -B /app/tools/server_robot_test.py --recipe fta --mysql-version "$MYSQL_VERSION" \
-            --release "programs=/in/fta-programs,content=/in/fta-content,revision=$REVISION" \
-            --data-zip /in/Data.zip --dbc official-v20 --stand-ins --report /out/report.json --serve /shared
-          while [ ! -f "$RUNNER_TEMP/shared/ready" ]; do
-            [ "$(docker inspect -f '{{.State.Running}}' server)" = true ] || { docker logs server | tail -40; exit 1; }
-            sleep 5
-          done
-          docker logs server | tail -5
+          read -r option release _ < "$RUNNER_TEMP/in/releases"
+          bash tools/windows_client_play.sh serve azerothcore config/server-recipes/azerothcore.json \
+            '{"AC_PLAYER_SAVE_INTERVAL": "10000", "AC_WARDEN_CLIENT_RESPONSE_DELAY": "300"}' "$option" "$release" --dbc official-v20
       - name: Wait for the client's files
         run: |
           pid=$(cat "$RUNNER_TEMP/client.pid")
           while kill -0 "$pid" 2>/dev/null; do sleep 10; done
-          tail -25 out/client.log
-          grep -q '"unpacked"' out/client.log
+          grep -a '^{' out/client.log; grep -a 'SEED\|SD:\|DL:' out/client.log | tail -12 || true; tail -15 out/client.log
+          [ -n "$REHEARSAL" ] || grep -q '"unpacked"' out/client.log
           ls -la "$RUNNER_TEMP/client" | head -40; df -h / | tail -1
-      - name: Play with the real client
+      - name: Play on AzerothCore
+        run: bash tools/windows_client_play.sh play azerothcore "$RUNNER_TEMP/client" ${REHEARSAL:+--rehearse --stay 30}
+      - name: Play on From the Ashes
+        if: always() && steps.fta.outputs.cache-hit == 'true'
         run: |
-          mkdir -p out/play "$RUNNER_TEMP/client-work"
-          docker run --rm --network container:server --shm-size 512m -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/client:/client-folder:ro" \
-            -v "$RUNNER_TEMP/client-work:/work" -v "$RUNNER_TEMP/layers:/layers:ro" -v "$RUNNER_TEMP/shared:/shared" -v "$PWD/out/play:/out" azm-wine \
-            /usr/bin/python3 -B /app/tools/windows_client_drive.py play --client /client-folder --work /work/windows-client --layers /layers \
-            --shared /shared --output /out | tee out/play.log
-      - name: What the server saw, and the pictures
+          # Only a client that draws can show more here.
+          grep -q '"reached": "first-picture"' out/play-azerothcore.log || exit 0
+          bash tools/robot_fta_content.sh "$RUNNER_TEMP/in"
+          source "$RUNNER_TEMP/in/fta.env"
+          bash tools/windows_client_play.sh serve fta config/server-recipes/fta.json '{"AC_PLAYER_SAVE_INTERVAL": "10000", "AC_WARDEN_ENABLED": "0"}' \
+            --release "programs=/in/fta-programs,content=/in/fta-content,revision=$REVISION" --dbc official-v20 --stand-ins
+          bash tools/windows_client_play.sh play fta "$RUNNER_TEMP/client" --stay 60 ${REHEARSAL:+--rehearse}
+      - name: Rehearsal, a client that ends at once is started in the other ways too
+        if: inputs.play == 'rehearsal'
+        run: |
+          cp -r "$RUNNER_TEMP/client" "$RUNNER_TEMP/broken"; cp "$RUNNER_TEMP/ends-at-once.exe" "$RUNNER_TEMP/broken/Wow.exe"
+          mkdir -p out/play-broken "$RUNNER_TEMP/client-broken"
+          docker run --rm --init --network none --shm-size 1g -e WINE_ANDROID_PRIVATE_PE_COPY=1 -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/broken:/client-folder:ro" \
+            -v "$RUNNER_TEMP/client-broken:/work" -v "$RUNNER_TEMP/layers:/layers:ro" -v "$RUNNER_TEMP/shared-azerothcore:/shared" -v "$PWD/out/play-broken:/out" azm-wine \
+            /usr/bin/python3 -B /app/tools/windows_client_drive.py play --client /client-folder --work /work/windows-client --layers /layers --shared /shared \
+            --output /out --patience 120 | tee out/play-broken.log || true
+          test "$(grep -c '"options"' out/play-broken.log)" = 6
+      - name: The pictures and logs
         if: always()
         run: |
-          touch "$RUNNER_TEMP/shared/stop" 2>/dev/null || sudo touch "$RUNNER_TEMP/shared/stop"
-          docker wait server || true
-          docker logs server > out/server.log 2>&1 || true
-          grep -E 'reached|serving' out/server.log || true
-          bash tools/robot_result.sh out/robot
-          sudo chown -R "$(id -u)" out
-          bash tools/windows_client_pictures.sh out/play
-          grep -q '"characterOnline": true' out/robot/report.json
+          for folder in out/play-*/; do [ -d "$folder" ] && bash tools/windows_client_pictures.sh "$folder" 720; done
+          # Nothing of the client leaves this machine: only what the test itself wrote is kept.
+          rm -rf "$RUNNER_TEMP/client" "$RUNNER_TEMP/client-archive"
       - name: Keep the logs and pictures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows-client-${{ github.sha }}
+          name: windows-client-play-${{ inputs.play }}-${{ github.sha }}
           path: out/
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: warn

@@ -44,9 +44,10 @@ static void setting(const char* settings, const char* name, char* value, int siz
     value[i] = 0;
 }
 static void login(void) {
-    WSADATA data; struct sockaddr_in address; SOCKET link; char line[96]; int count;
+    WSADATA data; struct sockaddr_in address; SOCKET link; char line[96]; int count; DWORD patience = 3000; /* a real realm never answers this */
     if (WSAStartup(MAKEWORD(2, 2), &data)) return;
     link = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    setsockopt(link, SOL_SOCKET, SO_RCVTIMEO, (const char*)&patience, sizeof patience);
     memset(&address, 0, sizeof address); address.sin_family = AF_INET; address.sin_port = htons(3724); address.sin_addr.s_addr = inet_addr(realm);
     if (connect(link, (struct sockaddr*)&address, sizeof address) == 0) {
         snprintf(line, sizeof line, "LOGIN %s\n", account); send(link, line, (int)strlen(line), 0);

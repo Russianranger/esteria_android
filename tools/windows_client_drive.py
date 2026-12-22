@@ -7,7 +7,9 @@ and does what a player does: waits for the picture, types the password, walks, l
   standin  a 32-bit program of ours that behaves like a client (runtime/windows-client-probe/standin.c); it
            reports what it saw and did, so every step of the runner is checked, twice, without a game file
   play     a real client folder, against a server that tools/server_robot_test.py --serve holds open; the
-           server's database says what the client reached
+           server's database says what the client reached. Two starts as the app makes them; only when neither
+           reaches the world, other ways to run the same client, to learn what stops it. --rehearse takes the
+           stand-in instead, with the robot player speaking to the server at its side
 
 Pictures are kept for people. Prints JSON lines, never a password.
 """
@@ -27,7 +29,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import rfb  # noqa: E402
 
-RETURN, BACKSPACE, ALT, F4 = 0xFF0D, 0xFF08, 0xFFE9, 0xFFC1
+RETURN, BACKSPACE, ALT, F4, ESCAPE, TAB = 0xFF0D, 0xFF08, 0xFFE9, 0xFFC1, 0xFF1B, 0xFF09
 
 
 def say(**fields):
@@ -37,6 +39,17 @@ def say(**fields):
 def require(condition, reason):
     if not condition:
         raise SystemExit(reason)
+
+
+# The runner as it is, with other values for the client's own environment: for finding out what stops a client.
+WITH_ENVIRONMENT = '''
+import json, sys
+sys.path.insert(0, sys.argv.pop(1))
+import windows_client as runner
+other, plain = json.loads(sys.argv.pop(1)), runner.client_environment
+runner.client_environment = lambda work: plain(work) | other
+raise SystemExit(runner.main())
+'''
 
 
 class Screen:
@@ -62,9 +75,11 @@ class Screen:
         """Whether the picture is more than one flat colour."""
         return len(set(self.display.picture()[::4001])) > 24
 
-    def sign_in(self, password: str) -> None:
-        for _ in range(24): self.display.press(BACKSPACE)
-        self.display.type(password.lower()); self.display.press(RETURN)
+    def sign_in(self, password: str, account: str = '') -> None:
+        for text, end in ((account.lower(), TAB), (password.lower(), RETURN)):
+            if not text: continue
+            for _ in range(24): self.display.press(BACKSPACE)
+            self.display.type(text); self.display.press(end)
 
     def close(self) -> None:
         self.display.close(); self.server.terminate()
@@ -73,12 +88,14 @@ class Screen:
 class Client:
     """The runner's process and its events."""
 
-    def __init__(self, args, account: str, extra=()):
+    def __init__(self, args, account: str, extra=(), environment: dict | None = None, log: str = 'wine.log'):
         self.events, self.began = [], time.monotonic()
-        self.process = subprocess.Popen(['/usr/bin/python3', '-B', '-s', '-E', str(Path(__file__).resolve().parents[1] / 'runtime/windows_client.py'),
+        runner = Path(__file__).resolve().parents[1] / 'runtime/windows_client.py'
+        start = [str(runner)] if not environment else ['-c', WITH_ENVIRONMENT, str(runner.parent), json.dumps(environment)]
+        self.process = subprocess.Popen(['/usr/bin/python3', '-B', '-s', '-E', *start,
                                          '--client', str(args.client), '--work', str(args.work), '--layers', str(args.layers), '--account', account,
                                          '--screen', args.screen, '--frame-cap', '30', *extra],
-                                        stdout=subprocess.PIPE, stderr=(args.output / 'wine.log').open('ab'), text=True)
+                                        stdout=subprocess.PIPE, stderr=(args.output / log).open('ab'), text=True)
         threading.Thread(target=self.follow, daemon=True).start()
 
     def follow(self) -> None:
@@ -169,34 +186,257 @@ def standin(args, screen: Screen) -> None:
     say(passed=True, framesPerRun=[report['frames'] for report in reports], adapter=reports[0]['adapter'])
 
 
+# ---------------------------------------------------------------- a real client
+
+def changed(before: bytes, after: bytes) -> float:
+    """How much of the picture is another one: the share of sampled points whose colour moved clearly."""
+    points = range(0, min(len(before), len(after)) - 4, 4 * 97)
+    return sum(1 for at in points if any(abs(before[at + part] - after[at + part]) > 24 for part in range(3))) / max(1, len(points))
+
+
+def processes(name: str) -> list[int]:
+    found = []
+    for path in Path('/proc').glob('[0-9]*/comm'):
+        try:
+            if path.read_text().strip().lower() == name: found.append(int(path.parent.name))
+        except OSError: pass
+    return found
+
+
+def movie() -> str:
+    """The film the client plays now, if any: its files are open only while it plays them."""
+    for path in Path('/proc').glob('[0-9]*/fd/*'):
+        try: target = os.readlink(path)
+        except OSError: continue
+        if target.lower().endswith('.avi'): return Path(target).name
+    return ''
+
+
+def memory(name: str) -> dict:
+    """The client's memory in MiB: resident now and at most, and its whole address space."""
+    for process in processes(name):
+        try: text = Path(f'/proc/{process}/status').read_text()
+        except OSError: continue
+        table = dict(line.split(':', 1) for line in text.splitlines() if ':' in line)
+        if 'VmRSS' in table:
+            return dict(resident=int(table['VmRSS'].split()[0]) >> 10, most=int(table['VmHWM'].split()[0]) >> 10, addresses=int(table['VmSize'].split()[0]) >> 10,
+                        threads=int(table['Threads']))
+    return {}
+
+
+def busiest(name: str, seconds: float = 12) -> dict:
+    """What the client's threads take of one processor each: its own thread is what a device's processor must carry."""
+    def times():
+        found = {}
+        for process in processes(name):
+            for path in Path(f'/proc/{process}/task').glob('*/stat'):
+                try: head, tail = path.read_text().rsplit(')', 1)
+                except OSError: continue
+                fields = tail.split(); found[path.parent.name] = (head.split('(', 1)[1], int(fields[11]) + int(fields[12]))
+        return found
+    before, began = times(), time.monotonic(); time.sleep(seconds); after = times(); passed = time.monotonic() - began
+    rows = [(round((ticks - before[thread][1]) / os.sysconf('SC_CLK_TCK') / passed * 100), title + ('' if thread not in map(str, processes(name)) else ' (first)'))
+            for thread, (title, ticks) in after.items() if thread in before]
+    return {f'{title} #{number}': share for number, (share, title) in enumerate(sorted(rows, reverse=True)[:9], 1) if share}
+
+
+class Understudy:
+    """Speaks to the server in a rehearsal, where the stand-in client cannot: the robot player's visit once a password was typed."""
+
+    def __init__(self, intent: dict):
+        self.intent, self.thread = intent, None
+
+    def typed(self) -> None:
+        if self.thread is None or not self.thread.is_alive():
+            self.thread = threading.Thread(target=self.visit, daemon=True); self.thread.start()
+
+    def visit(self) -> None:
+        from tools import auth_protocol as auth, robot_player as robot
+        time.sleep(10)
+        with socket.create_connection(('127.0.0.1', 3724), timeout=30) as logon: _, key = auth.login(logon, self.intent)
+        world = robot.World(self.intent['username'], key)
+        try:
+            world.wait(timeout=15)
+            guid = robot.character(world, 'Robotest', create=False); place = robot.enter(world, guid)
+            world.wait(timeout=20); robot.move(world, guid, place, seconds=4); world.wait(timeout=45); robot.leave(world)
+        finally: world.close()
+
+
+class Visit:
+    """One start of the client: everything a player does, and what screen and server show of it, second by second."""
+
+    def __init__(self, args, screen: Screen, intent: dict, title: str, *, extra=(), environment=None, patience: float, understudy: Understudy | None):
+        self.args, self.screen, self.intent, self.title, self.understudy = args, screen, intent, title, understudy
+        self.marks, self.pictures, self.spare, self.ending = {}, 0, 0, time.monotonic() + patience
+        self.known = self.world().get('login')
+        self.scene, self.scene_at, self.scenes = None, time.monotonic(), 0
+        say(visit=title, options=list(extra), environment=environment or {})
+        self.client = Client(args, intent['username'], extra, environment, f'wine-{title.replace(" ", "-")}.log')
+
+    def mark(self, name: str, **more) -> None:
+        if name not in self.marks:
+            self.marks[name] = round(time.monotonic() - self.client.began, 1); say(visit=self.title, reached=name, seconds=self.marks[name], **more)
+
+    def world(self) -> dict:
+        try: return json.loads((self.args.shared / 'world.json').read_text())
+        except (OSError, ValueError): return {}
+
+    def accepted(self) -> bool:
+        """The server took a password: it has another session key for the account than before."""
+        now = self.world()
+        return now.get('login', self.known) != self.known or now.get('sessionOnline') is True
+
+    def picture(self, name: str, spare: bool = False) -> None:
+        """Pictures for people; those of waiting only while there are few."""
+        if self.pictures >= 48 or spare and self.spare >= 9: return
+        self.pictures += 1; self.spare += spare; self.screen.picture(f'{self.title}-{name}'.replace(' ', '-'))
+
+    def look(self) -> bytes:
+        """The screen now; a picture that is mostly another one is a new scene, and kept."""
+        now = self.screen.display.picture()
+        if self.scene is None or changed(self.scene, now) > 0.45:
+            self.scene, self.scene_at = now, time.monotonic(); self.scenes += 1
+            say(visit=self.title, scene=self.scenes, seconds=round(time.monotonic() - self.client.began, 1)); self.picture(f'scene-{self.scenes}')
+        return now
+
+    def alive(self) -> bool: return self.client.process.poll() is None
+
+    def until(self, condition, act, first: float, every: float, limit: float) -> bool:
+        """Watch until something is reached; what the player does in the meantime comes first after a while, then now and then."""
+        began = time.monotonic(); due, shown, number = began + first, began, 0
+        while time.monotonic() < min(began + limit, self.ending):
+            if condition(): return True
+            if not self.alive(): say(visit=self.title, ended=self.client.events[-1:]); return False
+            self.look()
+            if time.monotonic() >= due: number += 1; act(number); due = time.monotonic() + every
+            if time.monotonic() - shown > 75: shown = time.monotonic(); self.picture('meanwhile', spare=True); say(visit=self.title, memory=memory('wow.exe'), film=movie())
+            time.sleep(1.5)
+        return condition()
+
+    def start(self) -> bool:
+        """Until the client draws. A message box is no picture yet; Return answers it."""
+        def answer(number): self.picture('no-picture-yet'); self.screen.display.press(RETURN)
+        if not self.until(lambda: self.client.phase('windows-client-started') is not None, lambda number: None, 60, 60, 900): return False
+        self.mark('client-started')
+        if not self.until(self.screen.busy, answer, 90, 60, 600): return False
+        self.mark('first-picture'); self.picture('first')
+        return True
+
+    def log_in(self) -> bool:
+        def act(number):
+            film = movie()
+            if film:
+                say(visit=self.title, film=film); self.picture('film'); self.screen.display.press(ESCAPE); time.sleep(4); self.look()
+            if number == 2 or number > 3: self.screen.display.click(self.screen.display.width // 2, self.screen.display.height - 40)
+            self.picture(f'login-{number}')
+            # The name is filled in and the cursor stands in the password; the third time both are typed.
+            self.screen.sign_in(self.intent['password'], self.intent['username'] if number % 3 == 0 else '')
+            if self.understudy: self.understudy.typed()
+            say(visit=self.title, typed=number); time.sleep(6); self.picture(f'typed-{number}')
+        if not self.until(self.accepted, act, 25, 95, 1200): return False
+        self.mark('password-accepted')
+
+        def realm(number): self.picture('realms'); self.screen.display.press(RETURN)
+        if not self.until(lambda: self.world().get('sessionOnline') is True, realm, 40, 45, 600): return False
+        self.mark('realm-entered'); return True
+
+    def enter(self) -> bool:
+        def choose(number): self.look(); self.picture('characters'); say(visit=self.title, memory=memory('wow.exe')); self.screen.display.press(RETURN)
+        if not self.until(lambda: self.world().get('characterOnline') is True, choose, 25, 90, 900): return False
+        self.mark('character-entered'); return True
+
+    def place(self) -> list | None: return self.world().get('position')
+
+    def walk(self) -> bool:
+        """W until the server has the character somewhere else; the server saves its place every few seconds in this test."""
+        origin = self.place(); began = time.monotonic()
+        # The world is there when the loading picture went and another one has stood for a while.
+        self.until(lambda: time.monotonic() - began > 45 and time.monotonic() - self.scene_at > 20, lambda number: None, 999, 999, 420)
+        self.picture('world'); say(visit=self.title, memory=memory('wow.exe'), position=origin)
+
+        def moved() -> bool:
+            now = self.place()
+            return bool(origin and now) and sum((a - b) ** 2 for a, b in zip(origin, now)) ** 0.5 > 4
+
+        def act(number):
+            if number in (3, 5): self.screen.display.press(ESCAPE); time.sleep(2)  # a chat line or a window may hold the keys
+            for _ in range(2): self.screen.display.press(ord('w'), hold=2.5)
+            time.sleep(2); self.picture(f'walk-{number}')
+        if not self.until(moved, act, 0, 25, 420): return False
+        self.mark('walked', origin=origin, now=self.place()); return True
+
+    def leave(self) -> dict:
+        """Alt+F4, as the app closes a client; forced only when that does not end it."""
+        result = dict(visit=self.title, marks=self.marks, memory=memory('wow.exe'))
+        try:
+            if self.alive():
+                self.screen.display.press(ALT, F4); asked = time.monotonic()
+                while self.alive() and time.monotonic() - asked < 90: time.sleep(0.5)
+                result['closedByAltF4'] = not self.alive(); result['closeSeconds'] = round(time.monotonic() - asked, 1)
+                if self.alive(): self.picture('does-not-close')
+        finally:
+            result['exit'] = self.client.end()
+        time.sleep(1)
+        result['events'] = [event for event in self.client.events if event.get('phase') == 'windows-client-exited' or event.get('event') == 'failed']
+        for log in sorted((self.args.work / 'state/Errors').glob('*.txt'), key=lambda path: path.stat().st_mtime):
+            target = self.args.output / f'crash-{log.name.replace(" ", "_")}'
+            if not target.exists(): target.write_bytes(log.read_bytes()[:200000]); result.setdefault('crashReports', []).append(target.name)
+        say(result=result); return result
+
+
+# Only when the client does not get into the world as the app starts it: what else it may need. For learning, not for the app.
+OTHER_WAYS = (
+    ('wine says more', [], {'WINEDEBUG': '+timestamp,+pid,err+all,fixme+all,+loaddll,+seh'}),
+    ('careful translation', [], {'FEX_TSOENABLED': '1', 'FEX_VECTORTSOENABLED': '1', 'FEX_MEMCPYSETTSOENABLED': '1', 'FEX_MULTIBLOCK': '0', 'FEX_X87REDUCEDPRECISION': '0',
+                                 'FEX_SMCCHECKS': 'full'}),
+    ('wine draws', [], {'WINEDLLOVERRIDES': 'winemenubuilder,mshtml,mscoree=;winepulse.drv=;d3d9=b'}),
+    ('opengl', ['--argument=-opengl'], None),
+)
+
+
 def play(args, screen: Screen) -> None:
     intent = json.loads((args.shared / 'account.json').read_text())
+    understudy = Understudy(intent) if args.rehearse else None
+    addons = [option for name in sorted(path.name for path in args.addons.iterdir() if path.is_dir()) for option in ('--addon', name)] if args.addons else []
+    as_the_app = ['--addons', str(args.addons), *addons] if args.addons else []
+    results, walked = [], False
+    say(processors=os.cpu_count(), memory=Path('/proc/meminfo').read_text().split('\n')[0].split()[1], addons=addons[1::2])
 
-    def world() -> dict:
-        try: return json.loads((args.shared / 'world.json').read_text())
-        except (OSError, ValueError): return {}
-    client, attempts = Client(args, intent['username']), [0]
-    try:
-        require(client.wait('client-started', lambda: client.phase('windows-client-started'), 900), 'the client was not started')
-        require(client.wait('first-picture', screen.busy, args.login_timeout), 'the client drew nothing')
-        screen.picture('first'); time.sleep(30)
+    def visit(title, *, extra=as_the_app, environment=None, patience, stay=0.0, look_around=False) -> dict:
+        # The server lets go of the last visit's character before the next one begins.
+        limit = time.monotonic() + 180
+        while time.monotonic() < limit:
+            state = json.loads((args.shared / 'world.json').read_text())
+            if not state['sessionOnline'] and not state['characterOnline']: break
+            time.sleep(2)
+        row = Visit(args, screen, intent, title, extra=extra, environment=environment, patience=patience, understudy=understudy)
+        try:
+            if row.start() and row.log_in() and row.enter() and row.walk():
+                say(visit=title, busiest=busiest('wow.exe')); row.picture('walked')
+                if look_around:
+                    for key in 'cmb': screen.display.press(ord(key)); time.sleep(8); row.picture(f'key-{key}'); screen.display.press(ord(key)); time.sleep(3)
+                if stay:
+                    # A server throws a client out that does not answer its questions; it asks from half a minute on.
+                    entered = time.monotonic()
 
-        def sign_in():
-            attempts[0] += 1; screen.picture(f'before-login-{attempts[0]}'); screen.sign_in(intent['password'])
-        require(client.wait('logged-in', lambda: world().get('sessionOnline') is True, args.login_timeout, every=sign_in, interval=5), 'the server saw no login')
-        time.sleep(30); screen.picture('characters')
-
-        def choose(): screen.display.press(RETURN); screen.picture('entering')
-        require(client.wait('in-world', lambda: world().get('characterOnline') is True, args.world_timeout, every=choose, interval=5), 'the character never entered the world')
-        time.sleep(60); screen.picture('world')
-        for _ in range(6): screen.display.press(ord('w'), hold=2.0)
-        time.sleep(10); screen.picture('walked')
-        screen.display.press(ALT, F4)
-        client.wait('client-closed', lambda: client.process.poll() is not None, 90)
-    finally:
-        say(clientExit=client.end()); (args.shared / 'stop').write_text('done')
-        for log in sorted((args.work / 'state/Errors').glob('*.txt'))[-2:]:
-            (args.output / ('crash-' + log.name.replace(' ', '_'))).write_bytes(log.read_bytes()[:60000])
+                    def step(number): screen.display.press(ord('w' if number % 2 else 's'), hold=1.5)
+                    stayed = not row.until(lambda: row.world().get('characterOnline') is not True, step, 20, 40, stay) and row.alive()
+                    say(visit=title, stayed=stayed, seconds=round(time.monotonic() - entered)); row.marks['stayed'] = stayed; row.picture('stayed')
+        except Exception as error:  # noqa: BLE001 - what one start shows must not cost the next one
+            say(visit=title, error=f'{type(error).__name__}: {error}'[:400])
+        result = row.leave(); results.append(result); time.sleep(6)
+        return result
+    first = visit('first', patience=args.patience, look_around=True)
+    if first['marks'].get('client-started'):
+        second = visit('second', patience=args.patience, stay=args.stay)
+        walked = all('walked' in row['marks'] for row in (first, second))
+    if not any('character-entered' in row['marks'] for row in results):
+        for title, extra, environment in OTHER_WAYS:
+            if 'character-entered' in visit(title, extra=[*as_the_app, *extra], environment=environment, patience=args.patience / 2)['marks']: break
+    say(visits=[dict(visit=row['visit'], marks=row['marks'], exit=row['exit'], closed=row.get('closedByAltF4'), crashes=row.get('crashReports', [])) for row in results])
+    (args.shared / 'stop').write_text('done')
+    require(walked, 'the client did not play twice as the app starts it')
+    say(passed=True)
 
 
 def main() -> int:
@@ -205,7 +445,9 @@ def main() -> int:
     parser.add_argument('--client', type=Path, required=True); parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--layers', type=Path, required=True); parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--shared', type=Path); parser.add_argument('--addons', type=Path); parser.add_argument('--screen', default='1280x720')
-    parser.add_argument('--login-timeout', type=float, default=900); parser.add_argument('--world-timeout', type=float, default=1500)
+    parser.add_argument('--patience', type=float, default=2700, help='seconds one start of a real client may take')
+    parser.add_argument('--stay', type=float, default=420, help='seconds the second visit stays in the world')
+    parser.add_argument('--rehearse', action='store_true', help='the stand-in instead of a real client, the robot player beside it')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True); args.work.mkdir(parents=True, exist_ok=True)
     screen = Screen(args.screen, args.output); say(display=[screen.display.width, screen.display.height])
