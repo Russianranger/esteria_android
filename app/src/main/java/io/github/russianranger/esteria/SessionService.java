@@ -505,6 +505,11 @@ public final class SessionService extends Service {
             String what="Android ended the game, as it does when memory runs short";
             return what+". "+lighterLoad(what,System.currentTimeMillis());
         }
+        if(owner.windowsClient()&&!owner.clientExitAcknowledged()) {
+            String why=owner.windowsClientFailure();
+            if(!why.isEmpty())return "The server's own client ended early: "+why+". The server saved and stopped normally. "
+                +(owner.windowsClientCrashed()?"The client's own report is in the support bundle (Tools).":"The support bundle (Tools) has the details.");
+        }
         return null;
     }
     private String serverEnding(EsteriaServer.Failure server) {
@@ -946,7 +951,8 @@ public final class SessionService extends Service {
                 runPreparation(START,()->{owner.start((phase,path,completed,total)->{
                     keepAwake();rememberLogs(owner.diagnosticLogs());preparationProgress(phase,path,completed,total);
                     boolean layout=phase.equals("client-view-layout");
-                    status=(phase.startsWith("shaders-session")?"Verifying prepared shaders…":phase.contains("database")?"Starting the local database…":phase.startsWith("server")?"Starting local services…":"Starting the reconstructed client…")
+                    status=(phase.startsWith("shaders-session")?"Verifying prepared shaders…":phase.contains("database")?"Starting the local database…":phase.startsWith("server")?"Starting local services…"
+                        :owner.windowsClient()?"Starting the server's own client…":"Starting the reconstructed client…")
                         +(path==null||path.isEmpty()||layout?"":"\n"+path);
                     if(phase.startsWith("server-session")&&path!=null&&!path.isEmpty())log("Local services "+path);
                     if(layout&&path!=null&&!path.isEmpty())log("Client launch view: "+path);
@@ -2329,16 +2335,15 @@ public final class SessionService extends Service {
         if(windows) {
             log("Game starting recipe="+server.recipe().id+" server="+server.serverRevision()+" world="+world.getFileName()
                 +" client=windows sha256="+launch[0].digest+" locale="+launch[0].locale);
+            // The offline Android fixture has no graphics chip; a debug build may draw there with the runtime's software driver.
+            boolean chip=!BuildConfig.DEBUG||!Files.exists(root.resolve("state/qa-software-graphics"));
             GameSession.Handle owner=GameSession.beginWindows(this,root,new GameSession.EsteriaSetup(new RuntimeSetup(this,root),runtime,server,world,launch[0]),
-                new GuestBridgeSetup(this,root),new TurnipSetup(this,root),sessionEvents());
+                new GuestBridgeSetup(this,root),chip?new TurnipSetup(this,root):null,sessionEvents());
             try{playGame(owner);}
             finally{
                 rememberEsteriaLogs(null);
                 String why=owner.windowsClientFailure();
-                if(!why.isEmpty()) {
-                    log("Windows client ended early: "+why);
-                    status="The server's own client ended early: "+why+(why.startsWith("it crashed")?". Its own report is in the support bundle (Tools)":"");
-                }
+                if(!why.isEmpty())log("Windows client: "+why);
             }
             return;
         }

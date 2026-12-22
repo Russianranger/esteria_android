@@ -2,8 +2,10 @@
 
 A From the Ashes profile, its server built and set up before (RecipeServerOnAndroid.java puts the finished build, its database and
 its world data into the profile this makes), and a client folder on the device's storage whose Wow.exe is the stand-in
-(runtime/windows-client-probe/standin.c). Then what an owner does: link the folder, allow its program, prepare, start, skip the
-film, log in, stop; start again, and the client crashes; the support bundle, which must say why and name nobody.
+(runtime/windows-client-probe/standin.c). Then what an owner does: link the folder, allow its program, prepare, start. This
+machine has no graphics chip, so the first start ends as one does that cannot draw, and the app must say so; the next ones draw
+with the runtime's software driver: skip the film, log in, stop; start again, and the client crashes; the support bundle, which
+must say why and name nobody.
 
 INPUT (mounted read-only at /esteria-qa/input): source.zip, programs, data (From the Ashes), standin, the Wine runtime's archive,
 observer.jar with RecipeServerOnAndroid, robot.
@@ -82,6 +84,13 @@ def ended(moment, pid):
     say('session', closed); return lines, closed
 
 
+def no_graphics(pid):
+    page('Play'); moment = now(); tap('Start local game')
+    ended(moment, pid)
+    status("The server's own client ended early: it ended by itself after", '(exit code 4)', 'saved and stopped normally'); shot('no-graphics')
+    shell('sh', '-c', f'touch {FILES}/state/qa-software-graphics')
+
+
 def evening(pid):
     account = json.loads(read(f'{FILES}/state/server-work/state/accounts/local-player.json'))
     moment = start(pid); shot('game')
@@ -105,8 +114,8 @@ def crash(pid):
     # What a keyboard sends; the stand-in takes this word for a reason to crash.
     android_tool('input', 'text', 'crash'); time.sleep(1); shot('before-the-crash'); android_tool('input', 'keyevent', 'KEYCODE_ENTER')
     lines, closed = ended(moment, pid)
-    status('it crashed (ERROR #132', 'ILLEGAL_INSTRUCTION', 'support bundle'); shot('crashed')
-    require('forced=false' in closed and any('Windows client ended early: it crashed' in line for line in lines), 'the crash is not in the log')
+    status('it crashed (ERROR #132', 'ILLEGAL_INSTRUCTION', "client's own report is in the support bundle"); shot('crashed')
+    require('forced=false' in closed and any('Windows client: it crashed' in line for line in lines), 'the crash is not in the log')
 
 
 def bundle(pid):
@@ -122,4 +131,4 @@ def bundle(pid):
 
 
 if __name__ == '__main__':
-    app.run('play', profile, client, evening, crash, bundle)
+    app.run('play', profile, client, no_graphics, evening, crash, bundle)

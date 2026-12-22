@@ -420,6 +420,7 @@ public final class GameSession {
         public boolean windowsClient(){return esteria!=null&&esteria.windows!=null;}
         /** Why a Windows client ended early, in its runner's words; empty otherwise. */
         public String windowsClientFailure(){ClientPresentationSession display=presentation;return !windowsClient()||display==null?"":display.windowsClientFailure();}
+        public boolean windowsClientCrashed(){ClientPresentationSession display=presentation;return windowsClient()&&display!=null&&display.windowsClientCrashed();}
         /**
          * Esc, by the player's own tap: it ends the films a Windows client plays at its first start. A controller set up
          * for ConsolePort, which works only in the world, has no button for it there.
@@ -602,7 +603,7 @@ public final class GameSession {
             }
         }
         private void stopClient(ServiceOperationGuard.StopPermit permit)throws IOException {
-            OwnedProcess child=process;
+            OwnedProcess child=process;boolean closedWhenAsked=false;
             if(child!=null&&child.isAlive()) {
                 if(forceRequested.get()) {
                     recovery=true;
@@ -614,11 +615,14 @@ public final class GameSession {
                     while(child.isAlive()&&System.nanoTime()<deadline)try{Thread.sleep(Math.min(50,Math.max(1,TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime()))));}
                         catch(InterruptedException error){Thread.currentThread().interrupt();needsForce=true;throw retained("Client graceful shutdown interrupted",error);}
                     if(child.isAlive()){needsForce=true;throw retained("Client did not acknowledge normal shutdown; explicit force stop or another close attempt is required",null);}
+                    closedWhenAsked=true;
                 }
             }
             if(child!=null) {
                 if(child.isAlive()){needsForce=true;throw retained("Client cleanup remains active",null);}
-                clientExitAcknowledged=child.exitCode()==0&&!child.wasForced()&&child.failure()==null&&!forceRequested.get();
+                // Servers' own clients end with whatever number their libraries leave: one that closed when asked, without a crash report, is fine.
+                boolean normal=child.exitCode()==0||closedWhenAsked&&windowsClient()&&child.exitCode()!=137&&!windowsClientCrashed();
+                clientExitAcknowledged=normal&&!child.wasForced()&&child.failure()==null&&!forceRequested.get();
                 if(!clientExitAcknowledged){recovery=true;remember(new IOException("Client did not exit normally; recovery is required"));}
                 needsForce=false;
             }

@@ -432,6 +432,8 @@ public final class ClientPresentationSession implements AutoCloseable {
         OwnedProcess child=client;
         return child==null||child.isAlive()||child.exitCode()==0?"":runnerFailure(session.resolve("client/logs/stdout.log"),child.exitCode());
     }
+    /** Whether the Windows client wrote a crash report, by its runner's words. */
+    public boolean windowsClientCrashed(){return windowsClientFailure().startsWith("it crashed");}
     public int frameCap(){return frameCap;}
     public Map<String,String> presentationFacts(){return surface == null ? Map.of() : surface.presentationFacts();}
     /** The Esteria client's stall watch and interface load trace (wowdecomp_esteria Tools/WowClient/stall_watch.cpp):

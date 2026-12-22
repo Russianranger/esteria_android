@@ -14,6 +14,7 @@ logs in: the account name is filled in and the server's one realm chosen, the pa
 the app's keyboard input. This program never receives it. A client that writes a crash report is over,
 whatever windows it still shows: it is ended, and the report's facts, without names, go into
 logs/client-report.log with what the client wrote about its connection, picture and sound.
+Ends with 0 when the client closed normally, with 137 when it was killed from outside, else with 1 and the reason.
 
 One JSON object per line on stdout; Wine's own messages go to stderr.
 """
@@ -415,7 +416,8 @@ def run(arguments) -> int:
             if crash in new and new[crash] == size:
                 break
             crash = max(new); size = new[crash]
-    if process.poll() is None:
+    by_itself = process.poll() is not None
+    if not by_itself:
         stop_server(environment)
         try:
             process.wait(timeout=10)
@@ -434,6 +436,11 @@ def run(arguments) -> int:
         text = (view.state / 'Errors' / crash).read_text(encoding='utf-8', errors='replace')[:20000]
         emit(event='failed', reason='client-crashed', detail=f'it crashed ({crash_reason(text)})')
         return 1
+    if by_itself and process.returncode == -signal.SIGKILL:
+        # Android takes the largest process first when memory runs short, and the app knows that by this number.
+        return 128 + signal.SIGKILL
+    if by_itself and process.returncode:
+        emit(event='failed', reason='client-ended', detail=f'it ended by itself after {round(time.monotonic() - started)} s (exit code {process.returncode})')
     return 0 if process.returncode == 0 else 143 if stopping[0] else 1
 
 
