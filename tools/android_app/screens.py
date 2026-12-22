@@ -72,6 +72,25 @@ def swipe(up, shown):
     time.sleep(0.5); return True
 
 
+def same(first, second):
+    return [node.text for node in first] == [node.text for node in second]
+
+
+def to_the_top(scrolls=30):
+    """Up until nothing moves: twice in a row, because a busy screen may miss a swipe."""
+    before, still = nodes(), 0
+    for _ in range(scrolls):
+        if not swipe(False, before):
+            return
+        after = nodes()
+        still = still + 1 if same(before, after) else 0
+        if still == 2:
+            return
+        if still:
+            time.sleep(2)
+        before = after
+
+
 def visible(text, exact=False, found=None):
     wanted = text.casefold()
     for node in found if found is not None else nodes():
@@ -85,23 +104,19 @@ def see(text, exact=False, scrolls=30, needed=True):
     """The text on this page, wherever it is: from here down, then once more from the top."""
     for go in ('down', 'top'):
         if go == 'top':
-            before = nodes()
-            for _ in range(scrolls):
-                if not swipe(False, before):
-                    break
-                after = nodes()
-                if [node.text for node in after] == [node.text for node in before]:
-                    break
-                before = after
-        last = None
+            to_the_top(scrolls)
+        last, still = None, 0
         for _ in range(scrolls):
             shown = nodes()
             node = visible(text, exact, shown)
             if node:
                 return node
             texts = [each.text for each in shown]
-            if texts == last:
+            still = still + 1 if texts == last else 0
+            if still == 2:
                 break
+            if still:
+                time.sleep(2)
             last = texts
             if not swipe(True, shown):
                 break
@@ -215,6 +230,9 @@ def status(*parts):
 
 
 def page(name):
+    """One of the launcher's pages; their buttons are at the top."""
+    if not visible(name, exact=True):
+        to_the_top()
     tap(name, exact=True)
 
 
