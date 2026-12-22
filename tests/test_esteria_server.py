@@ -225,6 +225,31 @@ class EsteriaServerHelperTests(unittest.TestCase):
         document.write_text('not json')
         self.assertEqual(helper.owner_settings(document, state / 'config', reserved), ({}, [], ['document']))
 
+    def test_a_realm_left_unready_does_not_stop_every_later_start(self):
+        class Connection:
+            def __init__(self, flag):
+                self.flag, self.asked = flag, []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def query(self, sql):
+                self.asked.append(sql)
+                if sql.startswith(helper.realm.ROW_SQL):
+                    return [helper.realm.EXPECTED_ROW]
+                return [str(self.flag & 1)] if sql.startswith('SELECT COUNT') else []
+        for flag, change in ((0, False), (2, False), (1, True), (3, True)):
+            connection = Connection(flag)
+            with unittest.mock.patch.object(helper.db, 'read_secret', lambda _: 'ab' * 32), \
+                    unittest.mock.patch.object(helper.db, 'option_file', lambda *_: Connection(0)), \
+                    unittest.mock.patch.object(helper.db, 'Mysql', lambda *_: connection):
+                self.assertEqual(helper.ready_realm(self.root), 'already-local' + ('-and-ready' if change else ''))
+            self.assertEqual([sql for sql in connection.asked if '`flag`=' in sql],
+                             ['UPDATE `acore_auth`.`realmlist` SET `flag`=`flag` & ~1 WHERE `id`=1'] if change else [])
+
     def test_run_takes_the_settings_document(self):
         calls = []
         with unittest.mock.patch.object(helper, 'run_servers', lambda *args: calls.append(args) or 0), \
