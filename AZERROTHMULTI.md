@@ -474,7 +474,7 @@ Stage 2, servers as files, From the Ashes first (v12, built):
    layout as its default (`WOWDECOMP_CONTAINER_SLOTS`), so one more build serves every ordinary
    server; the app picks the client from the source's `UpdateFields.h`.
 
-Stage 3, no app version needed (v13):
+Stage 3, no app version needed (v13, built; "What v13 does" below):
 
 7. **Builds from stored sources** with one shared toolchain kit: a new commit is downloaded, built
    and updated on the device, without CI or an APK (step 3 of "Path to an FTA profile").
@@ -590,6 +590,93 @@ for Retail data; whether that covers models inside patch archives needs a check.
 17 and 22 to 26, also to be checked against the client. With its own `Wow.exe` none of this needs
 porting. FTA's launcher notes already start that `Wow.exe` through Wine on Linux; its deploy notes also
 name a helper program, `WarcraftXLHost.exe`.
+
+## What v13 does (2026-12-22)
+
+**One set of build tools for every server.** The toolchain kit (`azerrothmulti-toolchain-kit.yml`, pinned in
+`app/src/main/assets/build-kit/kits/toolchain.kit.json`, kit `21cc6ddeae40…`) holds the build environment of
+the older kits, byte for byte, without a server in it. The app makes the server's own part itself
+(`runtime/source_kit.py` in the server runtime, `runtime/SourceKits`): from the source in the vault at one
+commit, its submodules and any modules of their own, the recipe's build options, and the recipe's patches as
+far as they fit that version (one the source already has, or that does not fit, is left out and named). A kit
+made this way is a kit like the others: every file hashed, the same guest steps, no network. What a source
+declares as a download and the tools do not carry is named before the build, and fetched only on the owner's
+word, with every address shown and the declared hash checked.
+
+**Versions.** A profile knows the repository and commit it runs. The build page lists the versions stored for
+its server, "Look for a newer version" asks GitHub for the latest commit, and a build can be put to use when it
+finishes. With the programs come that version's own database files, scripts and data tables, unpacked from the
+same source. The next start updates the database behind the undo copy of v12. Until the new servers have run
+once, "Go back" returns to the version before with the database as it was; after that a database only goes
+forward, by commit date, and an older version is refused. Compiled objects are kept (`builds/ccache`, at most
+3 GB) and used again where the code is the same.
+
+**Client packages.** A build of the app's own client may come as a ZIP: what a client build makes
+(`client-bundle.json`, `client-runtime/`, and `shader-tools/` when it brings its own translator). Its
+descriptor names the server layout it speaks and pins every file; the descriptor's SHA-256 is its identity.
+The app stores it only when every file matches, says which servers it fits, and runs it only after its owner
+allowed exactly that package. Each profile chooses its client build; the app's own always stays. A package of
+a kind this version does not know is refused by name, so version 2 of the client can bring a new kind.
+
+**Server load.** `esteria_server.py --load 0..3` limits, in any AzerothCore server that has them, computer
+players (80, 40, 20, none; under both names mod-playerbots has used), wandering NPC bots (300, 150, 75, none),
+auctions per house (2,000, 1,000, 500, 200) and map threads (2, 2, 1, 1). At 0 a recipe's own values stand and
+only what no recipe describes is limited. The app starts at 0 with 10 GB of memory or more, at 1 with 6.5, at 2
+with 4.5, else at 3 (`core/.../server/ServerLoad`), and goes one level down when Android ended a session for
+memory: the world server or the game killed, or the whole app, which its exit record says at the next start.
+Options → Server load shows and changes it; what the owner sets in Server settings always wins.
+
+**Failures in plain words.** A failed server's last words travel apart from the message, and
+`core/.../diagnostics/FailureCauses` reads known causes from them, from the database updater's report and from a
+build's last pass: memory, storage, data tables or maps that are missing or of another version, a database that
+lacks what this version reads, a taken port, an unreachable database, a check the server failed; missing
+libraries and downloads, compile and link errors. Each comes with what helps, and the build page offers the
+matching action. The texts are AzerothCore's own (checked against its source); anything unknown is shown as it is.
+A port that already answers is refused at once: another program there would have been taken for the server.
+
+**A server the app has never seen**: add a profile from the AzerothCore recipe, give it the repository's link
+(and modules that lie beside the server), build, link the client, prepare. This is the roadmap's finish line, and
+it passed on Android (table below).
+
+**The app as its owner uses it** (`tools/android_app/screens.py`): on Android in CI the test opens every page and
+screen, sets an Esteria profile up through its buttons, ends the world server and the app while they run, takes a
+new server from its archive through a stopped and resumed build to a test-start, and exports the support bundle,
+which must not name a profile. The pictures it prints into its log are the first look at the screens without a
+device. They showed the app's name broken over two lines, a server state written as raw data, and an address made
+up for an imported archive; the reader itself could not read the launcher at all, because buttons were switched on
+and off four times a second; and a build its owner stopped was recorded as a failed one, so the page did not offer to
+go on with it (all fixed). A support bundle leaves out profile names in every fact and log line, also of profiles
+renamed or removed since and of lines older versions wrote.
+
+**A profile that never started again** was the worst thing this test found, and every version since v1 has it (the
+Esteria app too). A world server marks its realm as not ready while it starts. When Android ends it just then, the
+mark stays; the authserver marks the realm offline as well, finds none it may offer and ends, at every later start.
+The helper now reasserts its realm before every start, and both the robot test and the Android test end a starting
+world server on purpose.
+
+| What | Run | Result |
+| --- | --- | --- |
+| Host checks and package, versionCode 13 | 51024835759, 51024835820 at `fd55e08` | success |
+| Servers built from stored sources with the toolchain kit, ARM64 Linux, each played by the robot, ended while starting, restarted, backed up and restored | 51006230824 | AzerothCore in two versions: compile 765 s, then 754 s with 166 of 1,145 objects reused; world server 1.3 to 1.4 GB, ready in 8 s. With mod-playerbots: compile 2,474 s; 3.7 GB at load 0, 3.0 GB at load 2 (4.0 to 4.1 GB without limits, in earlier runs). From the Ashes: 1,302 s, 2.2 GB, ready in 15 to 17 s. EsteriaWoW `a53fb1b5`: 4,674 s, 2.7 GB, ready in 56 s, later 15 s |
+| Robot player: Esteria new and updated (the bundle in the app), From the Ashes (its older kit) | 51004724497 | success |
+| The installed APK on Android 13 ARM64 under PRoot: Esteria, From the Ashes, stand-in Windows client, client package | 51027362359 | success |
+| The same: an AzerothCore commit the app has never seen, from its archive and the toolchain kit to play, then a newer commit, back to the first, and forward for good | 51027362359 | success; 16 min 15 s on four cores, the newer commit 15 min 30 s with 166 of 1,145 objects reused; ready in 12 s; the older version refused at the end |
+| The same: the app's own pages and buttons (`screens.py`) | 51036732176 | success; Esteria ready in 65 s, then 20 s; the never-seen server built with one stop in 18 min 44 s and ready in 12 s; the support bundle names no profile. In 51027362359 this test had lost its way on a page near the end (a swipe a busy screen missed), so it was repeated on the same package with a more patient scroll |
+| Stand-in client under Wine and FEX on ARM64 Linux | 50975905336 | success |
+
+**Not proven:** a real `Wow.exe`; on the device graphics, speed, heat, memory beside the client, and whether the
+lighter load is enough there. The lookup at GitHub runs only on a device, because the Android fixture has no network.
+
+**One session on the Thor, for v12 and v13 together** (a support bundle after each step that surprises):
+
+1. Install over what is there. Esteria: start it; its database moves from `ccb64f09` behind a backup, the character
+   stands where it stood.
+2. From the Ashes: import the toolchain ZIP once, build, use the build. Note the time, heat and lowest free memory
+   (Build history). Prepare with FTA's data folder, then test-start.
+3. From the Ashes with the app's own client: login, movement, controller, ConsolePort, races 9, 14, 17 and 22 to 26,
+   the Thermal Anvil's model. Then with its own `Wow.exe`: does it draw, does it take input, how warm and how fast is it,
+   what memory is left beside the server.
+4. Look for a newer version of a server over the network, and leave the game with Quit both times: saved, and it starts again.
 
 ## Two kinds of client (owner decision, 2026-12-21)
 
