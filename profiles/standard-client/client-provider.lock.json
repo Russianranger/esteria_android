@@ -1,0 +1,16 @@
+{
+  "androidRuntimeQualified": false,
+  "artifact": {
+    "bytes": 55668092,
+    "sha256": "6931844c508328e3a87f159d103f90db68f67229e1d1b7cb06f37ddc7d506e4d"
+  },
+  "artifactId": 17501749053,
+  "artifactName": "client-ARM64-standard-d71c03acc124b7e470a2870d8c72fd2bca707d76",
+  "attempt": 1,
+  "buildId": "50950570103.1",
+  "formatVersion": 1,
+  "repository": "Russianranger/wowdecomp_esteria",
+  "scope": "esteria-client-build-artifact",
+  "sourceRevision": "d71c03acc124b7e470a2870d8c72fd2bca707d76",
+  "workflowRun": 50950570103
+}

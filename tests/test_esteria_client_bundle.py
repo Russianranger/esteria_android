@@ -47,6 +47,23 @@ class EsteriaClientBundleTest(unittest.TestCase):
         self.assertEqual(bundle.DERIVED_SHADER_FILES, {'tools/bls/archive.py', 'tools/bls/emitter.py'})
         self.assertTrue(all(name.removeprefix('tools/') in bundle.TRANSLATOR for name in bundle.DERIVED_SHADER_FILES))
 
+    def test_the_standard_client_is_the_same_client_for_an_unmodified_server(self):
+        raw, lock = bundle.load_client_lock(layout=bundle.STANDARD)
+        sources = json.loads(bundle.STANDARD.source_lock.read_bytes())
+        self.assertEqual(lock['sourceRevision'], sources['sources']['client']['commit'])
+        self.assertEqual(lock['artifactName'], 'client-ARM64-standard-' + lock['sourceRevision'])
+        bundle.client.fetch_sources.load_lock(bundle.STANDARD.source_lock)
+        self.assertEqual(sources['compatibility'], dict(bundle.COMPATIBILITY, container_slots=36, quest_log_slots=25))
+        self.assertEqual(raw, bundle.encoded(lock))
+        cache = b''.join(b'WOWDECOMP_%s=%s\n' % pair for pair in (
+            (b'DISABLE_SIGNATURE_CHECKS:BOOL', b'ON'), (b'QUEST_LOG_SLOTS:STRING', b'25'), (b'CONTAINER_SLOTS:STRING', b'36'),
+            (b'EXTENDED_LIMITS:BOOL', b'ON'), (b'RETAIL_ASSETS:BOOL', b'ON')))
+        bundle.require_build_options(cache, bundle.STANDARD)
+        with self.assertRaisesRegex(ValueError, 'WOWDECOMP_CONTAINER_SLOTS=254'):
+            bundle.require_build_options(cache.replace(b'=36', b'=254'), bundle.STANDARD)
+        with self.assertRaisesRegex(ValueError, 'WOWDECOMP_QUEST_LOG_SLOTS=25'):
+            bundle.require_build_options(cache)
+
 
 if __name__ == '__main__':
     unittest.main()

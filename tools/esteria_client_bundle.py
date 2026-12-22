@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Build the Esteria profile's client bundle: its reconstructed client and its shader translator.
+"""Build this app's own client bundles: the reconstructed client in a server layout, and its shader translator.
+
+There are two layouts (--layout). `esteria` is the Esteria profile's client, described below. `standard`
+(profiles/standard-client) is the same client built for the update fields of an unmodified 3.3.5a server,
+25 quests and 36 container slots; it brings no shader translator of its own, because its translator sources
+are the Esteria client's byte for byte (checked against that bundle, --translator), so it uses that one.
 
 The client is the ARM64 build of wowdecomp_esteria at the profile's pinned client revision, taken
 from that repository's own CI artifact: profiles/esteria/client-provider.lock.json pins the run,
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -46,8 +52,35 @@ SOURCE_LOCK = ROOT / 'profiles/esteria/sources.lock.json'
 RUNTIME_LOCK = ROOT / 'runtime/runtime-sources.lock.json'
 REPOSITORY = 'Russianranger/wowdecomp_esteria'
 QUEST_SLOTS = 1000
-COMPATIBILITY = dict(base_client_build=12340, extended_limits=True, container_slots=254,
-                     quest_log_slots=QUEST_SLOTS, client_class_capacity=32)
+
+
+@dataclasses.dataclass(frozen=True)
+class Layout:
+    """One server layout the client is built for, and where its pins live."""
+    name: str
+    profile: str
+    folder: Path
+    quests: int
+    containers: int
+    artifact: str
+    translator: bool
+
+    @property
+    def client_lock(self) -> Path: return self.folder / 'client-provider.lock.json'
+    @property
+    def source_lock(self) -> Path: return self.folder / 'sources.lock.json'
+    @property
+    def bundle_lock(self) -> Path: return self.folder / 'client-bundle.lock.json'
+    @property
+    def compatibility(self) -> dict:
+        return dict(base_client_build=12340, extended_limits=True, container_slots=self.containers,
+                    quest_log_slots=self.quests, client_class_capacity=32)
+
+
+ESTERIA = Layout('esteria', 'esteria-custom', ROOT / 'profiles/esteria', QUEST_SLOTS, 254, 'client-ARM64-', True)
+STANDARD = Layout('standard', 'standard-client', ROOT / 'profiles/standard-client', 25, 36, 'client-ARM64-standard-', False)
+LAYOUTS = {layout.name: layout for layout in (ESTERIA, STANDARD)}
+COMPATIBILITY = ESTERIA.compatibility
 # zlib became zlib-ng in the Esteria line (its LICENSE.md matches the notice pattern already).
 EXTRA_NOTICES = ['ThirdParty/zlib-ng/README.md', 'ThirdParty/freetype/docs/FTL.txt', 'ThirdParty/freetype/docs/GPL.txt',
                  'ThirdParty/freetype/src/autohint/CatharonLicense.txt']
@@ -64,10 +97,10 @@ def identity(path: Path) -> dict:
     return client.identity(path)
 
 
-def load_client_lock(path: Path = CLIENT_LOCK) -> tuple[bytes, dict]:
-    raw = client.small(path)
+def load_client_lock(path: Path | None = None, layout: Layout = ESTERIA) -> tuple[bytes, dict]:
+    raw = client.small(path or layout.client_lock)
     lock = json.loads(raw)
-    sources = json.loads(client.small(SOURCE_LOCK))
+    sources = json.loads(client.small(layout.source_lock))
     revision = sources['sources']['client']['commit']
     require(raw == encoded(lock), 'esteria-client-lock-not-canonical')
     require(set(lock) == {'formatVersion', 'scope', 'repository', 'workflowRun', 'attempt', 'artifactId', 'artifactName',
@@ -75,7 +108,7 @@ def load_client_lock(path: Path = CLIENT_LOCK) -> tuple[bytes, dict]:
             lock['formatVersion'] == 1 and lock['scope'] == 'esteria-client-build-artifact' and
             lock['repository'] == REPOSITORY and type(lock['workflowRun']) is int and type(lock['attempt']) is int and
             type(lock['artifactId']) is int and lock['sourceRevision'] == revision and
-            lock['artifactName'] == 'client-ARM64-' + revision and
+            lock['artifactName'] == layout.artifact + revision and
             lock['buildId'] == '%d.%d' % (lock['workflowRun'], lock['attempt']) and
             set(lock['artifact']) == {'bytes', 'sha256'} and type(lock['artifact']['bytes']) is int and
             re.fullmatch('[0-9a-f]{64}', lock['artifact']['sha256']) and lock['androidRuntimeQualified'] is False,
@@ -83,9 +116,9 @@ def load_client_lock(path: Path = CLIENT_LOCK) -> tuple[bytes, dict]:
     return raw, lock
 
 
-def download(output: Path) -> dict:
+def download(output: Path, layout: Layout = ESTERIA) -> dict:
     """The pinned artifact zip through the GitHub API (the repository is public)."""
-    _, lock = load_client_lock()
+    _, lock = load_client_lock(layout=layout)
     require(not os.path.lexists(output), 'esteria-client-download-exists')
     partial = output.with_name(output.name + '.partial')
     with partial.open('xb') as target:
@@ -128,9 +161,11 @@ def build_options(cache: bytes) -> dict:
     return options
 
 
-def require_build_options(cache: bytes):
-    options = build_options(cache)
-    for name, value in REQUIRED_BUILD_OPTIONS.items():
+def require_build_options(cache: bytes, layout: Layout = ESTERIA):
+    options, required = build_options(cache), dict(REQUIRED_BUILD_OPTIONS)
+    if layout is not ESTERIA:
+        required.update(WOWDECOMP_QUEST_LOG_SLOTS=str(layout.quests), WOWDECOMP_CONTAINER_SLOTS=str(layout.containers))
+    for name, value in required.items():
         require(options.get(name) == value, 'esteria-client-build-option:%s=%s' % (name, options.get(name)))
 
 
@@ -146,14 +181,14 @@ def copy_selected(archive, tree):
         require(target.stat().st_size == entry.file_size, 'esteria-client-member-size-changed')
 
 
-def prepare_client(artifact: Path, source: Path, tree: Path, pin: dict, source_bytes: bytes):
-    """provider_client_runtime.prepare for the profile's lock and its 1000-slot protocol."""
+def prepare_client(artifact: Path, source: Path, tree: Path, pin: dict, source_bytes: bytes, layout: Layout = ESTERIA):
+    """provider_client_runtime.prepare for the layout's lock and its protocol."""
     runtime_raw, _, wine = client.runtime_selection(RUNTIME_LOCK)
     lock = json.loads(source_bytes); source_pin = lock['sources']['client']
     require(source_pin['commit'] == pin['sourceRevision'] and not source_pin['patches'] and not source_pin['submodules'],
             'esteria-client-source-pin-mismatch')
     client.fetch_sources.verify_checkout(source, source_pin, [])
-    require(lock['compatibility'] == COMPATIBILITY, 'esteria-client-protocol-lock-mismatch')
+    require(lock['compatibility'] == layout.compatibility, 'esteria-client-protocol-lock-mismatch')
     with client.archives.plain_file(artifact) as stream:
         before = os.fstat(stream.fileno())
         require(before.st_size == pin['artifact']['bytes'] and
@@ -161,14 +196,14 @@ def prepare_client(artifact: Path, source: Path, tree: Path, pin: dict, source_b
         with client.checked_zip(stream) as archive:
             entry = archive.getinfo(CMAKE_CACHE)
             require(0 < entry.file_size <= 4 << 20, 'esteria-client-cmake-cache-size')
-            require_build_options(archive.read(entry))
+            require_build_options(archive.read(entry), layout)
             copy_selected(archive, tree)
     build_bytes = client.small(tree / 'metadata/client-build.json'); manifest = json.loads(build_bytes)
     require(hashlib.sha256(build_bytes).hexdigest() == pin['buildManifestSha256'], 'esteria-client-build-manifest-pin')
     parser = types.ModuleType('pinned_client_manifest')
     parser_source = client.source_blob(source, pin['sourceRevision'], 'Tools/RuntimeManifest/generate.py')
     exec(compile(parser_source, 'pinned-client/Tools/RuntimeManifest/generate.py', 'exec'), parser.__dict__)
-    protocol = dict(parser.PROTOCOL, quest_slots=QUEST_SLOTS)
+    protocol = dict(parser.PROTOCOL, quest_slots=layout.quests, container_slots=layout.containers)
     actual = [parser.inspect_file(tree / 'bin' / name, 'ARM64', name.endswith('.dll')) for name in client.BINARIES]
     expected = dict(schema_version=1, component='esteria-reconstructed-client', evidence='build-only',
                     architecture='ARM64', source_revision=pin['sourceRevision'], build_id=pin['buildId'], protocol=protocol,
@@ -214,14 +249,14 @@ def prepare_client(artifact: Path, source: Path, tree: Path, pin: dict, source_b
     return marker, inventory
 
 
-def client_provider(artifact: Path, source: Path, output: Path) -> dict:
+def client_provider(artifact: Path, source: Path, output: Path, layout: Layout = ESTERIA) -> dict:
     """output/{client-arm64.archive, provider.json, NOTICE.txt}, shaped as the stock provider."""
-    lock_raw, lock = load_client_lock()
+    lock_raw, lock = load_client_lock(layout=layout)
     pin = derived_pin(artifact, lock)
-    source_bytes = client.small(SOURCE_LOCK); client.fetch_sources.load_lock(SOURCE_LOCK)
+    source_bytes = client.small(layout.source_lock); client.fetch_sources.load_lock(layout.source_lock)
     with tempfile.TemporaryDirectory(prefix='esteria-client-provider-') as temporary:
         tree = Path(temporary) / 'tree'; tree.mkdir()
-        marker, inventory = prepare_client(artifact, source, tree, pin, source_bytes)
+        marker, inventory = prepare_client(artifact, source, tree, pin, source_bytes, layout)
         output.mkdir(parents=True)
         archive = output / client.ARCHIVE
         client.write_archive(archive, tree, inventory)
@@ -306,40 +341,53 @@ def shader_tools(stock_archive: Path, source: Path, output: Path) -> dict:
     return json.loads((output / 'provider.json').read_bytes())
 
 
+def shared_translator(source: Path, revision: str, bundle: Path) -> dict:
+    """The Esteria bundle's shader tools, once this client's translator sources proved to be the same files."""
+    descriptor = verify(bundle)
+    pinned = json.loads(client.small(bundle / 'shader-tools/input-lock.json'))['files']
+    for name in TRANSLATOR:
+        raw, _ = shader_bundle.checkout_blob(source, revision, 'Tools/VulkanShaders/' + name)
+        require(pinned['tools/' + name] == dict(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()),
+                'standard-client-translator-differs:' + name)
+    return dict(requiredWineArchiveSha256=descriptor['requiredWineArchiveSha256'], **descriptor['shaderTools'])
+
+
 # ------------------------------------------------------------------ the bundle
 
-def build(artifact: Path, source: Path, stock_shader_archive: Path, output: Path) -> dict:
+def build(artifact: Path, source: Path, stock_shader_archive: Path | None, output: Path, layout: Layout = ESTERIA,
+          translator: Path | None = None) -> dict:
     output = Path(os.path.abspath(output))
     require(not os.path.lexists(output), 'esteria-client-bundle-output-exists')
     stage = Path(tempfile.mkdtemp(prefix='.' + output.name + '.', dir=output.parent))
     try:
-        provider = client_provider(artifact, source, stage / 'client-runtime')
-        shaders = shader_tools(stock_shader_archive, source, stage / 'shader-tools')
+        provider = client_provider(artifact, source, stage / 'client-runtime', layout)
+        shaders = shader_tools(stock_shader_archive, source, stage / 'shader-tools') if layout.translator else \
+            shared_translator(source, provider['sourceRevision'], translator)
         require(provider['requiredWineArchiveSha256'] == shaders['requiredWineArchiveSha256'],
                 'esteria-client-and-shader-wine-differ')
-        lock_raw, lock = load_client_lock()
-        descriptor = dict(formatVersion=1, scope='esteria-client-bundle', profile='esteria-custom',
-            clientRevision=lock['sourceRevision'], sourceLockSha256=identity(SOURCE_LOCK)['sha256'],
+        lock_raw, lock = load_client_lock(layout=layout)
+        descriptor = dict(formatVersion=1, scope='esteria-client-bundle', profile=layout.profile,
+            clientRevision=lock['sourceRevision'], sourceLockSha256=identity(layout.source_lock)['sha256'],
             clientInputLockSha256=hashlib.sha256(lock_raw).hexdigest(), clientArtifact=lock,
             protocol=provider['protocol'], requiredWineArchiveSha256=provider['requiredWineArchiveSha256'],
             files={folder + '/' + path.name: identity(path) for folder in ('client-runtime', 'shader-tools')
-                   for path in sorted((stage / folder).iterdir())},
+                   if (stage / folder).is_dir() for path in sorted((stage / folder).iterdir())},
             shaderTools=dict(inputLockSha256=shaders['inputLockSha256'], toolManifestSha256=shaders['toolManifestSha256'],
                              clientRevision=shaders['clientRevision']),
             androidRuntimeQualified=False, gameInitializationQualified=False, gameplayQualified=False)
         (stage / 'client-bundle.json').write_bytes(encoded(descriptor))
-        verify(stage)
+        verify(stage, layout)
         os.replace(stage, output)
         return descriptor
     finally:
         if stage.exists(): shutil.rmtree(stage)
 
 
-def verify(directory: Path) -> dict:
+def verify(directory: Path, layout: Layout = ESTERIA) -> dict:
     """The bundle's files against its descriptor, and both providers against their own verifiers."""
     descriptor = json.loads(client.small(directory / 'client-bundle.json'))
     require(descriptor.get('formatVersion') == 1 and descriptor.get('scope') == 'esteria-client-bundle' and
-            descriptor.get('profile') == 'esteria-custom', 'esteria-client-bundle-descriptor')
+            descriptor.get('profile') == layout.profile, 'esteria-client-bundle-descriptor')
     found = {path.relative_to(directory).as_posix() for path in directory.rglob('*') if path.is_file()}
     require(found == set(descriptor['files']) | {'client-bundle.json'}, 'esteria-client-bundle-file-set')
     for name, pin in descriptor['files'].items():
@@ -347,8 +395,10 @@ def verify(directory: Path) -> dict:
     proof = json.loads(client.small(directory / 'client-runtime/provider.json'))
     client.audit(directory / 'client-runtime' / client.ARCHIVE, proof['requiredFiles'])
     require(proof['archive']['sha256'] == descriptor['files']['client-runtime/' + client.ARCHIVE]['sha256'] and
-            proof['sourceRevision'] == descriptor['clientRevision'] and proof['protocol']['quest_slots'] == QUEST_SLOTS,
-            'esteria-client-provider-descriptor')
+            proof['sourceRevision'] == descriptor['clientRevision'] and proof['protocol']['quest_slots'] == layout.quests and
+            proof['protocol']['container_slots'] == layout.containers, 'esteria-client-provider-descriptor')
+    if not layout.translator:
+        return descriptor
     with tempfile.TemporaryDirectory(prefix='esteria-shader-verify-') as temporary:
         assets = Path(temporary) / 'assets' / shader_provider.ASSETS; assets.mkdir(parents=True)
         for name in shader_provider.NAMES: shutil.copy2(directory / 'shader-tools' / name, assets / name)
@@ -359,9 +409,9 @@ def verify(directory: Path) -> dict:
 BUNDLE_LOCK = ROOT / 'profiles/esteria/client-bundle.lock.json'
 
 
-def load_bundle_lock(path: Path = BUNDLE_LOCK) -> dict:
-    lock = json.loads(client.small(path))
-    revision = json.loads(client.small(SOURCE_LOCK))['sources']['client']['commit']
+def load_bundle_lock(path: Path | None = None, layout: Layout = ESTERIA) -> dict:
+    lock = json.loads(client.small(path or layout.bundle_lock))
+    revision = json.loads(client.small(layout.source_lock))['sources']['client']['commit']
     require(set(lock) == {'formatVersion', 'scope', 'repository', 'workflowRun', 'artifactId', 'artifact',
                           'bundleDescriptorSha256', 'clientRevision'} and
             lock['formatVersion'] == 1 and lock['scope'] == 'esteria-client-bundle-artifact' and
@@ -373,10 +423,10 @@ def load_bundle_lock(path: Path = BUNDLE_LOCK) -> dict:
     return lock
 
 
-def acquire(output: Path, lock_path: Path = BUNDLE_LOCK) -> dict:
-    """The pinned bundle artifact, unpacked and verified: what -PesteriaClientBundleDir expects."""
+def acquire(output: Path, lock_path: Path | None = None, layout: Layout = ESTERIA) -> dict:
+    """The pinned bundle artifact, unpacked and verified: what -PesteriaClientBundleDir (-PstandardClientBundleDir) expects."""
     import zipfile
-    lock = load_bundle_lock(lock_path)
+    lock = load_bundle_lock(lock_path, layout)
     output = Path(os.path.abspath(output))
     require(not os.path.lexists(output), 'esteria-client-bundle-output-exists')
     api = ['gh', 'api', '-H', 'Accept: application/vnd.github+json']
@@ -403,7 +453,7 @@ def acquire(output: Path, lock_path: Path = BUNDLE_LOCK) -> dict:
                 with packed.open(info) as source, target.open('xb') as written: shutil.copyfileobj(source, written, 1 << 20)
         require(identity(bundle / 'client-bundle.json')['sha256'] == lock['bundleDescriptorSha256'],
                 'esteria-client-bundle-descriptor-differs')
-        descriptor = verify(bundle)
+        descriptor = verify(bundle, layout)
         os.replace(bundle, output)
     finally:
         shutil.rmtree(stage)
@@ -420,18 +470,24 @@ def main() -> int:
     built = commands.add_parser('build')
     built.add_argument('--artifact', type=Path, required=True)
     built.add_argument('--client-source', type=Path, required=True)
-    built.add_argument('--stock-shader-archive', type=Path, required=True)
+    built.add_argument('--stock-shader-archive', type=Path)
+    built.add_argument('--translator', type=Path, help='the acquired Esteria bundle whose shader translator the standard client uses')
     built.add_argument('--output', type=Path, required=True)
     checked = commands.add_parser('verify'); checked.add_argument('--bundle', type=Path, required=True)
-    args = parser.parse_args()
+    for command in (fetched, acquired, built, checked):
+        command.add_argument('--layout', choices=sorted(LAYOUTS), default='esteria')
+    args = parser.parse_args(); layout = LAYOUTS[args.layout]
     if args.command == 'download':
-        print(json.dumps(download(args.output), sort_keys=True))
+        print(json.dumps(download(args.output, layout), sort_keys=True))
     elif args.command == 'acquire':
-        print(json.dumps(acquire(args.output), indent=1, sort_keys=True))
+        print(json.dumps(acquire(args.output, layout=layout), indent=1, sort_keys=True))
     elif args.command == 'build':
-        print(json.dumps(build(args.artifact, args.client_source.resolve(), args.stock_shader_archive, args.output), indent=2, sort_keys=True))
+        if (args.stock_shader_archive is None) == layout.translator or (args.translator is None) != layout.translator:
+            parser.error('--stock-shader-archive belongs to the esteria layout, --translator to the standard one')
+        print(json.dumps(build(args.artifact, args.client_source.resolve(), args.stock_shader_archive, args.output, layout, args.translator),
+                         indent=2, sort_keys=True))
     else:
-        print(json.dumps(verify(args.bundle), indent=2, sort_keys=True))
+        print(json.dumps(verify(args.bundle, layout), indent=2, sort_keys=True))
     return 0
 
 

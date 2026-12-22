@@ -1,0 +1,48 @@
+name: AzeRRothMulti standard client bundle
+# Packages this app's own client in the layout of an unmodified 3.3.5a server (25 quests, 36 container
+# slots; wowdecomp_esteria's CI artifact, pinned in profiles/standard-client/client-provider.lock.json).
+# Its shader translator is the Esteria bundle's, whose sources this client's are checked against.
+on:
+  workflow_dispatch:
+  push:
+    branches: [azerrothmulti]
+    paths: ['profiles/standard-client/client-bundle-request.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azerrothmulti-standard-client-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  bundle:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Prepare the pinned client source
+        run: python3 tools/fetch_sources.py client --lock profiles/standard-client/sources.lock.json --output sources-standard
+      - name: The Esteria client bundle, for its shader translator
+        run: python3 tools/esteria_client_bundle.py acquire --output "$RUNNER_TEMP/esteria-client-bundle"
+      - name: Package and read back the client
+        run: |
+          set -euo pipefail
+          python3 tools/esteria_client_bundle.py download --layout standard --output "$RUNNER_TEMP/client.zip"
+          mkdir -p out
+          python3 tools/esteria_client_bundle.py build --layout standard --artifact "$RUNNER_TEMP/client.zip" \
+            --client-source "$GITHUB_WORKSPACE/sources-standard/client" --translator "$RUNNER_TEMP/esteria-client-bundle" \
+            --output out/standard-client-bundle > /dev/null
+          python3 tools/esteria_client_bundle.py verify --layout standard --bundle out/standard-client-bundle > /dev/null
+          # The bundle lock pins client-bundle.json; artifacts cannot be read back from every network.
+          find out/standard-client-bundle -type f -print0 | sort -z | xargs -0 sha256sum
+          python3 -c "import json; d=json.load(open('out/standard-client-bundle/client-bundle.json')); print(json.dumps({k: d[k] for k in ('clientRevision', 'protocol', 'requiredWineArchiveSha256', 'shaderTools')}, indent=2))"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: standard-client-bundle-${{ github.sha }}
+          path: out/standard-client-bundle/
+          if-no-files-found: error
+          retention-days: 90

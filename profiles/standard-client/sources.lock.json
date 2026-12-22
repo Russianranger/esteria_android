@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "sources": {
+    "client": {
+      "url": "https://github.com/Russianranger/wowdecomp_esteria.git",
+      "commit": "d71c03acc124b7e470a2870d8c72fd2bca707d76",
+      "branch": "android/esteria",
+      "submodules": {},
+      "patches": []
+    },
+    "server": {
+      "url": "https://github.com/Russianranger/EsteriaWoW.git",
+      "commit": "a53fb1b513ab38170693fd5a93300d8e11eb77b8",
+      "branch": "main",
+      "submodules": {},
+      "patches": []
+    }
+  },
+  "compatibility": {
+    "base_client_build": 12340,
+    "extended_limits": true,
+    "container_slots": 36,
+    "quest_log_slots": 25,
+    "client_class_capacity": 32
+  }
+}
