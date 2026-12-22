@@ -62,6 +62,13 @@ public final class WindowsClientOnAndroid {
         Path root = context.getFilesDir().getCanonicalFile().toPath();
         RuntimeSetup wine = new RuntimeSetup(context, root);
         GuestBridgeSetup bridges = new GuestBridgeSetup(context, root);
+        // The container is offline: the runtime's pinned archive, which the app downloads once, is handed to its own cache.
+        io.github.russianranger.esteria.core.runtime.install.RuntimePackagePlan plan = wine.packagePlan();
+        new io.github.russianranger.esteria.core.runtime.install.DownloadCache(root.resolve("runtime-downloads")).obtain(
+            java.net.URI.create("https://github.com/" + plan.archiveName), plan.archiveName, plan.archiveBytes, plan.archiveSha256,
+            RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED, (url, offset) ->
+                new io.github.russianranger.esteria.core.runtime.install.DownloadCache.Response(200, plan.archiveBytes, null,
+                    Files.newInputStream(folder.resolveSibling(plan.archiveName))));
         wine.prepare(RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED); say("wine installed");
         bridges.prepare(RuntimeWork.NONE, RuntimeWork.NEVER_CANCELLED);
         ClientLaunchView.BundledAddOns addOns = null;

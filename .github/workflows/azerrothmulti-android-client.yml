@@ -67,7 +67,11 @@ jobs:
           bash tools/windows_client_standin.sh "$work/input/standin" > evidence/standin.txt
           cp "$(find "$RUNNER_TEMP/package" -name app-debug.apk)" "$work/input/app.apk"
           cp "$RUNNER_TEMP/observer/observer.jar" "$work/input/"
-          chmod 755 "$work/input"; chmod 644 "$work/input/app.apk" "$work/input/observer.jar"
+          # The Wine runtime the app downloads on its first setup; the container has no network.
+          read -r wine_url wine_sha < <(python3 -c 'import json; a=json.load(open("runtime/runtime-sources.lock.json"))["packages"]["wine-arm64"]["archive"]; print(a["url"], a["sha256"])')
+          curl -fsSL --retry 3 -o "$work/input/wine-arm64.tar.gz" "$wine_url"
+          echo "$wine_sha  $work/input/wine-arm64.tar.gz" | sha256sum -c -
+          chmod 755 "$work/input"; chmod 644 "$work/input/app.apk" "$work/input/observer.jar" "$work/input/wine-arm64.tar.gz"
           cleanup() {
             docker exec "$redroid_name" logcat -d -t 400 > evidence/logcat.txt || true
             redroid_stop "$work"
