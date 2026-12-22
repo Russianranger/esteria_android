@@ -25,7 +25,14 @@ def packageEsteriaHelpers = tasks.register('packageEsteriaServerHelpers') {
     }
 }
 android.sourceSets.main.assets.srcDir(esteriaHelperAssets)
-tasks.named('preBuild').configure { dependsOn packageEsteriaHelpers }
+// The server recipes this version ships, exactly as they are in the repository.
+def serverRecipeAssets = layout.buildDirectory.dir('generated/serverRecipes')
+def packageServerRecipes = tasks.register('packageServerRecipes', Sync) {
+    from(rootProject.file('config/server-recipes')) { include '*.json' }
+    into serverRecipeAssets.map { it.dir('server-recipes') }
+}
+android.sourceSets.main.assets.srcDir(serverRecipeAssets)
+tasks.named('preBuild').configure { dependsOn packageEsteriaHelpers, packageServerRecipes }
 
 def esteriaBundle = providers.gradleProperty('esteriaProfileBundleDir').orNull
 def esteriaDescriptorHash = ''

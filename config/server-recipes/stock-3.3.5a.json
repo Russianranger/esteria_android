@@ -8,7 +8,7 @@
   "source": {"repository": "Russianranger/EsteriaWoW", "commit": "f35f04d01689f034778e3474b3c820092f51e461"},
   "programs": {"from": "bundle"},
   "content": {"from": "bundle"},
-  "compatibility": {"clientBuild": 12340, "questLogSlots": 25, "containerSlots": 36},
+  "compatibility": {"clientBuild": 12340, "questLogSlots": 25, "containerSlots": 254},
   "clients": {"kinds": ["own"], "default": "own"},
   "world": {"dbc": ["client"], "terrain": ["client"]},
   "database": {"collation": "utf8mb4_general_ci"},

@@ -31,9 +31,9 @@ import java.util.function.Predicate;
 
 /**
  * The named profiles, up to five. Each sits in a fixed slot, p1 to p5, that never changes with its
- * name, and records the server template it was made from ({@link ServerProfile}: Stock 3.3.5a or
- * Esteria custom), the client it pairs with, a stable identity, and the source repository and
- * revision it names (empty for the built-in templates, which use the app's pinned sources).
+ * name, and records the server template it was made from ({@link ServerProfile}, one server recipe),
+ * the client it plays with, a stable identity, and the source repository and exact commit its server is
+ * built from (empty while the profile follows the source its template pins).
  *
  * <p>The registry is {@value #FILE} in private storage, replaced atomically, with the keys of
  * Trasc's world profiles: {@code pN.name}, {@code pN.uuid}, {@code pN.family}, {@code pN.client},
@@ -61,11 +61,14 @@ public final class ProfileRegistry {
             this.repo = repo; this.ref = ref;
         }
 
-        /** The server template the profile was made from. */
-        public ServerProfile template() {
-            try { return ServerProfile.byId(family); }
-            catch (IOException unknown) { throw new IllegalStateException("A validated profile names an unknown template", unknown); }
-        }
+        /** The server template the profile was made from; {@link ServerProfile#missing()} when its recipe is gone. */
+        public ServerProfile template() { return ServerProfile.stored(family); }
+
+        /** The exact commit the profile's server is built from: its own choice, else the one its recipe pins; "" when neither names one. */
+        public String serverRevision() throws IOException { return ref.isEmpty() ? template().recipe().commit : ref; }
+
+        /** True when the profile plays with its linked folder's own Windows client. */
+        public boolean windowsClient() { return ServerRecipe.WINDOWS_CLIENT.equals(client); }
 
         @Override public String toString() { return slot; }
     }
@@ -147,6 +150,30 @@ public final class ProfileRegistry {
         throw new IOException("All " + SLOTS.size() + " profiles are in use");
     }
 
+    /** Which client the profile plays with: one of the kinds its template offers. */
+    public synchronized Profile chooseClient(String slot, String client) throws IOException {
+        Profile current = get(slot);
+        validateRecipe(current.family, client, current.repo, current.ref);
+        Properties next = load();
+        next.setProperty(slot + ".client", client);
+        validate(next);
+        store(next);
+        return new Profile(slot, current.name, current.uuid, current.family, client, current.repo, current.ref);
+    }
+
+    /** The source and exact commit the profile's server is built from; empty for the one its template pins. */
+    public synchronized Profile chooseSource(String slot, String repo, String ref) throws IOException {
+        Profile current = get(slot);
+        validateRecipe(current.family, current.client, repo, ref);
+        Properties next = load();
+        for (String[] field : new String[][]{{"repo", repo}, {"ref", ref}}) {
+            if (field[1].isEmpty()) next.remove(slot + "." + field[0]); else next.setProperty(slot + "." + field[0], field[1]);
+        }
+        validate(next);
+        store(next);
+        return new Profile(slot, current.name, current.uuid, current.family, current.client, repo, ref);
+    }
+
     public synchronized Profile rename(String slot, String name) throws IOException {
         Profile current = get(slot);
         String cleanName = name == null ? "" : name.trim();
@@ -182,17 +209,35 @@ public final class ProfileRegistry {
     }
 
     /**
-     * A template and client that go together. The built-in templates build the app's pinned sources,
-     * so they name no repository or revision (a later phase adds templates that do, by exact commit).
+     * A template, a client it plays with and a source that go together. The two built-in templates build
+     * the app's pinned sources, so they name no repository or revision; the others may name the source
+     * their server is built from, always by its exact commit.
      */
     public static void validateRecipe(String family, String client, String repo, String ref) throws IOException {
         ServerProfile template;
         try { template = ServerProfile.byId(family); }
         catch (IOException unknown) { throw new IOException("Choose a server template this app offers"); }
-        String expected = template.isStock() ? STOCK_CLIENT : ESTERIA_CLIENT;
-        if (!expected.equals(client)) throw new IOException("Choose a client the " + template.label + " template supports");
-        if (!(repo == null || repo.isEmpty()) || !(ref == null || ref.isEmpty()))
-            throw new IOException("The " + template.label + " template uses the app's pinned source revision");
+        if (template == ServerProfile.STOCK || template == ServerProfile.ESTERIA) {
+            if (!(template.isStock() ? STOCK_CLIENT : ESTERIA_CLIENT).equals(client))
+                throw new IOException("Choose a client the " + template.label + " template supports");
+            if (!(repo == null || repo.isEmpty()) || !(ref == null || ref.isEmpty()))
+                throw new IOException("The " + template.label + " template uses the app's pinned source revision");
+            return;
+        }
+        if (!template.recipe().clientKinds.contains(client)) throw new IOException("Choose a client the " + template.label + " template supports");
+        validateSource(repo, ref);
+    }
+
+    private static void validateSource(String repo, String ref) throws IOException {
+        boolean none = (repo == null || repo.isEmpty()) && (ref == null || ref.isEmpty());
+        if (!none && (repo == null || !repo.matches("https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
+                || ref == null || !ref.matches("[0-9a-f]{40}")))
+            throw new IOException("Name a GitHub repository and an exact commit");
+    }
+
+    /** The client a new profile of this template starts with. */
+    public static String defaultClient(ServerProfile template) throws IOException {
+        return template == ServerProfile.STOCK ? STOCK_CLIENT : template == ServerProfile.ESTERIA ? ESTERIA_CLIENT : template.recipe().defaultClient;
     }
 
     /** The profile's public settings as a template file (Trasc's world template format). */
@@ -296,8 +341,13 @@ public final class ProfileRegistry {
             String uuid = values.getProperty(prefix + "uuid", "");
             if (!uuid.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") || !uuids.add(uuid))
                 throw new IOException("Invalid profile identity");
-            validateRecipe(values.getProperty(prefix + "family"), values.getProperty(prefix + "client"),
-                values.getProperty(prefix + "repo", ""), values.getProperty(prefix + "ref", ""));
+            String family = values.getProperty(prefix + "family"), client = values.getProperty(prefix + "client");
+            if (family == null || !ServerRecipe.ID.matcher(family).matches()) throw new IOException("Invalid profile template");
+            String repo = values.getProperty(prefix + "repo", ""), ref = values.getProperty(prefix + "ref", "");
+            // A profile outlives its recipe: it stays listed (and refuses to run) until the recipe is back.
+            if (!ServerProfile.stored(family).missing()) validateRecipe(family, client, repo, ref);
+            else if (!ServerRecipe.OWN_CLIENT.equals(client) && !ServerRecipe.WINDOWS_CLIENT.equals(client)) throw new IOException("Invalid profile client");
+            else validateSource(repo, ref);
         }
     }
 

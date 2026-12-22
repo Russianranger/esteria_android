@@ -12,7 +12,7 @@
     <!-- Optional, user-granted on Android 11+: read a linked client folder in place on an SD card.
          Esteria only reads that folder; imports keep using the system picker without it. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage,ProtectedPermissions" />
-    <application android:label="${appName}" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="false"
+    <application android:name=".LauncherApplication" android:label="${appName}" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="false"
         android:largeHeap="true"
         android:dataExtractionRules="@xml/data_extraction_rules" android:icon="@drawable/ic_azerrothmulti"
         android:supportsRtl="true" android:usesCleartextTraffic="false">
@@ -27,6 +27,8 @@
         <activity android:name=".BuildActivity" android:exported="false" android:label="Build the server"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
         <activity android:name=".SourcesActivity" android:exported="false" android:label="Server sources"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
+        <activity android:name=".BackupsActivity" android:exported="false" android:label="Backups"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
         <!-- The guide: on the screen it is opened from, or in its own task on the second display. -->
         <activity android:name=".GuideActivity" android:exported="false" android:label="Guide"

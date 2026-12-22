@@ -1,9 +1,12 @@
 package io.github.russianranger.esteria;
 
 import android.content.Context;
+import io.github.russianranger.esteria.core.profile.ProfileRegistry;
 import io.github.russianranger.esteria.core.profile.ServerProfile;
+import io.github.russianranger.esteria.core.profile.ServerRecipe;
 import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
 import io.github.russianranger.esteria.core.serverbuild.KitManifest;
+import io.github.russianranger.esteria.runtime.BuiltServerSetup;
 import io.github.russianranger.esteria.runtime.EsteriaServer;
 import io.github.russianranger.esteria.serverbuild.BuildKits;
 import io.github.russianranger.esteria.serverbuild.BuildStatus;
@@ -47,10 +50,12 @@ final class SetupReadiness {
     final boolean deviceBuildInUse;
     /** The client does not fit this profile's template (a custom client in a Stock profile); esteriaClient: it looks like Esteria's. */
     final boolean clientMisfit, esteriaClient;
+    /** Step 1 needs the server's source (its database files come from it), and the vault does not hold it. */
+    final boolean sourceMissing;
 
     private SetupReadiness(Step[] steps, boolean stopped, long interruptions, String progress, String kitId, int resume, boolean deviceBuild,
-            boolean misfit, boolean esteria) {
-        clientMisfit = misfit; esteriaClient = esteria;
+            boolean misfit, boolean esteria, boolean noSource) {
+        clientMisfit = misfit; esteriaClient = esteria; sourceMissing = noSource;
         this.steps = steps;
         int highlight = READY;
         for (int index : new int[]{SERVER, CLIENT, WORLD}) if (!steps[index].done()) { highlight = index; break; }
@@ -72,35 +77,52 @@ final class SetupReadiness {
      * {@code runningAction}: the session service's operation in progress, or null when idle.
      * {@code unrecordedFit}: the service's own check of a client linked or imported before fit records existed.
      */
-    static SetupReadiness read(Context context, Path root, ServerProfile profile, String clientFiles, boolean building,
+    static SetupReadiness read(Context context, Path root, ServerProfile profile, ProfileRegistry.Profile named, String clientFiles, boolean building,
             boolean runtimeComplete, String runningAction, ClientFit unrecordedFit) {
         Step server, client, world, extras, ready;
         boolean deviceBuild = false, stopped = false;
         long interruptions = 0;
         String progress = "", kitId = "";
         int resume = 0;
-        // 1. Server: the bundled one unless the profile uses a build from this device.
+        // 1. Server: the bundled one unless the profile uses a build from this device; some recipes only have builds.
         KitManifest kit = null;
-        // Step 1's device build is the Esteria kit's (the only template that takes one today), whatever else is pinned.
-        try { kit = BuildKits.forTemplate(context, "esteria-custom"); }
-        catch (IOException invalid) { kit = null; }
+        ServerRecipe recipe = null;
+        String revision = "", problem = "";
+        try {
+            recipe = profile.recipe();
+            revision = profile.isStock() ? BuildConfig.SERVER_REVISION : recipe.bundled() ? BuildConfig.ESTERIA_SERVER_REVISION
+                : named == null ? recipe.commit : named.serverRevision();
+            kit = BuildKits.forRecipe(context, recipe);
+        } catch (IOException missing) { problem = missing.getMessage(); }
+        // A profile without a kit of its own still hears about a build of another one that Android stopped.
+        if (kit == null) try { kit = BuildKits.chosen(context, BuildKits.pinned(context), null); } catch (IOException invalid) { kit = null; }
+        boolean bundled = recipe != null && recipe.bundled(), noSource = false;
         boolean packaged = profile.isStock() ? BuildConfig.SERVER_PROGRAMS_PACKAGED : BuildConfig.ESTERIA_PROFILE_PACKAGED;
-        String revision = profile.isStock() ? BuildConfig.SERVER_REVISION : BuildConfig.ESTERIA_SERVER_REVISION;
-        if (!profile.isStock()) {
+        if (!profile.isStock() && recipe != null) {
             try { deviceBuild = root != null && ServerBuild.programsOverride(root, revision) != null; }
-            catch (IOException invalid) { deviceBuild = false; }
+            catch (IOException invalid) { deviceBuild = false; problem = invalid.getMessage(); }
         }
         if (building) {
             BuildStatus status = BuildStatus.CURRENT;
             int percent = status.percent();
             server = new Step(State.RUNNING, "Building on this device · " + status.step + (percent >= 0 ? " " + percent + "%" : "")
-                + (status.etaText().isEmpty() ? "" : " · " + status.etaText()) + (packaged ? ". The bundled server stays ready." : ""));
+                + (status.etaText().isEmpty() ? "" : " · " + status.etaText()) + (bundled && packaged ? ". The bundled server stays ready." : ""));
+        } else if (recipe == null) {
+            server = new Step(State.ATTENTION, problem);
+        } else if (!packaged) {
+            server = new Step(State.ATTENTION, "This build does not include what " + profile.label + " profiles need");
         } else if (deviceBuild) {
-            server = new Step(State.DONE, "Uses the server built on this device (" + shortRevision(revision) + ")");
-        } else if (packaged) {
+            boolean content = bundled || BuiltServerSetup.contentReady(root, recipe, revision);
+            if (!content) try { noSource = BuiltServerSetup.storedSource(root, revision) == null; } catch (IOException unreadable) { noSource = true; }
+            server = noSource ? new Step(State.TODO, "Built on this device (" + shortRevision(revision) + "). Its database files come from its source: get the source below.")
+                : new Step(State.DONE, "Uses the server built on this device (" + shortRevision(revision) + ")");
+        } else if (bundled) {
             server = new Step(State.DONE, "Uses the bundled server (" + shortRevision(revision) + ", built by CI)");
+        } else if (!problem.isEmpty()) {
+            server = new Step(State.ATTENTION, problem);
         } else {
-            server = new Step(State.ATTENTION, "This build does not include a server for " + profile.label);
+            server = new Step(State.TODO, "Not built yet: build " + recipe.label + (revision.isEmpty() ? "" : " (" + shortRevision(revision) + ")")
+                + " on this device, then use that build here");
         }
         if (kit != null && root != null) {
             kitId = kit.kitId;
@@ -173,16 +195,19 @@ final class SetupReadiness {
                     ? ". It is the Esteria client: move it to an Esteria custom profile (below)."
                     : ". Link an unmodified 3.3.5a (build 12340) client, or move this one to a profile made from its own template."));
         }
-        boolean maps = true;
+        boolean maps = true, undo = false;
+        String database = null;
         if (!profile.isStock() && root != null) {
-            try { maps = EsteriaServer.currentMapPack(root) != null; } catch (IOException invalid) { maps = false; }
+            // World data from any source counts; before v12 only the map pack was asked for.
+            try { maps = EsteriaServer.currentWorld(root) != null || EsteriaServer.currentMapPack(root) != null; } catch (IOException invalid) { maps = false; }
+            try { undo = EsteriaServer.undoPending(root); database = EsteriaServer.databaseServerRevision(root); } catch (IOException invalid) { database = null; }
         }
         boolean preparing = runningAction != null && (runningAction.endsWith(".PREPARE_WORLD") || runningAction.endsWith(".ESTERIA_MAPS")
             || runningAction.endsWith(".START"));
         if (misfit && !preparing) {
             world = new Step(State.TODO, "Needs a client that fits this profile (step 2)");
         } else if (preparing) {
-            world = new Step(State.RUNNING, runningAction.endsWith(".ESTERIA_MAPS") ? "Installing the Esteria maps…"
+            world = new Step(State.RUNNING, runningAction.endsWith(".ESTERIA_MAPS") ? "Installing the maps…"
                 : runningAction.endsWith(".START") ? "Verifying at game start…" : "Preparing…");
         } else if (!client.done()) {
             world = new Step(State.TODO, "Needs the client first (step 2)");
@@ -190,17 +215,23 @@ final class SetupReadiness {
             world = new Step(State.ATTENTION, "Review the imported UI changes on the Play page, then prepare again");
         } else if ("running".equals(result) && runningAction == null) {
             world = new Step(State.ATTENTION, "The last preparation did not finish: prepare again");
+        } else if (undo) {
+            world = new Step(State.ATTENTION, "The last server update or restore was interrupted. Prepare (or a game start) puts the database back and tries again");
+        } else if (database != null && !revision.isEmpty() && !database.equals(revision)) {
+            // Not a blocker: the start does it. The step says what will happen.
+            world = new Step(maps ? State.DONE : State.TODO, "The server was updated (" + shortRevision(database) + " → " + shortRevision(revision)
+                + "). The next start or Prepare updates the database; your characters are backed up first");
         } else if ("complete".equals(result) && maps) {
             world = new Step(State.DONE, action.endsWith("START") ? "Prepared and verified at the last game start" : "Prepared and verified");
         } else if ("complete".equals(result)) {
-            world = new Step(State.TODO, "Prepared; the Esteria server still needs maps (below)");
+            world = new Step(State.TODO, "Prepared; the server still needs maps (below)");
         } else if ("failed".equals(result) || "unreadable".equals(result)) {
             world = new Step(State.ATTENTION, "The last preparation failed" + (failure.isEmpty() ? "" : ": " + failure)
                 + ". Prepare again once it is fixed (Tools → Export support bundle has the details).");
         } else if (result.startsWith("paused")) {
             world = new Step(State.ATTENTION, "The last preparation paused: prepare again to continue where it stopped");
         } else {
-            world = new Step(State.TODO, maps ? "Not prepared yet" : "Not prepared yet; the Esteria server also needs maps");
+            world = new Step(State.TODO, maps ? "Not prepared yet" : "Not prepared yet; the server also needs maps");
         }
         // 4. Extras: optional choices, checked once reviewed.
         boolean reviewed = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(EXTRAS_REVIEWED, false);
@@ -213,7 +244,7 @@ final class SetupReadiness {
         if (building && all) all = false;
         ready = new Step(all ? State.DONE : State.TODO, all ? "Ready to play" : building ? "Waiting for the server build to finish" : missing);
         return new SetupReadiness(new Step[]{server, client, world, extras, ready}, stopped, interruptions, progress, kitId, resume, deviceBuild,
-            misfit, esteria);
+            misfit, esteria, noSource);
     }
 
     /** The person answered the "Android stopped the build" prompt for this stop. */

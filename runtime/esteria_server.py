@@ -420,17 +420,54 @@ def database_receipt(state: Path) -> dict | None:
 
 def error_lines(log: Path, limit: int = 1500) -> str:
     """The updater's own complaints: the file it could not apply, never credentials."""
-    lines = [line for line in tail(log, 1 << 20).splitlines() if re.search(r'ERROR|Applying of file|failed|Failed', line)]
+    text = re.sub(r'\x1b\[[0-9;]*m', '', tail(log, 1 << 20))
+    lines = [line for line in text.splitlines() if re.search(r'ERROR|Applying of file|failed|Failed', line)]
     text = '\n'.join(lines[-12:]) or tail(log, limit)
     return text[-limit:]
 
 
-def run_dbimport(state: Path, password: str, timeout: float) -> dict:
+def sql_source(selection, run: Path) -> Path:
+    """The folder dbimport reads: the server's content, or a view of its SQL with the recipe's corrections.
+
+    The view is folders of links to the content's own files. A file that names one of the recipe's database
+    aliases is written out with the app's name in its place (always the same bytes, because the updater
+    remembers each file by its hash), and a file the recipe skips is not there."""
+    recipe = selection.recipe
+    if not recipe.aliases and not recipe.skip:
+        return CONTENT
+    view, rewritten, skipped = run / 'source', [], []
+    names = {name.encode(): target.encode() for name, target in recipe.aliases.items()}
+    pattern = re.compile(rb'(?<![A-Za-z0-9_])(' + b'|'.join(map(re.escape, sorted(names))) + rb')(?![A-Za-z0-9_])') if names else None
+    for top in ('data/sql', 'modules'):
+        for folder, _, files in os.walk(CONTENT / top):
+            relative = Path(folder).relative_to(CONTENT)
+            (view / relative).mkdir(mode=0o700, parents=True, exist_ok=True)
+            for file in files:
+                name = (relative / file).as_posix()
+                if not file.endswith('.sql'):
+                    continue
+                if name in recipe.skip:
+                    skipped.append(name); continue
+                source = CONTENT / name
+                text = source.read_bytes() if pattern is not None else b''
+                if pattern is not None and any(alias in text for alias in names) and pattern.search(text):
+                    with (view / name).open('xb') as target:
+                        target.write(pattern.sub(lambda found: names[found[1]], text))
+                    rewritten.append(name)
+                else:
+                    (view / name).symlink_to(source)
+    emit(event='phase', phase='sql-corrections', detail=f'{len(rewritten)} files name another database, {len(skipped)} left out',
+         rewritten=rewritten[:32], skipped=skipped[:32])
+    return view
+
+
+def run_dbimport(state: Path, password: str, timeout: float, selection) -> dict:
     """AzerothCore's own updater over the profile's three databases, from the mounted content."""
     run = state / ('run/dbimport-' + uuid.uuid4().hex[:12])
     run.mkdir(mode=0o700, parents=True)
     logs = state / 'logs/servers'; logs.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = common_settings(state, logs, password) | {
+        'SourceDirectory': quoted(sql_source(selection, run)),
         'WorldDatabaseInfo': database_info(password, 'acore_world'),
         'CharacterDatabaseInfo': database_info(password, 'acore_characters'),
         'TempDir': quoted(run), 'Updates.EnableDatabases': 7, 'Updates.AutoSetup': 1, 'Updates.Redundancy': 1,
@@ -539,7 +576,7 @@ def setup_database(state: Path, socket_path: Path | None, version: str, timeout:
     with connected(state, socket_path) as (connection, options, password):
         saved = make_backup(state, connection, options, socket_path, receipt, reason='before-update', recipe=selection.recipe.id,
                             revision=previous['serverRevision'], version=version)
-    imported = run_dbimport(state, password, timeout)
+    imported = run_dbimport(state, password, timeout, selection)
     emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
     advance_account(state, receipt, previous['serverRevision'], revision)
     history = list(previous.get('history', [])) + [{'from': previous['serverRevision'], 'to': revision, 'at': int(time.time()), 'backup': saved['id'],
@@ -564,7 +601,7 @@ def first_setup(state: Path, socket_path: Path | None, version: str, timeout: fl
             for name in SQL_DATABASES:
                 connection.query(f'ALTER DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE {selection.recipe.collation}')
             atomic_json(marker, dict(formatVersion=1, phase='importing', serverRevision=selection.revision, startedAt=int(time.time())))
-    imported = run_dbimport(state, password, timeout)
+    imported = run_dbimport(state, password, timeout, selection)
     if marker.is_file():
         atomic_json(marker, dict(formatVersion=1, phase='imported', serverRevision=selection.revision))
     emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
@@ -621,7 +658,7 @@ def restore_backup(state: Path, socket_path: Path | None, version: str, timeout:
         atomic_json(state / backup.JOURNAL, document | dict(serverRevision=revision, mysqlUuid=receipt['uuid'], mysqlVersion=receipt['version']))
     else:
         (state / backup.JOURNAL).unlink(missing_ok=True)
-    imported = run_dbimport(state, password, timeout)
+    imported = run_dbimport(state, password, timeout, selection)
     emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
     with connected(state, socket_path) as (connection, _, _):
         result = record_database(state, selection, receipt, connection, imported, history=list(prepared.get('history', [])), backup_id=saved['id'])

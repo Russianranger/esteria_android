@@ -827,7 +827,7 @@ public final class ServerBuild {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Using a build: the Esteria profile's server programs from this device, with a way back.
+    // Using a build: the profile's server programs from this device, with a way back where there is one.
 
     /**
      * Where the active profile keeps the server programs built on this device that it runs, and the
@@ -840,21 +840,22 @@ public final class ServerBuild {
 
     /**
      * Copies the finished build's server programs and their configuration templates into a folder the
-     * Esteria profile mounts in place of its bundled programs (with the profile's own source pin), and
-     * points the profile at it. The bundled programs stay installed: {@link #useBundled} goes back.
+     * profile mounts (with the source commit they were built from), and points the profile at it. A
+     * recipe whose server the APK carries keeps its bundled programs installed ({@code bundledPrograms},
+     * which also give the build the bundle's own source pin): {@link #useBundled} goes back to them.
      */
-    public static String deploy(Context context, Path root, KitManifest kit, Path bundledPrograms, String profileRevision)
-            throws IOException {
-        if (!"esteria-custom".equals(kit.profile)) throw new IOException("This kit builds another profile's server");
+    public static String deploy(Context context, Path root, KitManifest kit, Path bundledPrograms, String profileRevision,
+            io.github.russianranger.esteria.core.profile.ServerRecipe recipe) throws IOException {
+        if (!kit.profile.equals(recipe.id) && !kit.kit.equals(recipe.kit)) throw new IOException("This kit builds another profile's server");
         if (!kit.serverCommit.equals(profileRevision))
-            throw new IOException("This build is server commit " + kit.shortCommit() + "; the Esteria profile pins "
+            throw new IOException("This build is server commit " + kit.shortCommit() + "; this profile runs "
                 + profileRevision.substring(0, Math.min(8, profileRevision.length())));
         Path folder = folder(root, kit);
         BuildJournal journal = BuildJournal.read(folder.resolve("journal.json"));
         if (!kit.kitId.equals(journal.kitId) || journal.next() != null) throw new IOException("Finish the build first");
         Path stage = folder.resolve("work/stage");
-        Path lock = bundledPrograms.resolve("provenance/sources.lock.json");
-        if (!Files.isRegularFile(lock, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Prepare the Esteria server first");
+        Path lock = bundledPrograms == null ? null : bundledPrograms.resolve("provenance/sources.lock.json");
+        if (lock != null && !Files.isRegularFile(lock, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Prepare the server first");
         requireStorage(root);
         Path deployed = Files.createDirectories(root.resolve(BUILT_SERVER));
         String id = Long.toString(System.currentTimeMillis());
@@ -872,7 +873,9 @@ public final class ServerBuild {
                 if (Files.isRegularFile(conf, LinkOption.NOFOLLOW_LINKS)) files.append(copyInto(stage, partial, "etc/modules/" + conf.getFileName(), false, false));
         }
         Files.createDirectories(partial.resolve("provenance"));
-        Files.copy(lock, partial.resolve("provenance/sources.lock.json"));
+        if (lock != null) Files.copy(lock, partial.resolve("provenance/sources.lock.json"));
+        Files.write(partial.resolve("provenance/server.json"), ("{\"formatVersion\": 1, \"serverCommit\": \"" + kit.serverCommit
+            + "\", \"questLogSlots\": " + recipe.questLogSlots + ", \"kitId\": \"" + kit.kitId + "\"}\n").getBytes(StandardCharsets.UTF_8));
         Files.move(partial, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         String pointer = "{\n  \"formatVersion\": 1,\n  \"kitId\": \"" + kit.kitId + "\",\n  \"serverCommit\": \"" + kit.serverCommit
             + "\",\n  \"folder\": " + BuildText.json(root.relativize(target).toString()) + ",\n  \"deployedAt\": "
@@ -886,18 +889,18 @@ public final class ServerBuild {
             for (Path entry : entries) if (!entry.equals(target) && !entry.equals(file)) delete(entry);
         }
         return "This profile now runs the server built on this device (" + kit.shortCommit()
-            + "). The bundled server stays installed; Use the bundled server goes back.";
+            + ")." + (lock == null ? "" : " The bundled server stays installed; Use the bundled server goes back.");
     }
 
-    /** Back to the bundled (CI-built) Esteria server programs; the profile's copy of the build is removed. */
+    /** Back to the bundled (CI-built) server programs; the profile's copy of the build is removed. */
     public static void useBundled(Path root) throws IOException {
         Files.deleteIfExists(root.resolve(PROGRAMS_POINTER));
         delete(root.resolve(BUILT_SERVER));
     }
 
     /**
-     * The folder of server programs built on this device that the Esteria profile should mount, or
-     * null for the bundled ones. The pointer must name this revision and every program must still be
+     * The folder of server programs built on this device that the profile should mount, or null when it
+     * uses none (a recipe with a bundled server then runs that). The pointer must name this revision and every program must still be
      * there with its recorded size.
      */
     public static Path programsOverride(Path root, String serverRevision) throws IOException {
@@ -905,20 +908,21 @@ public final class ServerBuild {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null;
         Object value = io.github.russianranger.esteria.core.companion.CompanionJson.parse(
             new String(Files.readAllBytes(file), StandardCharsets.UTF_8), 64 * 1024, "Server programs pointer");
-        if (!(value instanceof Map)) throw new IOException("The Esteria server programs pointer is unreadable");
+        if (!(value instanceof Map)) throw new IOException("The record of the server built on this device is unreadable");
         @SuppressWarnings("unchecked") Map<String, Object> pointer = (Map<String, Object>) value;
         String commit = io.github.russianranger.esteria.core.companion.CompanionJson.string(pointer, "serverCommit");
         if (!commit.equals(serverRevision))
-            throw new IOException("The server built on this device is another commit than the Esteria profile's; use the bundled server");
+            throw new IOException("The server built on this device is another commit than this profile runs; use a build of " + serverRevision.substring(0, 8)
+                + " (or the bundled server)");
         Path folder = root.resolve(io.github.russianranger.esteria.core.companion.CompanionJson.string(pointer, "folder")).normalize();
         if (!folder.startsWith(root.resolve(BUILT_SERVER)) || folder.equals(root.resolve(BUILT_SERVER))
                 || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("The server built on this device is missing; use the bundled server or deploy the build again");
         Object files = pointer.get("files");
-        if (!(files instanceof Map)) throw new IOException("The Esteria server programs pointer is unreadable");
+        if (!(files instanceof Map)) throw new IOException("The record of the server built on this device is unreadable");
         for (String name : SERVER_PROGRAMS) {
             Object pin = ((Map<?, ?>) files).get(name);
-            if (!(pin instanceof Map)) throw new IOException("The Esteria server programs pointer is unreadable");
+            if (!(pin instanceof Map)) throw new IOException("The record of the server built on this device is unreadable");
             @SuppressWarnings("unchecked") long bytes = io.github.russianranger.esteria.core.companion.CompanionJson.whole((Map<String, Object>) pin, "bytes");
             Path program = folder.resolve(name);
             if (!Files.isRegularFile(program, LinkOption.NOFOLLOW_LINKS) || Files.size(program) != bytes)
@@ -927,10 +931,10 @@ public final class ServerBuild {
         return folder;
     }
 
-    /** One line for the build screen: which Esteria server the profile runs. */
-    public static String programsState(Path root) {
+    /** One line for the build screen: which server programs the profile runs. */
+    public static String programsState(Path root, boolean bundled) {
         Path file = root.resolve(PROGRAMS_POINTER);
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return "This profile runs the bundled server (built by CI).";
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return bundled ? "This profile runs the bundled server (built by CI)." : "This profile has no server yet.";
         try {
             Object value = io.github.russianranger.esteria.core.companion.CompanionJson.parse(
                 new String(Files.readAllBytes(file), StandardCharsets.UTF_8), 64 * 1024, "Server programs pointer");
@@ -939,7 +943,7 @@ public final class ServerBuild {
             return "This profile runs the server built on this device ("
                 + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(new java.util.Date(at)) + ").";
         } catch (IOException | RuntimeException unreadable) {
-            return "The Esteria server programs pointer is unreadable; use the bundled server to reset it.";
+            return "The record of the server built on this device is unreadable; use the bundled server, or the build again.";
         }
     }
 
@@ -966,7 +970,7 @@ public final class ServerBuild {
             facts.put("build.cores", Integer.toString(cores()));
             facts.put("build.maxWorkers", Integer.toString(maxWorkers(context)));
             facts.put("build.suggestedMaxWorkers", Integer.toString(suggestedMax(context)));
-            facts.put("build.esteriaPrograms", programsState(root));
+            facts.put("build.esteriaPrograms", programsState(root, true));
             for (KitManifest kit : BuildKits.pinned(context)) {
                 String prefix = "build." + kit.kit + ".";
                 facts.put(prefix + "kitId", kit.kitId);
@@ -1012,6 +1016,9 @@ public final class ServerBuild {
         if (manager != null) manager.getMemoryInfo(info);
         return info;
     }
+
+    /** Removes a folder this app made; links inside it are removed, never followed. */
+    public static void deleteTree(Path path) throws IOException { delete(path); }
 
     static void delete(Path path) throws IOException {
         if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {

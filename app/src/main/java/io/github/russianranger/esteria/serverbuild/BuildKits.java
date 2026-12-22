@@ -81,6 +81,13 @@ public final class BuildKits {
         return null;
     }
 
+    /** The kit this version pins for a server recipe: the one it names, else the one made for it; null when there is none. */
+    public static KitManifest forRecipe(Context context, io.github.russianranger.esteria.core.profile.ServerRecipe recipe) throws IOException {
+        if (recipe.stockEngine()) return null;
+        for (KitManifest kit : pinned(context)) if (kit.kit.equals(recipe.kit) || kit.profile.equals(recipe.id)) return kit;
+        return null;
+    }
+
     /** A ZIP being imported is copied here first, so it can be read by its central directory. */
     public static Path incoming(Path root) throws IOException {
         return Files.createDirectories(root.resolve("build-kits-incoming"));

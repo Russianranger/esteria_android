@@ -41,6 +41,11 @@ jobs:
     if: github.repository == 'Russianranger/esteria_android' && (github.event_name == 'push' || inputs.servers != 'fta')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # A new profile starts with the pinned release; an existing one is updated to it.
+        case: [update, fresh]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -52,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for release in previous current; do
+          for release in ${{ matrix.case == 'update' && 'previous current' || 'current' }}; do
             lock=profiles/esteria/bundle.lock.json; [ $release = current ] || lock=profiles/esteria/previous-bundle.lock.json
             python3 tools/acquire_esteria_bundle.py --lock "$lock" --output "$RUNNER_TEMP/bundle-$release" | tee "$RUNNER_TEMP/$release.json"
             mkdir -p "$RUNNER_TEMP/in/$release/programs" "$RUNNER_TEMP/in/$release/content"
@@ -66,12 +71,14 @@ jobs:
           set -euo pipefail
           mkdir -p out/robot "$RUNNER_TEMP/work" "$RUNNER_TEMP/world"
           revision() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["serverRevision"])' "$RUNNER_TEMP/$1.json"; }
+          releases=()
+          for release in ${{ matrix.case == 'update' && 'previous current' || 'current' }}; do
+            releases+=(--release "programs=/in/$release/programs,content=/in/$release/content,revision=$(revision "$release")")
+          done
           docker run --rm --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/out/robot:/out" \
             -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/world:/esteria-world" azm-server-runtime \
             /usr/bin/python3 -B /app/tools/server_robot_test.py --recipe esteria-custom --mysql-version "$MYSQL_VERSION" \
-            --release "programs=/in/previous/programs,content=/in/previous/content,revision=$(revision previous)" \
-            --release "programs=/in/current/programs,content=/in/current/content,revision=$(revision current)" \
-            --data-zip /in/Data.zip --report /out/report.json | tee out/robot-progress.log
+            "${releases[@]}" --data-zip /in/Data.zip --report /out/report.json | tee out/robot-progress.log
       - name: Result
         if: always()
         run: bash tools/robot_result.sh out/robot
@@ -79,7 +86,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: robot-player-esteria-${{ github.sha }}
+          name: robot-player-esteria-${{ matrix.case }}-${{ github.sha }}
           path: out/
           retention-days: 30
           if-no-files-found: warn

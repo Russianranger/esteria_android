@@ -43,6 +43,8 @@ CONFIGURATION_FILE = re.compile(r'(authserver|worldserver)\.conf|modules/[A-Za-z
 KEY = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}')
 ENVIRONMENT = re.compile(r'AC_[A-Z0-9_]{1,120}')
 INCLUDE = re.compile(r'(?:[A-Za-z0-9_.\-]+|\*)(?:/(?:[A-Za-z0-9_.\-]+|\*)){0,7}')
+SCHEMA = re.compile(r'[A-Za-z0-9_]{1,64}')
+SQL_FILE = re.compile(r'(?:data/sql|modules/[A-Za-z0-9_.\-]+)(?:/[A-Za-z0-9_.\-]+){1,8}\.sql')
 PLACEHOLDER = re.compile(r'\{([a-z]+)(?::([a-z_0-9]+))?\}')
 MAX_SETTINGS, MAX_VALUE = 512, 1024
 FIELDS = {'formatVersion', 'scope', 'id', 'label', 'summary', 'engine', 'source', 'programs', 'content', 'compatibility',
@@ -119,9 +121,16 @@ class Recipe:
         world = _object(document['world'], ('dbc', 'terrain'), 'world')
         self.dbc_sources = _choices(world['dbc'], DBC_SOURCES, 'DBC sources')
         self.terrain_sources = _choices(world['terrain'], TERRAIN_SOURCES, 'terrain sources')
-        database = _object(document['database'], ('collation',), 'database')
+        database = _object(document['database'], ('collation',), 'database', ('aliases', 'skip'))
         self.collation = database['collation']
         require(self.collation in COLLATIONS, 'unknown database collation')
+        # A server's SQL sometimes names its author's own database, or ships a file its updater should not run.
+        aliases, skip = database.get('aliases', {}), database.get('skip', [])
+        require(type(aliases) is dict and len(aliases) <= 32 and all(SCHEMA.fullmatch(name) and name not in db.DATABASES and target in db.DATABASES
+                                                                     for name, target in aliases.items()), 'invalid database aliases')
+        require(type(skip) is list and len(skip) <= 256 and all(type(name) is str and SQL_FILE.fullmatch(name) and '..' not in name.split('/')
+                                                                for name in skip), 'invalid skipped SQL files')
+        self.aliases, self.skip = dict(aliases), frozenset(skip)
         self.settings, self.environment = self._configuration(document['configuration'])
         notes = document.get('notes', [])
         require(type(notes) is list and len(notes) <= 32, 'invalid notes')

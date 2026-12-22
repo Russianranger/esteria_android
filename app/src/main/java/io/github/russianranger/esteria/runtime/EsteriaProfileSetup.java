@@ -36,7 +36,7 @@ import org.json.JSONObject;
  * pinned by it. The runtimes land in the profile-owned runtime directories, so they are parked
  * with the profile. Preparation executes nothing.
  */
-public final class EsteriaProfileSetup {
+public final class EsteriaProfileSetup implements ServerPackage {
     public enum Component {
         PROGRAMS("programs", "server-programs-arm64", "server-programs.archive", "/esteria-server-programs"),
         CONTENT("content", "server-content-arm64", "server-content.archive", "/esteria-server-content"),
@@ -55,14 +55,21 @@ public final class EsteriaProfileSetup {
     private final Map<Component, RuntimePackagePlan> plans = new EnumMap<>(Component.class);
     public final String serverRevision, clientRevision, sourceLockSha256, buildRun;
     public final int questLogSlots;
+    private final io.github.russianranger.esteria.core.profile.ServerRecipe recipe;
 
     public static boolean packaged() { return BuildConfig.ESTERIA_PROFILE_PACKAGED; }
 
     public EsteriaProfileSetup(Context context, Path root) throws IOException {
+        this(context, root, io.github.russianranger.esteria.core.profile.ServerProfile.ESTERIA.recipe());
+    }
+
+    /** The bundle under another recipe for the same server (its own settings, the same programs and content). */
+    public EsteriaProfileSetup(Context context, Path root, io.github.russianranger.esteria.core.profile.ServerRecipe recipe) throws IOException {
         if (!packaged()) throw new IOException("This build does not include the Esteria custom profile");
         if (!root.equals(context.getFilesDir().getCanonicalFile().toPath()))
             throw new IOException("The Esteria profile requires private canonical application storage");
         this.context = context.getApplicationContext(); this.root = root;
+        this.recipe = recipe;
         assets = this.context.getAssets();
         byte[] raw = asset(PREFIX + "profile-bundle.json", MAX_DESCRIPTOR);
         if (!sha256(raw).equals(BuildConfig.ESTERIA_BUNDLE_SHA256))
@@ -78,7 +85,7 @@ public final class EsteriaProfileSetup {
             sourceLockSha256 = hash(bundle.getString("sourceLockSha256"));
             buildRun = bundle.getString("buildRun");
             questLogSlots = bundle.getJSONObject("compatibility").getInt("quest_log_slots");
-            if (!serverRevision.equals(BuildConfig.ESTERIA_SERVER_REVISION) || questLogSlots != 1000)
+            if (!serverRevision.equals(BuildConfig.ESTERIA_SERVER_REVISION) || questLogSlots != recipe.questLogSlots)
                 throw new IOException("Esteria profile bundle revision or quest capacity differs");
             JSONObject archives = bundle.getJSONObject("archives");
             for (Component component : Component.values()) {
@@ -107,9 +114,18 @@ public final class EsteriaProfileSetup {
         }
     }
 
+    @Override public io.github.russianranger.esteria.core.profile.ServerRecipe recipe() { return recipe; }
+    @Override public String serverRevision() { return serverRevision; }
+    @Override public EsteriaProfileSetup mapTools() { return this; }
+
     /** Installs or reuses each runtime; resumable through the embedded archive cache. */
-    public void prepare(RuntimeWork.Progress progress, RuntimeWork.Cancellation cancelled) throws IOException {
-        for (Component component : Component.values()) {
+    @Override public void prepare(RuntimeWork.Progress progress, RuntimeWork.Cancellation cancelled) throws IOException {
+        prepare(progress, cancelled, Component.values());
+    }
+
+    /** Some of the runtimes only: another recipe's profile uses the map tools and nothing else of this bundle. */
+    void prepare(RuntimeWork.Progress progress, RuntimeWork.Cancellation cancelled, Component... components) throws IOException {
+        for (Component component : components) {
             RuntimePackagePlan plan = plans.get(component);
             RuntimeInstaller installer = installer(component);
             if (installer.resolveCurrent(plan) != null) continue;
@@ -120,7 +136,7 @@ public final class EsteriaProfileSetup {
         }
     }
 
-    public boolean prepared() throws IOException {
+    @Override public boolean prepared() throws IOException {
         for (Component component : Component.values()) if (current(component) == null) return false;
         return true;
     }
@@ -141,7 +157,7 @@ public final class EsteriaProfileSetup {
      * built on this device (Server builds), its programs folder stands in for the bundled programs;
      * the bundled runtime stays installed underneath.
      */
-    public List<ProotLaunch.Mount> serverMounts() throws IOException {
+    @Override public List<ProotLaunch.Mount> serverMounts() throws IOException {
         List<ProotLaunch.Mount> mounts = new ArrayList<>();
         for (Component component : new Component[]{Component.PROGRAMS, Component.CONTENT}) {
             Path installed = current(component);

@@ -218,9 +218,10 @@ public final class BuildActivity extends Activity {
             bundled = button(page, "Use the bundled server", () -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_USE_BUNDLED)), false);
             Ui.about(this, page, "Using the build swaps only the server programs (authserver, worldserver, dbimport and their "
-                + "configuration templates) of the active profile, which must be made from the Esteria custom template. Each "
-                + "profile keeps its own choice. Its database, world, maps and settings stay as they are, and the bundled programs "
-                + "stay installed, so going back is instant.");
+                + "configuration templates) of the active profile, which must be made from this server's template. Each profile "
+                + "keeps its own choice. Its settings and maps stay as they are; when the build is another version of the server, the "
+                + "next start updates the database after backing up your characters. Where the app also carries the server, its "
+                + "bundled programs stay installed, so going back is instant.");
         }
         button(page, "Server sources · stored source archives", () -> startActivity(new Intent(this, SourcesActivity.class)), false);
         serviceStatus = text("", 13, Ui.MUTED);
@@ -394,6 +395,15 @@ public final class BuildActivity extends Activity {
         for (Object[] option : options) button(failureActions, (String) option[0], (Runnable) option[1], false);
     }
 
+    /** True when the APK carries this kit's server too, so there is a bundled one to go back to. */
+    private boolean bundledServer() {
+        if (kit == null) return false;
+        for (io.github.russianranger.esteria.core.profile.ServerProfile template : io.github.russianranger.esteria.core.profile.ServerProfile.all()) {
+            try { if (kit.profile.equals(template.id)) return template.recipe().bundled(); } catch (IOException missing) { return false; }
+        }
+        return false;
+    }
+
     private static String firstLines(String text, int count) {
         String[] lines = text.split("\n");
         StringBuilder out = new StringBuilder();
@@ -416,7 +426,7 @@ public final class BuildActivity extends Activity {
                 BuildJournal read = ServerBuild.journal(root, kit, building);
                 lastProgress = "stopped by Android".equals(read.result) ? ServerBuild.lastProgress(root, kit) : "";
                 boolean receipt = ServerBuild.latestReceipt(root, kit) != null;
-                String state = ServerBuild.programsState(root);
+                String state = ServerBuild.programsState(root, bundledServer());
                 measurementRuns = runs(ServerBuild.latestMeasurement(root, kit));
                 history = ServerBuild.history(root, kit, 10);
                 overridden = java.nio.file.Files.exists(root.resolve(ServerBuild.PROGRAMS_POINTER));
@@ -625,9 +635,9 @@ public final class BuildActivity extends Activity {
     private void confirmDeploy() {
         if (kit == null) return;
         new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Use this build?")
-            .setMessage("The active profile (Esteria custom template) will start the authserver, worldserver and dbimport built on "
-                + "this device, from the same server commit (" + kit.shortCommit() + ") as its bundled ones. The database, world and "
-                + "settings are not changed. You can go back to the bundled server at any time.")
+            .setMessage("The active profile (made from this server's template) will run the authserver, worldserver and dbimport built "
+                + "on this device from server commit " + kit.shortCommit() + ". Settings and maps are not changed."
+                + (bundledServer() ? " You can go back to the bundled server at any time." : ""))
             .setPositiveButton("Use this build", (dialog, which) -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_DEPLOY).putExtra(SessionService.KIT_ID, kit.kitId)))
             .setNegativeButton("Not now", null).show();

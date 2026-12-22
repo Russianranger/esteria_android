@@ -291,6 +291,20 @@ class ServerDatabaseTests(unittest.TestCase):
             self.assertEqual(self.rows("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_NAME='another'"), ['0'])
             self.assertEqual(self.rows('SELECT COUNT(*) FROM acore_characters.characters'), ['3'])
 
+    def test_a_recipe_corrects_a_servers_sql(self):
+        document = json.loads(json.dumps(self.recipe.document))
+        document['database'] |= dict(aliases={'dev_world': 'acore_world', 'dev_characters': 'acore_characters'},
+                                     skip=['data/sql/updates/db_world/w2_undo.sql'])
+        self.recipe = recipes.Recipe(document)
+        self.release(OLD, db_world__w1="INSERT INTO creature_template VALUES (7, 'my_dev_world_npc');",
+                     db_world__w2="UPDATE dev_world.creature_template SET name='moved' WHERE entry=1;\nUPDATE `dev_characters`.`characters` SET level=1;",
+                     db_world__w2_undo="UPDATE dev_world.creature_template SET name='back' WHERE entry=1;")
+        self.assertEqual(self.database()['appliedUpdates']['acore_world'], 3)
+        with self.mysql():
+            self.assertEqual(self.rows('SELECT name FROM acore_world.creature_template ORDER BY entry'), ['moved', 'my_dev_world_npc'])
+        self.assertIn('1 files name another database, 1 left out', self.output.getvalue())
+        self.assertEqual(list((self.state / 'run').glob('dbimport-*')), [])
+
     def test_automatic_backups_are_limited_and_the_owners_are_kept(self):
         self.database()
         with self.mysql():

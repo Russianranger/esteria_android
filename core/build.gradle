@@ -289,6 +289,16 @@ tasks.register('profileStoreTest', JavaExec) {
 }
 check.dependsOn profileStoreTest
 
+// Server recipes: the shipped ones parse, bad ones are refused, profiles follow them and outlive them.
+tasks.register('serverRecipeTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.profile.ServerRecipeTests'
+    workingDir = rootProject.projectDir
+    maxHeapSize = '32m'
+}
+check.dependsOn serverRecipeTest
+
 // The one line Setup shows for a recorded failure, from every record format the app has written.
 tasks.register('recordedFailureTest', JavaExec) {
     dependsOn testClasses

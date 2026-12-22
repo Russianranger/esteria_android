@@ -121,8 +121,8 @@ public final class ServerSettingsStore {
             JSONObject policy = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
             if (policy.getInt("formatVersion") != 1 || !"esteria-world-config-overrides-policy".equals(policy.getString("scope")))
                 throw new IOException("Unknown server settings policy");
-            // The stock document predates profiles; the Esteria one names its profile.
-            if (!profile.isStock() && !profile.id.equals(policy.optString("profile")))
+            // The stock document predates profiles; the other names the kind of server it is for, not one of them.
+            if (!profile.isStock() && !"azerothcore".equals(policy.optString("profile")))
                 throw new IOException("Server settings policy belongs to another profile");
             Map<String, String> defaults = new HashMap<>();
             JSONObject launch = policy.getJSONObject("launchDefaults");

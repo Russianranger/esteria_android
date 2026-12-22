@@ -11,7 +11,11 @@
   "compatibility": {"clientBuild": 12340, "questLogSlots": 1000, "containerSlots": 254},
   "clients": {"kinds": ["own"], "default": "own"},
   "world": {"dbc": ["snapshot"], "terrain": ["client", "stock-profile", "official-v20"]},
-  "database": {"collation": "utf8mb4_general_ci"},
+  "database": {
+    "collation": "utf8mb4_general_ci",
+    "aliases": {"housing_dev_world": "acore_world", "housing_dev_characters": "acore_characters"},
+    "skip": ["modules/mod-seamless-ocean/data/sql/db-world/seamless_islands_move_undo.sql"]
+  },
   "configuration": {
     "worldserver.conf": {
       "Eluna.Enabled": "1",
@@ -30,5 +34,8 @@
       "AC_MANASTORM_NATIVE_DBCPATH": "{content}/data/server/manastorm/Manastorm.dbc"
     }
   },
-  "notes": ["The app's bundle pins the exact commit; a build on the device must be the same one."]
+  "notes": [
+    "The app's bundle pins the exact commit; a build on the device must be the same one.",
+    "seamless_islands_move.sql names the author's development databases, and its undo file sits beside it where the updater would run both: the names stand for this server's own databases, and the undo is left out."
+  ]
 }

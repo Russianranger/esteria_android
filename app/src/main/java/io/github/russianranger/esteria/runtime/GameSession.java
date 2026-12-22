@@ -73,23 +73,23 @@ public final class GameSession {
         final ShaderToolsSetup shaderTools;
         final ShaderSetup.Result shaders;
         final ServerRuntimeSetup server;
-        final EsteriaProfileSetup profile;
+        final ServerPackage profile;
         final Path world;
         /** The app's controller AddOns (ConsolePort and its setup) for the view; null when the build has none. */
         final io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns;
         /** The bottom-screen companion's port and token for the client; empty when the companion is off. */
         final java.util.Map<String,String> companion;
         public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
-                EsteriaProfileSetup profile,Path world) {
+                ServerPackage profile,Path world) {
             this(wine,shaderTools,shaders,server,profile,world,null);
         }
         public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
-                EsteriaProfileSetup profile,Path world,io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns) {
+                ServerPackage profile,Path world,io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns) {
             this(wine,shaderTools,shaders,server,profile,world,addOns,java.util.Map.of());
         }
         /** companion: the bottom-screen companion's endpoint for the client (empty when it is off). */
         public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
-                EsteriaProfileSetup profile,Path world,io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns,
+                ServerPackage profile,Path world,io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns,
                 java.util.Map<String,String> companion) {
             this.wine=wine;this.shaderTools=shaderTools;this.shaders=shaders;this.server=server;this.profile=profile;this.world=world;
             this.addOns=addOns;this.companion=companion==null?java.util.Map.of():java.util.Map.copyOf(companion);
@@ -97,8 +97,8 @@ public final class GameSession {
         /** The world pointer and database receipt the session was set up with are still current. */
         void requireUnchanged(Path root)throws IOException {
             Path current=EsteriaServer.currentWorld(root);
-            if(current==null||!current.equals(world))throw new IOException("The Esteria world data changed after setup; start again");
-            if(!EsteriaServer.databasePrepared(root))throw new IOException("The Esteria database is not prepared");
+            if(current==null||!current.equals(world))throw new IOException("The world data changed after setup; start again");
+            if(!EsteriaServer.databasePrepared(root)||EsteriaServer.undoPending(root))throw new IOException("The server's database is not prepared");
         }
     }
     /** The Esteria profile's session: its database, authserver and worldserver, and its own client. */
@@ -360,9 +360,9 @@ public final class GameSession {
             byte[] raw=null;char[] username=null,password=null;
             try {
                 JSONObject prepared=new JSONObject(new String(read(state.resolve("esteria-database.json"),1<<20),StandardCharsets.UTF_8));
-                String revision=io.github.russianranger.esteria.BuildConfig.ESTERIA_SERVER_REVISION;
+                String revision=esteria.profile.serverRevision();
                 if(!uuid.equals(prepared.getString("mysqlUuid"))||!revision.equals(prepared.getString("serverRevision")))
-                    throw new IOException("The Esteria database differs from the one its setup prepared");
+                    throw new IOException("The database differs from the one this server's setup prepared");
                 raw=read(journal,8192);
                 StructStat metadata=Os.lstat(journal.toString());
                 if(!OsConstants.S_ISREG(metadata.st_mode)||metadata.st_uid!=android.os.Process.myUid()||metadata.st_nlink!=1||(metadata.st_mode&0777)!=0600)
@@ -375,7 +375,7 @@ public final class GameSession {
                         !revision.equals(intent.get("serverRevision"))||intent.getLong("accountId")<=0||intent.getLong("accountId")>=1L<<32||
                         !intent.getString("username").matches("EST[0-9A-F]{14}")||!intent.getString("password").matches("[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{16}")||
                         !intent.getString("saltHex").matches("[0-9a-f]{64}")||!intent.getString("verifierHex").matches("[0-9a-f]{64}"))
-                    throw new IOException("Owned account journal is not ready for this Esteria database");
+                    throw new IOException("Owned account journal is not ready for this server's database");
                 username=intent.getString("username").toCharArray();password=intent.getString("password").toCharArray();
                 return client.prepareLocalLogin(view.plan,view.view,username,password);
             }catch(JSONException|ErrnoException error){throw new IOException("Invalid private owned account journal; preserved");}

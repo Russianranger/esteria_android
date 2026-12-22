@@ -353,7 +353,7 @@ public final class ProfileStoreTests {
         throw new AssertionError("expected failure: " + text);
     }
 
-    private static Path temporary() throws IOException {
+    static Path temporary() throws IOException {
         return Files.createTempDirectory("profile-store").toRealPath();
     }
 

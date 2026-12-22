@@ -29,13 +29,14 @@ import io.github.russianranger.esteria.runtime.GameSession;
 import io.github.russianranger.esteria.core.input.GameInputRouter;
 import io.github.russianranger.esteria.presentation.GamePresentationPanel;
 import io.github.russianranger.esteria.runtime.ClientLaunchSetup;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
     private static final int BASE = 10, OVERLAY = 11, EXPORT = 12, BASE_FOLDER = 13, OVERLAY_FOLDER = 14, LINK_FOLDER = 15, TERRAIN_ARCHIVE = 16,
-        PROFILE_TEMPLATE_EXPORT = 17, PROFILE_TEMPLATE_IMPORT = 18;
+        PROFILE_TEMPLATE_EXPORT = 17, PROFILE_TEMPLATE_IMPORT = 18, DATA_FOLDER = 19, RECIPE_FILE = 20;
     /** The profile whose template the document picker is saving. */
     private String templateExportSlot;
     // Set while the person is in Android's All files access screen for a folder link.
@@ -79,13 +80,15 @@ public final class MainActivity extends Activity {
     private final Button[] stepPrimary=new Button[5];
     private Button useBundled,monitorSetup,monitorOption,extrasReviewed,moveClient;
     private TextView clientNeeds;
-    private String clientNeedsFor="";
     private TextView readyChecklist;
     /** The interruption count the "Android stopped the build" question was shown for (once each). */
     private long comebackShownFor=-1;
     /** Set on a fresh start (no saved page): the first snapshot decides between Setup and Play. */
     private boolean openSetupIfNotReady;
+    /** Shown for every profile made from a recipe (all but the stock one), and what depends on the recipe itself. */
     private final List<View> esteriaOnly=new ArrayList<>();
+    private TextView serverIntro,buildIntro,clientChoiceText;
+    private Button getSource,clientKind,mapsFromClient,mapsFromFolder,mapsFromStock,mapsFromArchive;
     private boolean resumed;
     private static final String[] CLIENT_LOCALES={"enUS","enGB","ruRU","deDE","esES","esMX","frFR","koKR","zhCN","zhTW","enCN","enTW"};
     private final Runnable refresh = new Runnable() {
@@ -107,8 +110,9 @@ public final class MainActivity extends Activity {
                 io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=service.activeNamedProfile();
                 String profileText="Setting up: "+(named==null?profile.label:named.name+" ("+profile.label+" template)")+" · "+profile.summary;
                 if(!android.text.TextUtils.equals(profileLabel.getText(),profileText))profileLabel.setText(profileText);
-                launcher.showRealm("Local realm   ·   "+(named==null?profile.label:named.name),realmDetails(profile,service.clientFiles()));
+                launcher.showRealm("Local realm   ·   "+(named==null?profile.label:named.name),realmDetails(profile,named,service.clientFiles()));
                 for(View view:esteriaOnly)view.setVisibility(profile.isStock()?View.GONE:View.VISIBLE);
+                showRecipe(profile,named);
                 SetupReadiness ready=service.readiness();
                 if(ready!=null){
                     showSteps(ready,service.busy());
@@ -162,7 +166,7 @@ public final class MainActivity extends Activity {
         // 1 · Server: the bundled server by default; building it on this device is the alternative.
         steps[SetupReadiness.SERVER]=new Ui.StepCard(this,layout,1,"Server · bundled or other",launcher.display());
         LinearLayout step=steps[SetupReadiness.SERVER].body;
-        step.addView(text("The bundled server comes with the app and is ready to use: nothing to download or compile.",13,Ui.MUTED));
+        serverIntro=text("",13,Ui.MUTED);step.addView(serverIntro);
         useBundled=button(step,"Use the bundled server",this::confirmUseBundled);
         // The call-out for the other choice: building the same server here.
         LinearLayout callout=new LinearLayout(this);callout.setOrientation(LinearLayout.VERTICAL);
@@ -171,10 +175,10 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams calloutLayout=new LinearLayout.LayoutParams(-1,-2);calloutLayout.setMargins(0,dp(6),0,dp(4));
         step.addView(callout,calloutLayout);
         callout.addView(text("Or build it yourself",15,RealmLauncher.GOLD));
-        callout.addView(text("Compile the same server on this device from a build kit, with no network: hours of heavy work, best "
-            +"while charging. For profiles made from the Esteria custom template. The bundled server stays ready meanwhile.",13,RealmLauncher.PAPER));
-        stepPrimary[SetupReadiness.SERVER]=button(callout,"Build the server on this device",()->startActivity(new Intent(this,BuildActivity.class)));
+        buildIntro=text("",13,RealmLauncher.PAPER);callout.addView(buildIntro);
+        stepPrimary[SetupReadiness.SERVER]=button(callout,"Build the server on this device",this::openBuild);
         actions.remove(stepPrimary[SetupReadiness.SERVER]);   // stays enabled while a build runs: the build screen shows it
+        getSource=button(callout,"Get the server's source (its database files)",this::getServerSource);getSource.setVisibility(View.GONE);
         button(callout,"Guide · bundled or device-built server",()->GuideActivity.open(this,GuideActivity.SERVER));
         Button guideBelow=button(callout,"Show the guide on the bottom screen",()->GuideActivity.openBelow(this,GuideActivity.SERVER));
         actions.remove(guideBelow);
@@ -186,6 +190,9 @@ public final class MainActivity extends Activity {
         // A client that does not fit this profile (the Esteria client in a Stock profile): move it where it belongs.
         moveClient=button(step,"Move this client to an Esteria custom profile",this::moveClientToEsteria);
         moveClient.setVisibility(View.GONE);
+        // Either/or, per profile: this app's native client, or the server's own Windows client from the folder.
+        clientChoiceText=text("",13,Ui.MUTED);step.addView(clientChoiceText);
+        clientKind=button(step,"Plays with",this::chooseClientKind);clientKind.setVisibility(View.GONE);
         stepPrimary[SetupReadiness.CLIENT]=button(step, "Link client folder · SD card, no copy", this::explainLinkedFolder);
         button(step, "Import client folder", () -> chooseFolder(BASE_FOLDER));
         button(step, "Import client ZIP", () -> chooseArchive(BASE));
@@ -227,7 +234,7 @@ public final class MainActivity extends Activity {
             });
             Ui.about(this,layout,"Preparation reads the client, prepares the world data and the database, and verifies them; "
                 +"completed work is reused, and the speed above only controls how fast it reads. Every game start verifies "
-                +"again. For Esteria it also installs the Esteria client and translates its shaders, so the first start is quick.");
+                +"again. A custom server's profile also gets its client installed and its shaders translated, so the first start is quick.");
 
             button(launcher.tools,"Repair local component",()->{
                 io.github.russianranger.esteria.runtime.LocalWorldSetup.Component[] components=io.github.russianranger.esteria.runtime.LocalWorldSetup.Component.values();
@@ -241,18 +248,19 @@ public final class MainActivity extends Activity {
             });
 
         }
-        TextView maps=text("Maps for the Esteria server · installed once and kept with this profile",14,Color.rgb(184,199,211));
+        TextView maps=text("Maps for the server · installed once and kept with this profile",14,Color.rgb(184,199,211));
         layout.addView(maps);esteriaOnly.add(maps);
-        esteriaOnly.add(button(layout,"Generate maps from the linked Esteria client (custom zones included)",()->{
+        mapsFromClient=button(layout,"Generate maps from the linked client (custom zones included)",()->{
             Intent intent=new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_MAPS).putExtra(SessionService.MAP_SOURCE,"client");
             if(clientLanguage!=null)intent.putExtra(SessionService.WORLD_LOCALE,(String)clientLanguage.getSelectedItem());
             operation(intent);
-        }));
-        esteriaOnly.add(Ui.about(this,layout,"Reads this profile's client (link it in step 2 first) with the map extractors and builds navigation with Esteria's generator, which handles the custom maps numbered 1000 and up. Maps whose files match your Stock 3.3.5a world copy its navigation instead of rebuilding it. This takes hours the first time; keep the device charging. It resumes where it stopped if interrupted."));
-        esteriaOnly.add(button(layout,"Quick test maps: terrain from Stock 3.3.5a (no custom zones)",()->operation(new Intent(this,SessionService.class)
-            .setAction(SessionService.ESTERIA_MAPS).putExtra(SessionService.MAP_SOURCE,"stock"))));
-        esteriaOnly.add(button(layout,"Quick test maps: AzerothCore v20 Data.zip (no custom zones)",this::chooseTerrainArchive));
-        esteriaOnly.add(Ui.about(this,layout,"The quick options reuse the world a Stock 3.3.5a profile already prepared, or the official client-data v20.0 Data.zip (github.com/wowgaming/client-data, 1.2 GB). They have no terrain for Esteria's custom maps, so use them only to test the server. The Esteria DBCs come with this build."));
+        });
+        mapsFromFolder=button(layout,"Use the server's own data folder (dbc, maps, vmaps, mmaps)",this::chooseDataFolder);
+        esteriaOnly.add(Ui.about(this,layout,"Generating reads this profile's client (link it in step 2 first) with the map extractors and builds navigation with Esteria's generator, which handles custom maps numbered 1000 and up. Maps whose files match your Stock 3.3.5a world copy its navigation instead of building it again. The first run can take several hours; finished parts are kept, so stop it whenever you like and run it again to continue. Keep the device charging.\n\nA data folder is the one a desktop server reads (often called Data): it is checked and copied into the app, which takes minutes instead of hours."));
+        mapsFromStock=button(layout,"Quick test maps: terrain from Stock 3.3.5a (no custom zones)",()->operation(new Intent(this,SessionService.class)
+            .setAction(SessionService.ESTERIA_MAPS).putExtra(SessionService.MAP_SOURCE,"stock")));
+        mapsFromArchive=button(layout,"Quick test maps: AzerothCore v20 Data.zip (no custom zones)",this::chooseTerrainArchive);
+        esteriaOnly.add(Ui.about(this,layout,"The quick options reuse the world a Stock 3.3.5a profile already prepared, or the official client-data v20.0 Data.zip (github.com/wowgaming/client-data, 1.2 GB). They have no terrain for a server's custom maps, so use them only to test the server quickly."));
         // 4 · Extras (optional).
         layout=launcher.setup;
         steps[SetupReadiness.EXTRAS]=new Ui.StepCard(this,layout,4,"Extras · optional",launcher.display());
@@ -270,11 +278,10 @@ public final class MainActivity extends Activity {
         readyChecklist=text("",14,RealmLauncher.PAPER);step.addView(readyChecklist);
         stepPrimary[SetupReadiness.READY]=button(step,"Go to Play",()->launcher.selectAndHighlight(RealmLauncher.PLAY));
         layout=launcher.play;
-        TextView esteriaStart=text("Start local game launches Esteria with its own client.",13,Ui.MUTED);
-        layout.addView(esteriaStart);esteriaOnly.add(esteriaStart);
-        esteriaOnly.add(Ui.about(this,layout,"The first start installs the Esteria client and translates its shaders from your linked "
-            +"client, which takes a while; later starts reuse them. Setup → step 3 (Prepare) does the same in advance."));
-        esteriaOnly.add(button(layout,"Test-start Esteria servers",()->operation(new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_SERVER_TEST))));
+        esteriaOnly.add(Ui.about(this,layout,"The first start installs the client and translates its shaders from your linked "
+            +"client, which takes a while; later starts reuse them. Setup → step 3 (Prepare) does the same in advance. After an app "
+            +"update brings a new server version, the start backs up your characters and updates the database by itself."));
+        esteriaOnly.add(button(layout,"Test-start the servers",()->operation(new Intent(this,SessionService.class).setAction(SessionService.ESTERIA_SERVER_TEST))));
         uiReview=text("",14,Color.rgb(220,186,113)); uiReview.setTextIsSelectable(true);
         uiReview.setPadding(0,dp(16),0,dp(8)); uiReview.setVisibility(View.GONE); layout.addView(uiReview);
         useImportedUi=button(layout,"Use imported UI version",()->reviewDecision(SessionService.ACCEPT_UI));
@@ -306,6 +313,8 @@ public final class MainActivity extends Activity {
             +"Change them here at any time without starting the server; they apply the next time you start the local game. "
             +"Database, paths, network and logging stay managed by "+BuildConfig.APP_NAME+". Building the server on this device "
             +"is in Setup → step 1.");
+        button(layout,"Backups · accounts and characters",()->startActivity(new Intent(this,BackupsActivity.class)));
+        button(layout,"Server recipes · which servers this app knows",this::showRecipes);
         button(layout,"Server sources · stored source archives",()->startActivity(new Intent(this,SourcesActivity.class)));
         monitorOption=button(layout,"Bottom-screen monitor during builds",this::toggleBuildMonitor);
         refreshOptionLabels();
@@ -342,17 +351,23 @@ public final class MainActivity extends Activity {
     private TextView heading(String label) {
         TextView view=text(label,14,RealmLauncher.GOLD);view.setPadding(0,dp(10),0,dp(2));return view;
     }
-    /** The server and client the active profile runs, by their pinned builds, and how its client files are present. */
-    private static String realmDetails(io.github.russianranger.esteria.core.profile.ServerProfile profile,String clientFiles) {
+    /** The server and client the active profile runs, by their exact versions, and how its client files are present. */
+    private static String realmDetails(io.github.russianranger.esteria.core.profile.ServerProfile profile,
+            io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named,String clientFiles) {
         String server,client;
         if(profile.isStock()) {
             server="EsteriaWoW "+shortRevision(BuildConfig.SERVER_REVISION)+" server (stock world)";
             client="3.3.5a client "+shortRevision(BuildConfig.CLIENT_REVISION);
+        } else if(profile.missing()) {
+            return "Its server recipe is not installed (Options → Server recipes)";
         } else if(!BuildConfig.ESTERIA_PROFILE_PACKAGED) {
             return "Not included in this build";
         } else {
-            server="EsteriaWoW "+shortRevision(BuildConfig.ESTERIA_SERVER_REVISION)+" custom server";
-            client=BuildConfig.ESTERIA_CLIENT_PACKAGED?"Esteria client "+shortRevision(BuildConfig.ESTERIA_CLIENT_REVISION):"Esteria client not included";
+            String revision="";
+            try{revision=profile.recipe().bundled()?BuildConfig.ESTERIA_SERVER_REVISION:named==null?"":named.serverRevision();}catch(IOException unknown){revision="";}
+            server=profile.label+(revision.isEmpty()?" server":" "+shortRevision(revision)+" server");
+            client=named!=null&&named.windowsClient()?"its own Windows client"
+                :BuildConfig.ESTERIA_CLIENT_PACKAGED?"client "+shortRevision(BuildConfig.ESTERIA_CLIENT_REVISION):"client not included";
         }
         return server+" · "+client+(clientFiles==null||clientFiles.isEmpty()?"":" · "+clientFiles);
     }
@@ -393,18 +408,121 @@ public final class MainActivity extends Activity {
                 .setAction(SessionService.BUILD_USE_BUNDLED)))
             .setNegativeButton("Keep the device build",null).show();
     }
+    private String recipeShown="";
+    /** Setup's texts and choices that depend on the active profile's recipe. */
+    private void showRecipe(io.github.russianranger.esteria.core.profile.ServerProfile profile,
+            io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named) {
+        io.github.russianranger.esteria.core.profile.ServerRecipe recipe=null;
+        try{recipe=profile.recipe();}catch(IOException missing){recipe=null;}
+        String key=profile.id+"|"+(named==null?"":named.client)+"|"+(recipe==null);
+        if(key.equals(recipeShown))return;
+        recipeShown=key;
+        boolean bundled=recipe!=null&&recipe.bundled(), stock=profile.isStock();
+        serverIntro.setText(recipe==null?"The recipe this profile was made from is not installed. Import its file again: Options → Server recipes."
+            :bundled?"The bundled server comes with the app and is ready to use: nothing to download or compile."
+            :profile.label+" is built on this device from its own source; the app does not carry it ready-made.");
+        buildIntro.setText(bundled?"Compile the same server on this device from a build kit, with no network: hours of heavy work, best "
+            +"while charging. "+(stock?"For profiles made from another template. ":"")+"The bundled server stays ready meanwhile."
+            :"Import its build kit, build it with no network (hours of heavy work, best while charging), then choose Use this build.");
+        boolean choice=recipe!=null&&!stock&&recipe.clientKinds.size()>1;
+        clientKind.setVisibility(choice?View.VISIBLE:View.GONE);
+        clientChoiceText.setVisibility(choice?View.VISIBLE:View.GONE);
+        if(choice){
+            boolean windows=named!=null&&named.windowsClient();
+            clientKind.setText("Plays with · "+(windows?"the folder's own Windows client":"this app's own client"));
+            clientChoiceText.setText(windows?"The Wow.exe in the linked folder runs as it is, with every patch and library it brings; you log in yourself. "
+                +"It needs more from the device than the app's own client.":"The app's own client reads the linked folder: native, with automatic login. What the "
+                +"server's own Wow.exe adds (its patches and libraries) is not there.");
+        }
+        boolean maps=recipe!=null&&!stock;
+        mapsFromClient.setVisibility(maps&&recipe.terrainSources.contains("client")?View.VISIBLE:View.GONE);
+        mapsFromFolder.setVisibility(maps&&recipe.terrainSources.contains("folder")?View.VISIBLE:View.GONE);
+        mapsFromStock.setVisibility(maps&&recipe.terrainSources.contains("stock-profile")&&recipe.dbcSources.contains("snapshot")?View.VISIBLE:View.GONE);
+        mapsFromArchive.setVisibility(maps&&recipe.terrainSources.contains("official-v20")?View.VISIBLE:View.GONE);
+        clientNeeds.setText(stock?"This profile needs an unmodified 3.3.5a (build 12340) client: the original Wow.exe with its "
+            +"Data and locale archives. A custom client belongs in a profile made from its own template."
+            :"esteria-custom".equals(profile.id)?"This profile needs the Esteria client folder (its own Wow.exe and the Esteria patches)."
+            :"This profile needs the client folder players of "+profile.label+" use (its Wow.exe, Data and Interface folders).");
+    }
+    /** The build screen, on this profile's own kit. */
+    private void openBuild() {
+        Intent intent=new Intent(this,BuildActivity.class);
+        try{
+            io.github.russianranger.esteria.core.profile.ServerProfile profile=service==null?null:service.activeProfile();
+            io.github.russianranger.esteria.core.serverbuild.KitManifest kit=profile==null?null
+                :io.github.russianranger.esteria.serverbuild.BuildKits.forRecipe(this,profile.recipe());
+            if(kit!=null&&!service.building())intent.putExtra(SessionService.KIT_ID,kit.kitId);
+        }catch(IOException none){/* The build screen explains what it can build. */}
+        startActivity(intent);
+    }
+    /** The recipe's own repository at the exact commit this profile runs: the lookup and every link are still shown first. */
+    private void getServerSource() {
+        if(service==null)return;
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=service.activeNamedProfile();
+        Intent intent=new Intent(this,SourcesActivity.class);
+        try{
+            io.github.russianranger.esteria.core.profile.ServerRecipe recipe=service.activeProfile().recipe();
+            String repository=named!=null&&!named.repo.isEmpty()?named.repo:recipe.repository;
+            String commit=named==null?recipe.commit:named.serverRevision();
+            if(!repository.isEmpty()&&!commit.isEmpty())intent.putExtra(SourcesActivity.REPOSITORY,repository).putExtra(SourcesActivity.COMMIT,commit);
+        }catch(IOException none){/* The sources screen opens without a suggestion. */}
+        startActivity(intent);
+    }
+    private void chooseClientKind() {
+        if(service==null)return;
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=service.activeNamedProfile();
+        if(named==null)return;
+        String[] kinds={io.github.russianranger.esteria.core.profile.ServerRecipe.WINDOWS_CLIENT,io.github.russianranger.esteria.core.profile.ServerRecipe.OWN_CLIENT};
+        String[] labels={"The folder's own Windows client · the server's Wow.exe with everything it adds","This app's own client · native, automatic login"};
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle(named.name+" plays with")
+            .setSingleChoiceItems(labels,named.windowsClient()?0:1,(dialog,index)->{
+                dialog.dismiss();
+                operation(new Intent(this,SessionService.class).setAction(SessionService.CHOOSE_CLIENT).putExtra(SessionService.CLIENT_KIND,kinds[index]));
+            }).setNegativeButton("Cancel",null).show();
+    }
+    private void chooseDataFolder() {
+        if(!LinkedClientFolders.hasAccess()){explainLinkedFolder();return;}
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),DATA_FOLDER);
+    }
+    /** Every recipe this app knows, importing one, and forgetting an imported one. */
+    private void showRecipes() {
+        java.util.List<String> labels=new java.util.ArrayList<>();
+        java.util.List<Runnable> actions=new java.util.ArrayList<>();
+        for(io.github.russianranger.esteria.core.profile.ServerProfile template:io.github.russianranger.esteria.core.profile.ServerProfile.all()) {
+            boolean shipped=true;
+            try{shipped=io.github.russianranger.esteria.runtime.ServerRecipes.isShipped(this,template.id);}catch(IOException unreadable){shipped=true;}
+            labels.add(template.label+" · "+(shipped?"part of the app":"imported"));
+            boolean imported=!shipped;
+            actions.add(()->recipeDetails(template,imported));
+        }
+        labels.add("+  Import a recipe file…");
+        actions.add(()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/json","text/plain","application/octet-stream"}),RECIPE_FILE));
+        new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Server recipes")
+            .setItems(labels.toArray(new String[0]),(dialog,index)->actions.get(index).run()).setNegativeButton("Close",null).show();
+    }
+    private void recipeDetails(io.github.russianranger.esteria.core.profile.ServerProfile template,boolean imported) {
+        StringBuilder text=new StringBuilder(template.summary);
+        try{
+            io.github.russianranger.esteria.core.profile.ServerRecipe recipe=template.recipe();
+            text.append("\n\nServer: ").append(recipe.bundled()?"in the app":"built on this device").append(recipe.repository.isEmpty()?"":" from "+recipe.repository)
+                .append(recipe.commit.isEmpty()?"":" at "+recipe.commit.substring(0,12)).append("\nClient: ").append(recipe.questLogSlots).append(" quest slots; ")
+                .append(recipe.clientKinds.size()>1?"this app's own or the server's Windows client":recipe.ownClient()?"this app's own":"the server's Windows client")
+                .append("\nWorld data: ").append(String.join(", ",recipe.terrainSources));
+            for(String note:recipe.notes)text.append("\n\n").append(note);
+        }catch(IOException missing){text.append("\n\n").append(missing.getMessage());}
+        android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle(template.label).setMessage(text)
+            .setPositiveButton("Add a profile",(view,which)->addProfile(template.id)).setNegativeButton("Close",null);
+        if(imported)dialog.setNeutralButton("Forget it",(view,which)->operation(new Intent(this,SessionService.class).setAction(SessionService.RECIPE_REMOVE)
+            .putExtra(SessionService.RECIPE_ID,template.id)));
+        dialog.show();
+    }
     /** Setup's cards from the latest snapshot; the highlighted step is the next to do. */
     private void showSteps(SetupReadiness ready,boolean busy) {
         for(int i=0;i<steps.length;i++)if(steps[i]!=null)steps[i].show(ready.steps[i],i==ready.next);
         if(useBundled!=null)useBundled.setVisibility(ready.deviceBuildInUse?View.VISIBLE:View.GONE);
         if(moveClient!=null)moveClient.setVisibility(ready.clientMisfit?View.VISIBLE:View.GONE);
-        io.github.russianranger.esteria.core.profile.ServerProfile template=service==null?null:service.activeProfile();
-        if(clientNeeds!=null&&template!=null&&!template.id.equals(clientNeedsFor)){
-            clientNeedsFor=template.id;
-            clientNeeds.setText(template.isStock()?"This profile needs an unmodified 3.3.5a (build 12340) client: the original Wow.exe with its "
-                +"Data and locale archives. A custom client belongs in a profile made from its own template."
-                :"This profile needs the Esteria client folder (its own Wow.exe and the Esteria patches).");
-        }
+        if(getSource!=null)getSource.setVisibility(ready.sourceMissing?View.VISIBLE:View.GONE);
         if(extrasReviewed!=null)relabel(extrasReviewed,ready.steps[SetupReadiness.EXTRAS].done()?"Reviewed ✓ · tap to undo":"Mark the extras as reviewed");
         if(readyChecklist!=null){
             String[] names={"Server","Client","World"};
@@ -840,6 +958,10 @@ public final class MainActivity extends Activity {
         else if (request == PROFILE_TEMPLATE_EXPORT && templateExportSlot != null) operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.EXPORT_PROFILE_TEMPLATE).putExtra(SessionService.PROFILE_ID, templateExportSlot).setData(uri)
                 .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+        else if (request == DATA_FOLDER) operation(new Intent(this, SessionService.class).setAction(SessionService.ESTERIA_MAPS)
+                .putExtra(SessionService.MAP_SOURCE,"folder").setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        else if (request == RECIPE_FILE) operation(new Intent(this, SessionService.class).setAction(SessionService.RECIPE_IMPORT)
+                .setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         else if (request == PROFILE_TEMPLATE_IMPORT) operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.IMPORT_PROFILE_TEMPLATE).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
     }
@@ -854,9 +976,9 @@ public final class MainActivity extends Activity {
         io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile active=service.activeNamedProfile();
         java.util.List<String> labels=new java.util.ArrayList<>();
         for(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile:all) {
-            boolean included=profile.template().isStock()||BuildConfig.ESTERIA_PROFILE_PACKAGED;
+            boolean included=profile.template().isStock()||BuildConfig.ESTERIA_PROFILE_PACKAGED&&!profile.template().missing();
             labels.add(profile.name+" · "+profile.template().label+(active!=null&&profile.slot.equals(active.slot)?"  (active)":"")
-                +(included?"":" · not included in this build"));
+                +(included?"":profile.template().missing()?" · its recipe is not installed":" · not included in this build"));
         }
         int listed=labels.size();
         boolean room=all.size()<io.github.russianranger.esteria.core.profile.ProfileRegistry.SLOTS.size();
@@ -911,8 +1033,8 @@ public final class MainActivity extends Activity {
         form.addView(text("Server template",13,RealmLauncher.GOLD));
         android.widget.RadioGroup templates=new android.widget.RadioGroup(this);
         java.util.List<io.github.russianranger.esteria.core.profile.ServerProfile> offered=new java.util.ArrayList<>();
-        for(io.github.russianranger.esteria.core.profile.ServerProfile template:io.github.russianranger.esteria.core.profile.ServerProfile.ALL) {
-            if(!template.isStock()&&!BuildConfig.ESTERIA_PROFILE_PACKAGED)continue;
+        for(io.github.russianranger.esteria.core.profile.ServerProfile template:io.github.russianranger.esteria.core.profile.ServerProfile.all()) {
+            if(!template.isStock()&&!BuildConfig.ESTERIA_PROFILE_PACKAGED||!buildable(template))continue;
             android.widget.RadioButton option=new android.widget.RadioButton(this);
             option.setId(View.generateViewId());option.setText(template.label+" · "+template.summary);
             templates.addView(option);offered.add(template);
@@ -928,6 +1050,11 @@ public final class MainActivity extends Activity {
                     .putExtra(SessionService.PROFILE_NAME,name.getText().toString())
                     .putExtra(SessionService.PROFILE_FAMILY,offered.get(checked).id));
             }).setNegativeButton("Cancel",null).show();
+    }
+    /** A template whose server this version can provide: bundled, or built from a kit it pins. */
+    private boolean buildable(io.github.russianranger.esteria.core.profile.ServerProfile template) {
+        try{return template.isStock()||template.recipe().bundled()||io.github.russianranger.esteria.serverbuild.BuildKits.forRecipe(this,template.recipe())!=null;}
+        catch(IOException unknown){return false;}
     }
     private void renameProfile(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile) {
         android.widget.EditText name=nameField(profile.name);

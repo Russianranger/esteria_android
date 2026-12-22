@@ -23,7 +23,7 @@ import java.util.Map;
 public final class GuideActivity extends Activity {
     static final String SECTION = "section";
     static final String SERVER = "server", PROCESS = "process", BUILD = "build", MONITOR = "monitor", PINNING = "pinning",
-        TROUBLESHOOTING = "troubleshooting";
+        TROUBLESHOOTING = "troubleshooting", UPDATES = "updates", RECIPES = "recipes";
     private final Map<String, View> anchors = new LinkedHashMap<>();
     private ScrollView scroll;
     private ControllerNavigation navigation;
@@ -82,15 +82,36 @@ public final class GuideActivity extends Activity {
                 + "It costs hours of heavy work, as much memory as it is allowed, a few GB of storage, heat and battery: keep the "
                 + "device charging.",
             "Going back is instant: Setup → step 1 → Use the bundled server. The device build stays for later. Each profile keeps "
-                + "its own choice. Building on the device is available for profiles made from the Esteria custom template.");
+                + "its own choice.",
+            "Some servers exist only as a build: From the Ashes, for example, is built here from its own source. Such a profile "
+                + "shows \"Not built yet\" in step 1 until its build is finished and chosen with Use this build.");
+        section(page, index, UPDATES, "Server updates and backups",
+            "When an app update (or a newer build on this device) brings another version of a profile's server, the next start "
+                + "or Prepare brings the profile along by itself: it backs up your accounts and characters, applies the server's "
+                + "own database updates, and installs the new version's data tables with the maps you already have.",
+            "The whole database is copied before that. If anything goes wrong, or Android ends the app halfway, it is put back "
+                + "exactly as it was, and the message says what failed.",
+            "Options → Backups lists every backup with the characters in it. Back up now makes one, Export saves it as a file "
+                + "outside the app, Import brings one in, and Restore puts its accounts and characters back (the ones you have at "
+                + "that moment are backed up first). A backup from an older version of the same server can be restored too.");
+        section(page, index, RECIPES, "Servers, recipes and clients",
+            "A recipe is a small file that tells the app about one server: its source, its settings, where its data comes from "
+                + "and which clients fit. The app has recipes for Stock 3.3.5a, Esteria and From the Ashes; Options → Server recipes "
+                + "shows them and imports others. A profile is made from one recipe.",
+            "From the Ashes, step by step: Profiles → Add a profile → From the Ashes, and switch to it. Step 1: build it from its kit "
+                + "and choose Use this build; get its source when asked (its database files come from there). Step 2: link the "
+                + "client folder its players use. Step 3: Prepare, then maps: from the client, or from the server's data folder.",
+            "Which client plays: this app's own client is native and logs in by itself. A server's own Windows client (the Wow.exe "
+                + "in your folder) brings everything that server added to it, needs more from the device, and asks you to log in. "
+                + "Where a recipe offers both, step 2 has the choice; you can change it at any time.");
         section(page, index, PROCESS, "Setting up a profile, step by step",
             "1 · Server: the bundled server is ready by default; you can build your own instead.",
             "2 · Client: link your client folder on the SD card (read in place, no copy) or import a folder or ZIP, and choose its "
                 + "language. The client must fit the profile's template: a Stock 3.3.5a profile needs an unmodified 3.3.5a (build "
-                + "12340) client, an Esteria custom profile the Esteria client. Step 2 says when it does not fit, and can move the "
+                + "12340) client, every other profile the client its server's players use. Step 2 says when it does not fit, and can move the "
                 + "client to a profile of the right template (nothing is copied or checked again).",
-            "3 · World: prepare and verify the local world from the client. The Esteria server also needs its maps: generate them "
-                + "from the client (hours, with the custom zones) or use a quick test option.",
+            "3 · World: prepare and verify the local world from the client. A custom server also needs its maps: generate them "
+                + "from the client (hours, with the custom zones), take them from the server's own data folder, or use a quick test option.",
             "4 · Extras (optional): server settings, the bottom-screen monitor, and the game options.",
             "5 · Ready to Play: shows what is still missing, or opens Play.",
             "Steps can be done in any order. The next one is highlighted, finished ones show ✓, and one that needs you shows ! "
@@ -110,8 +131,7 @@ public final class GuideActivity extends Activity {
                 + "allowed workers over about 30 seconds, runs fewer when memory runs short and goes back up after headroom. A job "
                 + "that fails or that Android stops runs again in the next compile pass (up to three).",
             "6 · Use this build: the active profile runs the programs built here. Use the bundled server goes back at once. "
-                + "Only the Esteria kit's build can be used so far: a From the Ashes build stays in its folder until the From the "
-                + "Ashes profile template arrives.",
+                + "The profile must be made from the template of the server you built.",
             "Stop at any time: finished steps are kept and Resume continues. If Android ends the app during a build, the app "
                 + "offers to resume one worker lower. Each build's receipt (time, workers, memory, processes, passes, sizes) is in "
                 + "the build history and the support bundle.");

@@ -39,6 +39,8 @@ import java.util.Locale;
  */
 public final class SourcesActivity extends Activity {
     private static final int IMPORT = 1;
+    /** Opens with this repository and commit already chosen (a recipe's own source); the lookup is still confirmed first. */
+    static final String REPOSITORY = "repository", COMMIT = "commit";
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
     private SessionService service;
@@ -122,6 +124,11 @@ public final class SourcesActivity extends Activity {
         }, this::onBackPressed);
         bound = bindService(new Intent(this, SessionService.class), connection, Context.BIND_AUTO_CREATE);
         ui.post(() -> fromGitHub.requestFocus());
+        String wanted = savedState == null ? getIntent().getStringExtra(REPOSITORY) : null, commit = getIntent().getStringExtra(COMMIT);
+        if (wanted != null && commit != null) ui.post(() -> {
+            try { confirmLookup(GitHubSource.repo(wanted), commit); }
+            catch (IOException invalid) { message("Not a GitHub source", invalid.getMessage()); }
+        });
     }
 
     @Override protected void onResume() { super.onResume(); readAt = 0; ui.post(refresh); }
