@@ -1,17 +1,24 @@
 name: AzeRRothMulti Windows client
-# A real 32-bit 3.3.5a Wow.exe, run by the app's own runner (runtime/windows_client.py) in the app's Wine
-# filesystem, against a From the Ashes server the robot player prepared: login, character list, entering
-# the world, walking, leaving. The public ChromieCraft client is read for this one run and not kept. The
-# picture is drawn by the CPU here; speed says nothing about a device.
+# The app's own runner for servers' Windows clients (runtime/windows_client.py) in the app's Wine filesystem.
+# standin: a 32-bit program of ours that behaves like a client proves every step of the runner on each change.
+# play: a real 3.3.5a Wow.exe against a From the Ashes server; only by hand, because the public client's host
+# refuses CI machines. The picture is drawn by the CPU here; speed says nothing about a device.
 on:
   workflow_dispatch:
+    inputs:
+      play:
+        description: also play with the public 3.3.5a client
+        type: boolean
+        default: false
   push:
     branches: [azerrothmulti]
     paths:
       - .github/workflows/azerrothmulti-windows-client.yml
       - runtime/windows_client.py
+      - runtime/windows-client/**
+      - runtime/windows-client-probe/standin*.c
       - tools/windows_client_drive.py
-      - tools/public_client.py
+      - tools/windows_client_bundle.py
       - tools/rfb.py
 permissions:
   contents: read
@@ -25,8 +32,55 @@ env:
   DATA_URL: https://github.com/wowgaming/client-data/releases/download/v20.0/Data.zip
   DATA_SHA256: a3d4df635ae6c2c8f08052c32a79e0f806955150ad36b014a823dd08a32a4610
 jobs:
-  play:
+  standin:
     if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: The app's Wine filesystem, Direct3D layer and controller AddOns
+        run: bash tools/windows_client_inputs.sh "$RUNNER_TEMP"
+      - name: The stand-in client and its folder
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y gcc-mingw-w64-i686 > /dev/null
+          client="$RUNNER_TEMP/Stand-in client"
+          mkdir -p "$client/Data/enUS" "$client/WTF" "$client/Interface/AddOns/AIO_Client"
+          cd runtime/windows-client-probe
+          i686-w64-mingw32-gcc -O2 -Wall -Wextra -static -mwindows -o "$client/Wow.exe" standin.c -lws2_32 -luser32 -lm
+          i686-w64-mingw32-gcc -O2 -shared -static -Wl,--kill-at -o "$client/d3d9.dll" standin_d3d9.c
+          i686-w64-mingw32-gcc -O2 -shared -static -Wl,--kill-at -o "$client/StandinExtras.dll" standin_extras.c
+          printf 'stand-in archive' > "$client/Data/common.MPQ"
+          printf 'stand-in language' > "$client/Data/enUS/locale-enUS.MPQ"
+          printf 'set realmlist play.example.org\r\n' > "$client/Data/enUS/realmlist.wtf"
+          printf 'SET realmList "play.example.org"\r\n' > "$client/WTF/Config.wtf"
+          printf '[window]\r\nx=1\r\n' > "$client/StandinExtras.ini"
+          printf '## Interface: 30300\n' > "$client/Interface/AddOns/AIO_Client/AIO_Client.toc"
+          ls -laR "$client"
+      - name: Use it as a player does, twice
+        run: |
+          set -euo pipefail
+          mkdir -p out "$RUNNER_TEMP/work"
+          docker run --rm --init --network none --shm-size 512m -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/Stand-in client:/client-folder:ro" \
+            -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/layers:/layers:ro" -v "$RUNNER_TEMP/addons:/addons:ro" -v "$PWD/out:/out" azm-wine \
+            /usr/bin/python3 -B /app/tools/windows_client_drive.py standin --client /client-folder --work /work/windows-client --layers /layers \
+            --addons /addons --output /out | tee out/standin.log
+          grep -q '"passed": true' out/standin.log
+      - name: The pictures and logs
+        if: always()
+        run: bash tools/windows_client_pictures.sh out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: windows-client-standin-${{ github.sha }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: warn
+  play:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti' && github.event_name == 'workflow_dispatch' && inputs.play
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
     steps:
@@ -41,21 +95,8 @@ jobs:
           # A source that is gone shows at once; do not build a server for nothing.
           sleep 60; cat out/client.log
           kill -0 "$(cat "$RUNNER_TEMP/client.pid")"
-      - name: The app's Wine filesystem and Direct3D layer
-        run: |
-          set -euo pipefail
-          python3 - <<'PY' > "$RUNNER_TEMP/wine.txt"
-          import json
-          a = json.load(open('runtime/runtime-sources.lock.json'))['packages']['wine-arm64']['archive']
-          print(a['url'], a['sha256'])
-          PY
-          read -r url digest < "$RUNNER_TEMP/wine.txt"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/wine-arm64.tar.gz" "$url"
-          echo "$digest  $RUNNER_TEMP/wine-arm64.tar.gz" | sha256sum -c -
-          docker import --platform linux/arm64 "$RUNNER_TEMP/wine-arm64.tar.gz" azm-wine > /dev/null
-          rm "$RUNNER_TEMP/wine-arm64.tar.gz"
-          python3 tools/windows_client_bundle.py build --output "$RUNNER_TEMP/layers"
-          python3 -m unittest tests.test_windows_client
+      - name: The app's Wine filesystem, Direct3D layer and controller AddOns
+        run: bash tools/windows_client_inputs.sh "$RUNNER_TEMP"
       - name: The app's server runtime and the public server data
         run: bash tools/robot_inputs.sh "$RUNNER_TEMP/in"
       - name: From the Ashes programs built from this exact kit
@@ -99,7 +140,7 @@ jobs:
           mkdir -p out/play "$RUNNER_TEMP/client-work"
           docker run --rm --network container:server --shm-size 512m -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/client:/client-folder:ro" \
             -v "$RUNNER_TEMP/client-work:/work" -v "$RUNNER_TEMP/layers:/layers:ro" -v "$RUNNER_TEMP/shared:/shared" -v "$PWD/out/play:/out" azm-wine \
-            /usr/bin/python3 -B /app/tools/windows_client_drive.py --client /client-folder --work /work/windows-client --layers /layers \
+            /usr/bin/python3 -B /app/tools/windows_client_drive.py play --client /client-folder --work /work/windows-client --layers /layers \
             --shared /shared --output /out | tee out/play.log
       - name: What the server saw, and the pictures
         if: always()
@@ -110,13 +151,7 @@ jobs:
           grep -E 'reached|serving' out/server.log || true
           bash tools/robot_result.sh out/robot
           sudo chown -R "$(id -u)" out
-          sudo apt-get install --no-install-recommends -y python3-pil > /dev/null 2>&1 || true
-          for picture in out/play/*.png; do
-            [ -f "$picture" ] || continue
-            echo "AZM-PICTURE $(basename "$picture")"
-            python3 -c "import sys,io,base64; from PIL import Image; i=Image.open(sys.argv[1]).convert('RGB'); i.thumbnail((480,360)); b=io.BytesIO(); i.save(b,'JPEG',quality=55); print(base64.b64encode(b.getvalue()).decode())" "$picture" || true
-          done
-          tail -c 3000 out/play/wine.log || true
+          bash tools/windows_client_pictures.sh out/play
           grep -q '"characterOnline": true' out/robot/report.json
       - name: Keep the logs and pictures
         if: always()
