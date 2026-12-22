@@ -44,6 +44,9 @@ public final class BuildText {
 
     public static String gib(long bytes) { return String.format(Locale.ROOT, "%.1f GB", bytes / (double) (1L << 30)); }
 
+    /** "40 MB", and from one gigabyte on "1.4 GB". */
+    public static String size(long bytes) { return bytes >= 1L << 30 ? gib(bytes) : Math.max(1, bytes >> 20) + " MB"; }
+
     public static String duration(long millis) {
         long seconds = Math.max(0, millis / 1000);
         if (seconds < 60) return seconds + " s";

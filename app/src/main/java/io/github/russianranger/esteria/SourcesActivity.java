@@ -272,9 +272,11 @@ public final class SourcesActivity extends Activity {
         profileCard.addView(Ui.text(this, named.name + " · " + named.template().label, 15, RealmLauncher.GOLD));
         profileCard.addView(Ui.text(this, carried ? "Runs the server that comes with the app. A newer version of it can be built here from its source."
             : commit.isEmpty() ? "Its server has no source yet: get one below, then choose it for this profile."
+            : GitHubSource.isImported(repository) ? "Its server comes from an archive you imported (commit " + commit.substring(0, 12)
+                + "). For a newer version, get the server's source from GitHub by its address, or import a newer archive, and build it for this profile."
             : "Its server is " + (repository.isEmpty() ? "" : repository.replace("https://github.com/", "") + " at ") + commit.substring(0, 12) + ".", 13, RealmLauncher.PAPER));
         String address = repository;
-        if (!address.isEmpty()) button(profileCard, "Look for a newer version of " + address.substring(address.lastIndexOf('/') + 1) + "…", () -> startWith(address, NEWEST), false);
+        if (!address.isEmpty() && !GitHubSource.isImported(address)) button(profileCard, "Look for a newer version of " + address.substring(address.lastIndexOf('/') + 1) + "…", () -> startWith(address, NEWEST), false);
     }
 
     /** What the active profile can do with a stored server source: take it as its own while it has none, else build it as another version. */
@@ -284,7 +286,7 @@ public final class SourcesActivity extends Activity {
         String mine = "", address = "";
         boolean carried = false;
         try { mine = named.sourceCommit(); address = named.sourceRepository(); carried = named.bundledServer(); } catch (IOException missing) { return; }
-        boolean same = address.isEmpty() || repository.equalsIgnoreCase(address);
+        boolean same = address.isEmpty() || GitHubSource.isImported(address) || repository.equalsIgnoreCase(address);
         if (profileFree && !carried && !commit.equals(mine) && (same || named.repo.isEmpty() && address.isEmpty() || !named.repo.isEmpty()))
             button(card, "Use this source for " + named.name, () -> operation(new Intent(this, SessionService.class).setAction(SessionService.CHOOSE_SOURCE)
                 .putExtra(SessionService.SOURCE_REPOSITORY, repository).putExtra(SessionService.SOURCE_COMMIT, commit)), true);
@@ -344,7 +346,7 @@ public final class SourcesActivity extends Activity {
             String address = named == null ? "" : named.sourceRepository();
             if (!address.isEmpty() && io.github.russianranger.esteria.core.source.SourceHead.read(new SourceVault(root.resolve("vault")).object(entry.sha256)).isOf(address)) return address;
         } catch (IOException unreadable) { /* It keeps its own name. */ }
-        return entry.commit.isEmpty() ? "" : GitHubSource.WEB + "/imported/" + entry.commit.substring(0, 12);
+        return entry.commit.isEmpty() ? "" : GitHubSource.imported(entry.commit);
     }
 
     static String familyLabel(String family) {

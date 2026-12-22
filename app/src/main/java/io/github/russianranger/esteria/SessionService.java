@@ -1523,7 +1523,7 @@ public final class SessionService extends Service {
         log("Server database ready recipe="+server.recipe().id+" "+databaseFacts(database.result));
         EsteriaServer.configure(this,root,runtime,server,java.util.Collections.emptyMap(),this::preparationProgress,cancelled::get);
         Path world=EsteriaServer.currentWorld(root);
-        String prepared=label+" server prepared: programs, content, database ("+database.result.optJSONObject("appliedUpdates")+" updates) and configuration."
+        String prepared=label+" server prepared: programs, content, database"+updates(database.result)+" and configuration."
             +leftOut(database.result)+moved;
         // The client side too, once this profile has a client: its runtime, translator and shaders, fully checked.
         String client="";
@@ -1546,6 +1546,14 @@ public final class SessionService extends Service {
         String leftOut=esteriaShadersLeftOut(shaders);
         return "Client prepared with "+shaders.outputFiles+" shader files ("+shaders.locale+")"
             +(leftOut.isEmpty()?".":"; left out, as the log lists: "+leftOut+".");
+    }
+    /** " (3,811 updates)": what the server's updater applied to its databases, in all. */
+    private static String updates(JSONObject record) {
+        JSONObject applied=record.optJSONObject("appliedUpdates");
+        if(applied==null)return "";
+        long all=0;
+        for(java.util.Iterator<String> names=applied.keys();names.hasNext();)all+=applied.optLong(names.next());
+        return " ("+String.format(java.util.Locale.ROOT,"%,d",all)+" updates)";
     }
     /** What a database record may say in the log: counts and revisions, never the account. */
     private static String databaseFacts(JSONObject record) {

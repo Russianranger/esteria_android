@@ -24,6 +24,11 @@ import java.util.Map;
  */
 public final class GitHubSource {
     public static final String API = "https://api.github.com", RAW = "https://raw.githubusercontent.com", WEB = "https://github.com";
+
+    /** The address of a server whose archive was imported without saying where it is from: it only names the commit. */
+    public static String imported(String commit) { return WEB + "/imported/" + commit.substring(0, 12); }
+    /** Whether an address is such a stand-in, so that nothing can be looked up there. */
+    public static boolean isImported(String address) { return address != null && address.matches("https://github\\.com/imported/[0-9a-f]{12}"); }
     /** The only hosts the app contacts for GitHub intake; a redirect anywhere else is refused. */
     public static final List<String> HOSTS = Collections.unmodifiableList(Arrays.asList(
         "api.github.com", "raw.githubusercontent.com", "github.com", "codeload.github.com"));

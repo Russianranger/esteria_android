@@ -66,7 +66,7 @@ public final class ServerSources {
         }
         for (SourceVault.Entry entry : vault.entries())
             if (entry.commit.equals(commit) && (family.isEmpty() || entry.family.equals(family))) {
-                pieces.add(new Piece(path, repository.isEmpty() ? GitHubSource.WEB + "/imported/" + commit.substring(0, 12) : repository, commit, entry.sha256));
+                pieces.add(new Piece(path, repository.isEmpty() ? GitHubSource.imported(commit) : repository, commit, entry.sha256));
                 return;
             }
         missing.add(new Wanted(repository, commit, what));

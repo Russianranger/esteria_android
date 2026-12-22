@@ -140,7 +140,7 @@ public final class ServerVersions {
         String repo = "", ref = "";
         if (!carried) {
             repo = kit.serverUrl.endsWith(".git") ? kit.serverUrl.substring(0, kit.serverUrl.length() - 4) : kit.serverUrl;
-            if (recipe.bundled() || repo.startsWith(GitHubSource.WEB + "/imported/") && !recipe.repository.isEmpty()) repo = address(recipe);
+            if (recipe.bundled() || GitHubSource.isImported(repo) && !recipe.repository.isEmpty()) repo = address(recipe);
             ref = kit.serverCommit;
         }
         ServerBuild.deploy(context, root, kit, bundled, recipe, repo, ref, running(named));

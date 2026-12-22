@@ -317,26 +317,23 @@ def never_seen(pid):
     send('SOURCE_IMPORT', 20, data=INPUT + 'source.zip')
     send('BUILD_KIT_IMPORT', 20, data=INPUT + 'toolchain.zip'); alive(pid)
     page('Options'); tap('Server sources'); shot('sources')
-    press('Use this source for Marvin', 'CHOOSE_SOURCE', 5); alive(pid); shot('source-chosen'); back()
+    press('Use this source for Marvin', 'CHOOSE_SOURCE', 5); alive(pid); see('comes from an archive you imported'); shot('source-chosen'); back()
     page('Setup'); tap('Build the server on this device'); see('Version to build', scrolls=6); shot('build-page')
     see('Build tools: imported'); alive(pid)
     moment = now(); tap('Build the server on this device', exact=True, wait=3); shot('build-check')
     tap('=Start the build', wait=2); say('build started')
-    deadline = time.monotonic() + 1500
-    while time.monotonic() < deadline and not any('Compile' in node.text and '%' in node.text or 'of' in node.text and '%)' in node.text for node in shown()):
-        alive(pid); time.sleep(15)
-    shot('building'); tap('Stop build'); time.sleep(2)
-    if visible('Stop the build'):
-        shot('stop-asked')
-    finished('BUILD_SERVER', moment, 10); alive(pid)
-    see('You stopped the build'); shot('build-stopped'); back()
+    # The page changes all the time while it builds, which its reader cannot follow: a picture, then what the page's Stop button sends.
+    time.sleep(300); alive(pid); shot('building')
+    android_tool('am', 'startservice', '-n', SERVICE, '-a', CODE + '.CANCEL')
+    finished('BUILD_SERVER', moment, 10); alive(pid); see('You stopped the build'); shot('build-stopped')
+    moment = now(); tap('=Resume the build', wait=3); shot('resume-check'); tap('=Resume the build'); say('build resumed')
+    lines = finished('BUILD_SERVER', moment, 90); alive(pid)
+    see('This profile runs the server built on this device'); shot('built'); back()
+    say('built', *[line[14:300] for line in lines if 'built on this device' in line])
 
-
-def shown():
-    try:
-        return nodes(3)
-    except RuntimeError:
-        return []
+    page('Setup'); press('Prepare / fully verify', 'PREPARE_WORLD', 60); alive(pid); status('server prepared')
+    send('ESTERIA_MAPS', 60, data=INPUT + 'Data.zip', mapSource='archive'); alive(pid); status('Test maps installed')
+    test_start(pid, 'started and listened'); page('Setup'); shot('new-server-ready')
 
 
 def support_bundle(pid):

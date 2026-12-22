@@ -293,7 +293,7 @@ public final class SourceVaultTests {
             1 << 20, null, SourceVault.Origin.imported("server.zip"), SourceFamily::detect, () -> false);
         ServerSources half = ServerSources.find(vault, recipe, "", COMMIT);
         check(half.pieces.size() == 1 && half.pieces.get(0).path.isEmpty() && half.pieces.get(0).object.equals(server.sha256)
-            && half.pieces.get(0).repo.startsWith(web + "imported/") && half.missing.size() == 1, "an imported archive counts by its commit");
+            && GitHubSource.isImported(half.pieces.get(0).repo) && !GitHubSource.isImported(web + "imported/other") && !GitHubSource.isImported("") && half.missing.size() == 1, "an imported archive counts by its commit");
         SourceVault.Entry hello = vault.add(new ByteArrayInputStream(zip("mod-hello/", module, "src/hello.cpp")), 1 << 20, null,
             SourceVault.Origin.github(web + "Someone/mod-hello", module, ""), SourceFamily::detect, () -> false);
         SourceVault.Entry lua = vault.add(new ByteArrayInputStream(zip("lua/", OTHER, "lua.c")), 1 << 20, null,

@@ -51,6 +51,10 @@ final class RealmLauncher extends FrameLayout {
         TextView title = label(BuildConfig.APP_NAME, 40, GOLD);
         title.setIncludeFontPadding(false);
         title.setTypeface(display, Typeface.BOLD);
+        // One line: a name wider than the panel (see onMeasure) is set as large as fits.
+        float width = title.getPaint().measureText(BuildConfig.APP_NAME), room = dp(360) - 2 * dp(22);
+        if (width > room) title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, title.getTextSize() * room / width * 0.98f);
+        title.setSingleLine(true);
         column.addView(title);
         // Filled in by the launcher once the session service reports the active profile.
         realm = label("Local realm", 14, PAPER);

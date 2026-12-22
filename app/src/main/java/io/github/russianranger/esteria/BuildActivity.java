@@ -298,7 +298,7 @@ public final class BuildActivity extends Activity {
         KitManifest tools = toolchain;
         setText(kitDetails, choice == null ? "Choose or get a version first." : source
             ? "Built from its stored source with the build tools, one import that serves every server." + (kit == null ? "" : String.format(Locale.ROOT,
-                " Its build files: %s, %d source%s.", BuildText.gib(kit.totalBytes - kit.environment.archiveBytes), kit.repositories.size(), kit.repositories.size() == 1 ? "" : "s"))
+                " Its build files: %s, %d source%s.", BuildText.size(kit.totalBytes - kit.environment.archiveBytes), kit.repositories.size(), kit.repositories.size() == 1 ? "" : "s"))
             : String.format(Locale.ROOT, "%s · kit %s · build environment: Ubuntu 24.04 snapshot %s",
                 kit.serverUrl.replace("https://github.com/", "").replace(".git", "") + " " + kit.shortCommit(), BuildText.gib(kit.totalBytes), kit.environment.snapshot));
         setText(kitState, choice == null ? "" : (source ? (noSource ? "Source: not stored yet\n" : "Source: stored\n") + (tools == null ? "Build tools: not imported on this device"
@@ -511,7 +511,7 @@ public final class BuildActivity extends Activity {
         Intent intent = new Intent(this, SourcesActivity.class);
         ProfileRegistry.Profile named = profile;
         try {
-            if (forProfile() && !named.sourceRepository().isEmpty())
+            if (forProfile() && !named.sourceRepository().isEmpty() && !io.github.russianranger.esteria.core.source.GitHubSource.isImported(named.sourceRepository()))
                 intent.putExtra(SourcesActivity.REPOSITORY, named.sourceRepository()).putExtra(SourcesActivity.COMMIT, SourcesActivity.NEWEST);
         } catch (IOException unknown) { /* The page opens without a suggestion. */ }
         startActivity(intent);

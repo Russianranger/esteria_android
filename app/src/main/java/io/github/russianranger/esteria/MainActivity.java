@@ -495,6 +495,7 @@ public final class MainActivity extends Activity {
         Intent intent=new Intent(this,SourcesActivity.class);
         try{
             String repository=named==null?"":named.sourceRepository();
+            if(io.github.russianranger.esteria.core.source.GitHubSource.isImported(repository))repository="";
             String commit=named==null?"":named.sourceCommit();
             if(!repository.isEmpty()&&!commit.isEmpty())intent.putExtra(SourcesActivity.REPOSITORY,repository).putExtra(SourcesActivity.COMMIT,commit);
         }catch(IOException none){/* The sources screen opens without a suggestion. */}

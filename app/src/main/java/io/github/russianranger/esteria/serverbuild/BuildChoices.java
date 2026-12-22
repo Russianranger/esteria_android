@@ -72,6 +72,8 @@ public final class BuildChoices {
             Map<String, String> commits = new LinkedHashMap<>();
             String chosen = named.sourceCommit(), address = named.sourceRepository();
             if (!chosen.isEmpty()) commits.put(chosen, address);
+            // An imported archive does not say where its server lives, so every stored source may be a version of it.
+            if (GitHubSource.isImported(address)) address = "";
             BuiltPrograms.Version runs = running(root);
             if (runs != null && !runs.commit.isEmpty() && !commits.containsKey(runs.commit)) commits.put(runs.commit, runs.repo.isEmpty() ? address : runs.repo);
             KitManifest kit = null;
@@ -124,7 +126,7 @@ public final class BuildChoices {
             if (!entry.family.equals("azerothcore") || entry.commit.isEmpty() || ofSets.contains(entry.commit)) continue;
             boolean imported = false;
             for (SourceVault.Origin origin : entry.origins) imported |= origin.kind.equals("import");
-            if (imported && (address.isEmpty() || head(vault, entry.sha256).isOf(address))) found.put(entry.commit, address.isEmpty() ? GitHubSource.WEB + "/imported/" + entry.commit.substring(0, 12) : address);
+            if (imported && (address.isEmpty() || head(vault, entry.sha256).isOf(address))) found.put(entry.commit, address.isEmpty() ? GitHubSource.imported(entry.commit) : address);
         }
         return found;
     }
