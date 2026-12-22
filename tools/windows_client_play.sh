@@ -40,7 +40,7 @@ play)
   grep -E '"client"|reached|serving' "out/server-$name.log" || true
   bash tools/robot_result.sh "out/robot-$name"
   echo "== what the server's log says about the client"
-  grep -ahiE 'warden|kick|disconnect|robotest|EST[0-9A-F]{8}' "out/robot-$name"/logs/* 2> /dev/null | sed -E 's/EST[0-9A-F]{8,}/<account>/g' | tail -40 || true
+  grep -ahiE '\b(warden|kicked|kickplayer|disconnected)\b|robotest|EST[0-9A-F]{8}' "out/robot-$name"/logs/* 2> /dev/null | sed -E 's/EST[0-9A-F]{8,}/<account>/g' | tail -40 || true
   sudo chown -R "$(id -u)" out
   # A client's own messages can be endless; both ends say enough.
   for log in "out/play-$name"/*.log; do

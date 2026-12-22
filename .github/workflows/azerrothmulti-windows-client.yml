@@ -91,7 +91,7 @@ jobs:
           [ -z "$REHEARSAL" ] || bash tools/windows_client_standin.sh "$RUNNER_TEMP/client" "$RUNNER_TEMP/ends-at-once.exe" | tail -3
           # A torrent nobody answers for shows soon; do not start servers for nothing.
           sleep 90; cat out/client.log
-          kill -0 "$(cat "$RUNNER_TEMP/client.pid")" || [ -n "$REHEARSAL" ]
+          kill -0 "$(cat "$RUNNER_TEMP/client.pid")" || [ -n "$REHEARSAL" ] || grep -q '"unpacked"' out/client.log
       - name: The app's Wine filesystem, Direct3D layer and controller AddOns
         run: bash tools/windows_client_inputs.sh "$RUNNER_TEMP"
       - name: The app's server runtime and the public server data
@@ -134,13 +134,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/in/fta-programs
           key: fta-programs-${{ hashFiles('app/src/main/assets/build-kit/kits/fta.kit.json', 'app/src/main/assets/build-kit/guest/**') }}
-      # In both tests the server saves a character every ten seconds, so that a step shows; the first also gives a client
-      # five minutes instead of ten to answer Warden's questions, the second asks none.
+      # In both tests the server saves a character every ten seconds, so that a step shows. The first asks the client
+      # Warden's questions, as the servers of v13 and before do, and waits five minutes instead of ten for the answers;
+      # the second is as the app sets it since: without them.
       - name: An AzerothCore server with a character, held open
         run: |
           read -r option release _ < "$RUNNER_TEMP/in/releases"
           bash tools/windows_client_play.sh serve azerothcore config/server-recipes/azerothcore.json \
-            '{"AC_PLAYER_SAVE_INTERVAL": "10000", "AC_WARDEN_CLIENT_RESPONSE_DELAY": "300"}' "$option" "$release" --dbc official-v20
+            '{"AC_PLAYER_SAVE_INTERVAL": "10000", "AC_WARDEN_ENABLED": "1", "AC_WARDEN_CLIENT_RESPONSE_DELAY": "300"}' "$option" "$release" --dbc official-v20
       - name: Wait for the client's files
         run: |
           pid=$(cat "$RUNNER_TEMP/client.pid")
@@ -158,7 +159,7 @@ jobs:
           [ $(($(date +%s) - $(stat -c %Y "$RUNNER_TEMP/client.pid"))) -lt 14400 ] || { echo 'no time left'; exit 0; }
           bash tools/robot_fta_content.sh "$RUNNER_TEMP/in"
           source "$RUNNER_TEMP/in/fta.env"
-          bash tools/windows_client_play.sh serve fta config/server-recipes/fta.json '{"AC_PLAYER_SAVE_INTERVAL": "10000", "AC_WARDEN_ENABLED": "0"}' \
+          bash tools/windows_client_play.sh serve fta config/server-recipes/fta.json '{"AC_PLAYER_SAVE_INTERVAL": "10000"}' \
             --release "programs=/in/fta-programs,content=/in/fta-content,revision=$REVISION" --dbc official-v20 --stand-ins
           bash tools/windows_client_play.sh play fta "$RUNNER_TEMP/client" --patience 1800 --stay 60 ${REHEARSAL:+--rehearse}
       - name: Rehearsal, a client that ends at once is started in the other ways too

@@ -88,7 +88,7 @@ LISTENER_BIND = re.compile(r'^[ \t]*([A-Za-z0-9_.]+(?:Bind|BindAddress|BindIP))[
 # Keys configure() writes that remain the owner's choice in server settings (the policy leaves them
 # open); every other key it writes is reserved by config/esteria-world-config-policy.json.
 OWNER_CHOICES = frozenset({
-    'vmap.enableLOS', 'vmap.enableHeight', 'MoveMaps.Enable',
+    'vmap.enableLOS', 'vmap.enableHeight', 'MoveMaps.Enable', 'Warden.Enabled',
     'AiPlayerbot.RandomBotAutologin', 'AiPlayerbot.MinRandomBots', 'AiPlayerbot.MaxRandomBots',
     'AiPlayerbot.RandomBotAccountCount', 'AiPlayerbot.RandomBotMaps',
     'Playerbots.RandomBotAutologin', 'Playerbots.MinRandomBots', 'Playerbots.MaxRandomBots', 'Playerbots.RandomBotAccountCount'})
@@ -366,6 +366,9 @@ def world_settings_for(selection, template: str, state: Path, data: Path, logs: 
         'Updates.EnableDatabases': 0, 'Console.Enable': 0, 'Ra.Enable': 0, 'SOAP.Enabled': 0,
         'PidFile': quoted(state / 'run/worldserver.pid'), 'vmap.enableLOS': 1, 'vmap.enableHeight': 1,
         'MoveMaps.Enable': 1, 'Appender.Console': '"1,3,0"', 'MaxCoreStuckTime': 0,
+        # Warden asks the player's client to run checking code. The app's own client does not, and a recent AzerothCore
+        # throws a client out that has not answered after ten minutes; here the player owns the server too.
+        'Warden.Enabled': 0,
     } | automatic_settings(template, password) | recipe, recipe, load)
 
 

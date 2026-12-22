@@ -411,7 +411,7 @@ class EsteriaServerHelperTests(unittest.TestCase):
         helper.configure(state, Path('/esteria-data/data'), self.selection)
         world = (state / 'config/worldserver.conf').read_text()
         for line in ('Eluna.Enabled = 1', f'Eluna.ScriptPath = "{self.content}/lua_scripts"', 'Console.Enable = 0', 'MoveMaps.Enable = 1',
-                     f'WorldDatabaseInfo = "127.0.0.1;13306;esteria;{"ab" * 32};acore_world"', 'BindIP = "127.0.0.1"', 'MaxCoreStuckTime = 0'):
+                     f'WorldDatabaseInfo = "127.0.0.1;13306;esteria;{"ab" * 32};acore_world"', 'BindIP = "127.0.0.1"', 'MaxCoreStuckTime = 0', 'Warden.Enabled = 0'):
             self.assertIn(line + '\n', world)
         bots = (state / 'config/modules/playerbots.conf').read_text()
         for line in ('AiPlayerbot.RandomBotAutologin = 0', 'AiPlayerbot.MinRandomBots = 0', 'AiPlayerbot.MaxRandomBots = 0',
