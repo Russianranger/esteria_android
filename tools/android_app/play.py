@@ -114,8 +114,10 @@ def evening(pid):
 
 def crash(pid):
     moment = start(pid)
-    # What a keyboard sends; the stand-in takes this word for a reason to crash.
-    android_tool('input', 'text', 'crash'); time.sleep(1); shot('before-the-crash'); android_tool('input', 'keyevent', 'KEYCODE_ENTER')
+    # The stand-in takes the third Esc for a reason to crash.
+    for _ in range(3):
+        gear(); tap('Skip film', wait=2)
+    shot('at-the-crash')
     lines, closed = ended(moment, pid)
     status('it crashed (ERROR #132', 'ILLEGAL_INSTRUCTION', "client's own report is in the support bundle"); shot('crashed')
     require('forced=false' in closed and any('Windows client: it crashed' in line for line in lines), 'the crash is not in the log')

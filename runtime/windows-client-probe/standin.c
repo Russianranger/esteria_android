@@ -4,7 +4,8 @@
  * a library beside it and Direct3D through the folder's own d3d9.dll, reads its archives, realm list and
  * settings, draws all the time, takes typed text, connects to the realm, moves on a key, writes its settings,
  * logs and stray files, and leaves on Alt+F4. What it saw goes to Logs\standin.json; it prints nothing.
- * The password "crash" makes it die the way such a client does: a report in Errors, then a window that waits.
+ * The password "crash", or Esc three times, makes it die the way such a client does: a report in Errors, then a
+ * window that waits.
  */
 #define COBJMACROS
 #include <winsock2.h>
@@ -19,7 +20,7 @@ typedef IDirect3D9*(WINAPI* create_d3d9)(UINT);
 typedef int (*library_answer)(void);
 
 static char typed[64], realm[64], account[64], realm_answer[32];
-static int typed_count, width = 640, height = 480, steps, entered, closed, crash, archive_ok, locale_ok, library_ok, frames;
+static int typed_count, width = 640, height = 480, steps, entered, closed, crash, escapes, archive_ok, locale_ok, library_ok, frames;
 
 static void read_file(const char* name, char* text, int size) {
     DWORD count = 0;
@@ -61,7 +62,8 @@ static void login(void) {
 static LRESULT CALLBACK events(HWND window, UINT message, WPARAM key, LPARAM extra) {
     switch (message) {
     case WM_CHAR:
-        if (entered) { if (key == 'w' || key == 'W') steps++; }
+        if (key == 27) { if (++escapes == 3) crash = 1; }
+        else if (entered) { if (key == 'w' || key == 'W') steps++; }
         else if (key == 8) { if (typed_count) typed[--typed_count] = 0; }
         else if (key == 13) { if (strcmp(typed, "crash") == 0) crash = 1; else login(); }
         else if (key >= 32 && typed_count < (int)sizeof typed - 1) { typed[typed_count++] = (char)key; typed[typed_count] = 0; }
