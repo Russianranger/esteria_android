@@ -437,7 +437,10 @@ mod-esteria-skate, mod-account-mounts, core pending updates) are never applied, 
 worldserver has not already aborted on a missing table. A profile created on v11 gets the full
 schema. Nothing in CI starts the Esteria server or updates its database, so no check saw it.
 
-Stage 1, safe updates (v12):
+**Owner's order (2026-12-21):** stages 1 and 2 ship together as v12, then stage 3 as v13. What v12
+does and what proves it is in "What v12 does" below.
+
+Stage 1, safe updates (v12, built):
 
 1. **Update path.** On a changed server revision: stop, back up, run the new `dbimport`, check,
    then advance the database receipt and the realm and account records together; on failure restore
@@ -453,7 +456,7 @@ Stage 1, safe updates (v12):
    which today checks only the stock database, runs the app's own Esteria steps before a release.
    Existing pieces: `tools/auth_protocol.py` (logon), run 42491096080 (stock world start).
 
-Stage 2, servers as files, From the Ashes first (v13):
+Stage 2, servers as files, From the Ashes first (v12, built):
 
 4. **Recipes instead of code.** One file per server: source and exact commit, build options and
    patches, database steps, settings and their device defaults, Lua folder, data options, client
@@ -471,7 +474,7 @@ Stage 2, servers as files, From the Ashes first (v13):
    layout as its default (`WOWDECOMP_CONTAINER_SLOTS`), so one more build serves every ordinary
    server; the app picks the client from the source's `UpdateFields.h`.
 
-Stage 3, no app version needed (v14):
+Stage 3, no app version needed (v13):
 
 7. **Builds from stored sources** with one shared toolchain kit: a new commit is downloaded, built
    and updated on the device, without CI or an APK (step 3 of "Path to an FTA profile").
@@ -487,6 +490,74 @@ robot test. TrinityCore and CMaNGOS adapters follow the same recipe format.
 
 **Only the device can show** graphics, controller, heat, memory beside the real client and compile
 speed. Those are batched into one session after v12 and one after v13.
+
+## What v12 does (2026-12-22)
+
+**A recipe describes a server** (`config/server-recipes/*.json`; `runtime/server_recipe.py` and
+`core/.../profile/ServerRecipe` read the same file). It names the source and its exact commit, where the
+programs come from (the bundle in the APK or a build kit), which parts of the source hold SQL and
+scripts, the data layout, which clients fit, where DBC tables and terrain may come from, the database
+collation and SQL corrections, and its own configuration values. Shipped: Stock 3.3.5a, Esteria, From the
+Ashes, and `azerothcore`, the default for sources without one. Others import as files. A value with a
+placeholder (`{content}`, `{data}`, `{state}`, `{db:name}`) belongs to the installation and is reserved; a
+plain one is a starting value Server settings may change. FTA starts with 300 wandering bots, 5,000
+auctions every 5 minutes and 2 map threads instead of 3,000, 38,000 every minute and 4.
+
+**Updates.** When the profile's server revision differs from its database's, the next start or Prepare
+(1) copies the whole database directory (`state/update-undo`), (2) backs accounts and characters up,
+(3) runs the server's own `dbimport`, (4) moves the database record, realm and account records forward and
+(5) refreshes the DBC tables beside the installed maps. A failure, a cancel or a kill at any point puts the
+copy back; the copy goes away when the servers have run on the new database. Backups
+(`state/backups/<time-id>`, the newest six automatic ones kept, the owner's own always) have a character
+preview, export to a file, import, and a restore that backs the present up first.
+
+**SQL that does not fit.** `dbimport` runs in its dry-run mode, which applies everything and carries on
+past a failing file. Failed files run again once the others are in, if what they did before the failing
+statement may be done twice (`repeatable`). A module's world content that still fails is left out and named
+in the database record, the log and the status; a core file, an accounts file or a characters file that
+fails ends the step, which is undone.
+
+EsteriaWoW `a53fb1b5` needs all of this. Reported to the owner, for the server's own repository:
+
+- `modules/mod-seamless-ocean/data/sql/db-world/seamless_islands_move.sql` names the author's development
+  databases (`housing_dev_world`, `housing_dev_characters`), and its `_undo.sql` lies beside it, so the
+  updater would apply both. The Esteria recipe maps the names and skips the undo file.
+- `mod-battlemon`'s `2026_11_28_04_battlemon_breeding_pen.sql` and `2026_11_28_07_battlemon_housing.sql` use
+  `housing_decor_catalog`, which `rev_20261117020000000_housing.sql` creates later in name order. They are
+  applied second.
+- `seamless_islands_graveyards.sql` and `_2.sql` insert spawns 9840050 to 9840057, numbers other modules'
+  spawns already have in a new database. They are left out: those islands have no spirit healers.
+
+**v11 cannot set up or update an Esteria database at all** (the first of these files stops it). v12
+repairs that; nothing in v11's profiles needs to be removed.
+
+**Two clients.** `ClientRuntimeSetup.forRecipe` picks this app's client by the server's layout: Esteria's
+(1000 quests, 254 slots) or the standard one (25 and 36; wowdecomp_esteria `d71c03a`,
+`profiles/standard-client`), which shares the Esteria bundle's shader translator. A server's own Windows
+client runs through `runtime/windows_client.py`: it starts in a view of links, so the linked folder is only
+read; its settings, caches, logs and small configuration files live in the app; its realm list names this
+device; the app's AddOns join unless the folder has a ConsolePort; x86 runs through the packaged FEX, and
+Direct3D 9 through DXVK 1.10.3 (`runtime/windows-client/sources.lock.json`) in a prefix of its own. The app
+asks once for each client program, by its SHA-256, and types the password on the login screen when the
+player chooses Log in from the gear.
+
+**Evidence, all on native ARM64 in CI (no Android, no PRoot, no graphics chip):**
+
+| What | Run | Result |
+| --- | --- | --- |
+| Esteria `ccb64f09` to `a53fb1b5` under an existing character | robot player 50953510159, update | Undo copy 5 s, backup and update 21 s, tables 5 s; the same character in the same place; backup and restore |
+| New Esteria database at `a53fb1b5` | same run, fresh | Two files applied late, two left out; played, restored |
+| From the Ashes built from its kit | same run, fta | Servers ready in 15 to 18 s, worldserver 2.2 GB; played, restarted, restored. Public DBC tables with 1,641 stand-in models, because FTA's own data is not public |
+| A 32-bit client program through the runner | Windows client 50955884032, standin | Prefix in 12.5 s; drew through DXVK, logged in with the typed password, saved in the app, closed on Alt+F4, twice; the folder unchanged |
+| Database updates, undo, backups on a real MySQL 8.0.46 | `tests/test_server_backup.py` | 8 tests |
+
+FTA's worldserver crashes on exit after its last database connection closes (its own shutdown, seen on
+every run). `esteria_server.py run` therefore reports whether everything was saved, and the app calls a
+stop that did not save a failed one.
+
+**Not proven:** a real `Wow.exe`. The public client's web server now refuses CI machines. The test for it
+is ready (`azerrothmulti-windows-client.yml`, `play`). On the device: everything above under PRoot, with
+Turnip, and beside the client's memory.
 
 **From the Ashes' client (new finding, `c514f1f`).** FTA's players run a patched 32-bit `Wow.exe` with
 `WarcraftXL.dll` and an own `d3d9.dll`; the app runs its own ARM64 client instead. Glider movement,
@@ -534,6 +605,5 @@ and the `HKLM\Software\Microsoft\Wow64` values `x86` and `amd64`. DXVK belongs i
 folder rather than beside `Wow.exe`: FTA ships its own `d3d9.dll` there, a proxy for native Direct3D 9
 that should load the system one (to confirm with the real files).
 
-Still unproven, in this order: a real `Wow.exe` reaching its login screen, logging in and entering the
-world in CI (the public 3.3.5a client of `stock-world.yml`, nothing published); then on the device under
-PRoot with Turnip: speed, heat and memory beside the server.
+Still unproven: a real `Wow.exe`, and on the device under PRoot with Turnip its speed, heat and memory
+beside the server. A stand-in client program has proved the runner itself ("What v12 does").
