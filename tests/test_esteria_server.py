@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -405,9 +406,45 @@ class EsteriaServerHelperTests(unittest.TestCase):
         with self.assertRaisesRegex(helper.Failure, 'no AzerothCore database files'):
             helper.source_content(self.root / 'server-content/three', generic, module, [])
         evil = self.source_zip('evil.zip', {'server/../../etc/x.sql': 'E'})
-        with self.assertRaisesRegex(helper.Failure, 'unsafe file name'):
+        with self.assertRaisesRegex(ValueError, 'unsafe file name'):
             helper.source_content(self.root / 'server-content/four', generic, evil, [])
         self.assertEqual([path.name for path in (self.root / 'server-content').iterdir()], ['one'])
+
+    def test_a_published_server_finds_its_module_settings_through_its_install_folder(self):
+        state = self.root / 'work/state'; (state / 'config/modules').mkdir(parents=True)
+        (state / 'config/modules/mod_x.conf').write_text('X = 1')
+        for _ in range(2):
+            folder = helper.link_compiled_configuration(state)
+            self.assertEqual(folder, self.root / 'work/stage/etc')
+            self.assertEqual((folder / 'modules/mod_x.conf').read_text(), 'X = 1')
+        self.assertEqual(os.readlink(folder), '../state/config')
+
+    def test_a_recipe_places_files_and_unpacks_them_from_a_tar_too(self):
+        """Esteria's image puts its Lua scripts and the packed Manastorm rows where the server looks for them."""
+        esteria = recipes.Selection(recipes.repository_recipe('esteria-custom'), REVISION)
+        path = self.root / 'main.tar.gz'
+        files = {'data/sql/base/db_auth/a.sql': b'A', 'data/sql/base/db_characters/c.sql': b'C', 'data/sql/base/db_world/w.sql': b'W',
+                 'data/sql/old/db_world/o.sql': b'O', 'data/server/manastorm/items-20261117.sql.gz': gzip.compress(b'old rows'),
+                 'data/server/manastorm/items-20261220.sql.gz': gzip.compress(b'new rows'), 'data/server/manastorm/items-20260101.sql.gz': gzip.compress(b'older'),
+                 'data/server/manifest.json': b'{}', 'modules/mod-worgoblin-high-elf/lua_scripts/AIO_Server/AIO.lua': b'-- aio',
+                 'modules/mod-worgoblin-high-elf/lua_scripts/racials.lua': b'-- r', 'modules/mod-manastorm-endless/data/sql/db-world/x.sql': b'X'}
+        with tarfile.open(path, 'w:gz', format=tarfile.PAX_FORMAT, pax_headers={'comment': REVISION}) as archive:
+            for name, data in files.items():
+                info = tarfile.TarInfo('EsteriaWoW-' + REVISION + '/' + name); info.size = len(data); archive.addfile(info, io.BytesIO(data))
+        output = self.root / 'server-content/esteria'
+        result = helper.source_content(output, esteria, path, [])
+        rows = 'modules/mod-manastorm-endless/data/sql/db-world/base/0000_manastorm_items.sql'
+        self.assertEqual((output / rows).read_bytes(), b'new rows')
+        self.assertEqual((output / 'lua_scripts/AIO_Server/AIO.lua').read_bytes(), b'-- aio')
+        self.assertTrue((output / 'data/server/manastorm/items-20261117.sql.gz').is_file())
+        self.assertFalse((output / 'data/sql/old').exists())
+        self.assertEqual(result['place'][rows], 'data/server/manastorm/items-*.sql.gz')
+        self.assertEqual(helper.source_content(output, esteria, path, [])['operation'], 'reused')
+        with tarfile.open(self.root / 'less.tar.gz', 'w:gz', format=tarfile.PAX_FORMAT, pax_headers={'comment': REVISION}) as archive:
+            for name in list(files)[:3]:
+                info = tarfile.TarInfo('EsteriaWoW-' + REVISION + '/' + name); info.size = 1; archive.addfile(info, io.BytesIO(b'x'))
+        with self.assertRaisesRegex(helper.Failure, 'has nothing for lua_scripts'):
+            helper.source_content(self.root / 'server-content/less', esteria, self.root / 'less.tar.gz', [])
 
 
 import unittest.mock  # noqa: E402

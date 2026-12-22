@@ -45,10 +45,11 @@ import tarfile
 import time
 import uuid
 import zipfile
+import zlib
 
 if __package__:
     from . import mysql_bootstrap as db, provision_local_realm as realm, provision_local_account as account
-    from . import server_backup as backup, server_recipe as recipes, world_config_overrides as world_settings
+    from . import server_backup as backup, server_recipe as recipes, source_archive, world_config_overrides as world_settings
     from .owned_process_group import OwnedGroup
 else:
     import mysql_bootstrap as db
@@ -56,12 +57,14 @@ else:
     import provision_local_account as account
     import server_backup as backup
     import server_recipe as recipes
+    import source_archive
     import world_config_overrides as world_settings
     from owned_process_group import OwnedGroup
 
 SCOPE = 'esteria-profile'
 PROGRAMS = Path('/esteria-server-programs')
 CONTENT = Path('/esteria-server-content')
+COMPILED_CONFIGURATION = Path('stage/etc')  # below /work, as -DCMAKE_INSTALL_PREFIX=/work/stage makes it
 MYSQL = Path('/usr/bin/mysql')
 AUTH_PORT, WORLD_PORT = 3724, 8085
 TERRAIN = ('maps', 'vmaps', 'mmaps', 'Cameras')
@@ -142,64 +145,78 @@ def bind_revision(revision: str) -> str:
 
 # ---------------------------------------------------------------- content from a stored source
 
-def included(name: str, patterns: list) -> bool:
-    return any(pattern.match(name) for pattern in patterns)
+def path_pattern(path: str) -> re.Pattern:
+    """A recipe's content path: '*' stands for any characters of one name, and the path for all below it."""
+    return re.compile('/'.join('[^/]*'.join(re.escape(piece) for piece in part.split('*')) for part in path.split('/')) + '(?:/(.*))?')
 
 
-def source_members(archive: zipfile.ZipFile, prefix: str):
-    """The files of one stored source ZIP, below the single folder GitHub puts around them."""
-    top = None
-    for member in archive.infolist():
-        name = member.filename
-        parts = PurePosixPath(name).parts
-        require(name and not name.startswith('/') and '..' not in parts and '\\' not in name and len(name) <= 1024,
-                'the stored source has an unsafe file name')
-        top = parts[0] if top is None else top
-        require(parts[0] == top, 'the stored source is not a repository archive')
-        if member.is_dir() or len(parts) == 1:
-            continue
-        kind = stat.S_IFMT(member.external_attr >> 16)
-        if kind == stat.S_IFLNK:
-            continue  # never part of what a server reads from its content
-        require(kind in (0, stat.S_IFREG), 'the stored source holds something other than files')
-        yield member, (prefix + '/' if prefix else '') + '/'.join(parts[1:])
+def content_names(name: str, include: list, place: list) -> list[str]:
+    """Where a file of the source stands in the content: in its own place when the recipe includes it, and where it places it."""
+    names = [name] if any(found[1] for pattern in include if (found := pattern.fullmatch(name))) else []
+    for target, pattern in place:
+        if found := pattern.fullmatch(name):
+            names.append(target if found[1] is None else target + '/' + found[1])
+    return names
 
 
-def source_content(output: Path, selection, source: Path, parts: list) -> dict:
+def source_content(output: Path, selection, source: Path, parts: list, commit: str | None = None) -> dict:
     """The server's content folder (its SQL, Lua scripts and what else the recipe names) from the stored
     source this server is built from. Published complete or not at all; a finished folder is reused."""
-    recipe = selection.recipe
-    require(recipe.content_from == 'source', 'this recipe brings its content in a bundle')
+    recipe, commit = selection.recipe, commit or selection.revision
+    require(recipe.include, 'this recipe does not say which files of the source its server reads')
+    require(recipe.revision(commit) == selection.revision, 'the stored source is another version than the profile runs')
     archives = [('', source)] + list(parts)
     record = dict(formatVersion=1, scope='azerrothmulti-server-content', recipe=recipe.id, serverRevision=selection.revision,
-                  include=list(recipe.include), archives=[dict(path=path, **identity(archive)) for path, archive in archives])
+                  include=list(recipe.include), archives=[dict(path=path, **identity(archive)) for path, archive in archives]) | (
+                      dict(place=recipe.place) if recipe.place else {})
     existing = output / 'metadata/content.json'
     if existing.is_file():
         saved = json.loads(existing.read_text())
         if {key: saved.get(key) for key in record} == record:
             return saved | dict(operation='reused')
-    patterns = [re.compile('/'.join('[^/]+' if part == '*' else re.escape(part) for part in item.split('/')) + '/') for item in recipe.include]
+    include = [path_pattern(item) for item in recipe.include]
+    place = [(target, path_pattern(item)) for target, item in recipe.place.items()]
     output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     staging = output.with_name('.' + output.name + '.' + uuid.uuid4().hex); staging.mkdir(mode=0o700)
     files, total, reported = 0, 0, 0
     try:
+        placed = {}
         for prefix, path in archives:
             emit(event='phase', phase='content', detail=prefix or 'server')
-            with zipfile.ZipFile(path) as archive:
-                # GitHub writes the commit into the archive's comment: the source itself says what it is.
-                comment = archive.comment.decode('ascii', 'replace')
-                require(prefix or not re.fullmatch('[0-9a-f]{40}', comment) or comment == selection.revision,
-                        'the stored source is another commit than the profile runs')
-                for member, name in source_members(archive, prefix):
-                    if not included(name, patterns):
-                        continue
-                    files += 1; total += member.file_size
-                    require(files <= 200_000 and total <= 16 << 30 and member.file_size <= 4 << 30, 'the server content exceeds its bounds')
-                    target = staging / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    with archive.open(member) as incoming, target.open('xb') as outgoing:
+            archive = source_archive.SourceArchive(path)
+            # GitHub writes the commit into the archive: the source itself says what it is.
+            require(prefix or archive.commit in (None, commit), 'the stored source is another commit than the profile runs')
+            for member in archive.members():
+                # Links are never part of what a server reads from its content.
+                name = (prefix + '/' if prefix else '') + member.name
+                targets, opened = content_names(name, include, place) if member.link is None else [], member.open
+                if len(targets) > 1:
+                    # A tar is read once through: a file with two places waits in between.
+                    waiting = staging / '.member'
+                    with member.open() as incoming, waiting.open('wb') as outgoing:
                         shutil.copyfileobj(incoming, outgoing, 1 << 20)
+                    opened = lambda waiting=waiting: waiting.open('rb')
+                for target_name in targets:
+                    target = staging / target_name
+                    if target_name != name:
+                        # Of several files a pattern places in one spot, the last by name counts (they carry dates).
+                        if placed.get(target_name, '') > name:
+                            continue
+                        placed[target_name] = name; target.unlink(missing_ok=True)
+                    files += 1; total += member.size
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    size = 0
+                    with opened() as incoming, target.open('xb') as outgoing:
+                        for block in source_archive.blocks(incoming, name.endswith('.gz') and not target_name.endswith('.gz')):
+                            size += len(block); outgoing.write(block)
+                            require(size <= 4 << 30, 'the server content exceeds its bounds')
+                    total += size - member.size
+                    require(files <= 200_000 and total <= 16 << 30, 'the server content exceeds its bounds')
                     if total - reported >= 64 << 20:
                         reported = total; emit(event='progress', phase='content', files=files, bytes=total)
+        (staging / '.member').unlink(missing_ok=True)
+        for target_name in recipe.place:
+            require((staging / target_name).exists(), f'the stored source has nothing for {target_name} (the recipe takes it from {recipe.place[target_name]})')
         require((staging / 'data/sql/base/db_world').is_dir() and (staging / 'data/sql/base/db_auth').is_dir() and
                 (staging / 'data/sql/base/db_characters').is_dir(), 'the stored source has no AzerothCore database files (data/sql/base)')
         # Update folders that hold nothing are not in an archive, but the updater wants them there.
@@ -355,6 +372,18 @@ def configure(state: Path, data: Path, selection, overrides: dict | None = None)
     if unknown:
         emit(event='phase', phase='recipe-files-missing', detail=', '.join(unknown)[:300])
     return written
+
+
+def link_compiled_configuration(state: Path) -> Path:
+    """AzerothCore as published looks for its modules' files where it was configured to be installed, not beside
+    the worldserver.conf it is given. Every server here is built with one prefix (runtime/source_kit.py), whose
+    configuration folder is a link to the profile's own; servers patched to look beside theirs ignore it."""
+    folder = state.parent / COMPILED_CONFIGURATION
+    folder.parent.mkdir(mode=0o700, exist_ok=True)
+    target = os.path.relpath(state / 'config', folder.parent)
+    if not folder.is_symlink() or os.readlink(folder) != target:
+        folder.unlink(missing_ok=True); folder.symlink_to(target)
+    return folder
 
 
 def policy_path() -> Path:
@@ -1174,6 +1203,7 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
     # Every start renders the configuration from the installed templates and the recipe's values, so it
     # matches these programs; the owner's server settings then apply on top, to the worldserver only.
     configure(state, data, selection)
+    link_compiled_configuration(state)
     password = db.read_secret(state / 'accounts/database-secret')
     environment = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'AC_DISABLE_INTERACTIVE': '1',
                    'AC_CLOSE_IDLE_CONNECTIONS': '0', 'MYSQL_TEST_LOGIN_FILE': os.devnull}
@@ -1280,7 +1310,8 @@ def main() -> int:
     world.add_argument('--data-folder', action='store_true', help='the terrain is a data folder the owner chose')
     content = command('content', "unpack the server's content from its stored source"); content.add_argument('--output', type=Path, required=True)
     content.add_argument('--source', type=Path, required=True); content.add_argument('--part', action='append', default=[],
-                                                                                    help="a submodule's stored source: path=archive")
+                                                                                    help="a submodule's or module's stored source: path=archive")
+    content.add_argument('--commit', help='the server source\'s commit, when the version also covers modules of their own')
     configured = command('configure', 'write the configuration files'); configured.add_argument('--state', type=Path, required=True)
     configured.add_argument('--data', type=Path, required=True)
     configured.add_argument('--overrides', type=Path, help='JSON object of worldserver values written into the file')
@@ -1311,7 +1342,7 @@ def main() -> int:
             parts = [(path, Path(archive)) for path, _, archive in (part.partition('=') for part in args.part)]
             require(all(re.fullmatch(r'[A-Za-z0-9_.\-]+(/[A-Za-z0-9_.\-]+){0,7}', path) and '..' not in path.split('/') for path, _ in parts),
                     'a submodule path is not a plain folder')
-            emit(event='done', result=source_content(args.output, selection, args.source, parts))
+            emit(event='done', result=source_content(args.output, selection, args.source, parts, args.commit))
         elif args.command == 'configure':
             overrides = json.loads(args.overrides.read_text()) if args.overrides else {}
             require(isinstance(overrides, dict) and all(re.fullmatch('[A-Za-z0-9_.]{1,128}', k) for k in overrides),
@@ -1321,7 +1352,7 @@ def main() -> int:
             return run_servers(args.state, args.data, args.timeout, selection, args.world_generation, args.world_settings)
         return 0
     except (Failure, backup.BackupError, db.BootstrapError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, tarfile.TarError,
-            subprocess.SubprocessError) as error:
+            zlib.error, subprocess.SubprocessError) as error:
         emit(event='failed', reason=type(error).__name__, detail=str(error)[:2000])
         return 1
 

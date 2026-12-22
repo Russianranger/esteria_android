@@ -17,6 +17,12 @@
 # cancelled compile is requeued instead of failing the build. Its partial output is discarded.
 dir=${AZM_SLOTS:-/work/.azm/slots}
 [ "$#" -gt 0 ] || { echo "azm-slot: no command" >&2; exit 2; }
+# Compiles go through the cache of compiled objects when azm-build set one up; links do not.
+if [ -n "${CCACHE_DIR:-}" ]; then
+    for argument; do
+        if [ "$argument" = -c ]; then set -- ccache "$@"; break; fi
+    done
+fi
 [ -d "$dir" ] || mkdir -p "$dir"
 stopped() {
     echo "azm-slot: the build was stopped" >&2

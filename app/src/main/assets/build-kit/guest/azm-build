@@ -3,6 +3,7 @@
 # the device, and in a container with no network in CI (the same script and the same kit).
 #
 #   azm-build prepare    pristine source -> patched copy in /work/src; declared downloads -> /work/deps
+#                        (a recipe's patch the source does not need or fit is left out and named)
 #   azm-build configure  CMake (Ninja) with the kit's recipe; no network, no git
 #   azm-build compile    ninja -j $AZM_JOBS -k 0, up to 3 passes; every compile and link waits for a worker slot (azm-slot)
 #   azm-build install    cmake --install into /work/stage
@@ -10,7 +11,9 @@
 #   azm-build measure    the same sample of objects at $AZM_JOBS workers (time and memory comparisons)
 #
 # Each step leaves /work/.azm/state/<step>.done and is skipped when already done, so a stopped
-# build resumes where it was. The kit (/kit) is read-only and never changed. Every step runs under
+# build resumes where it was. With AZM_CCACHE naming a folder, compiled objects are kept there and
+# used again by the next build that compiles the same code (a new version of the same server), as
+# long as the environment's compiler is the same. The kit (/kit) is read-only and never changed. Every step runs under
 # azm-seal (no Internet sockets for any process) and with azm-nonet.so preloaded (see below).
 set -eu
 step=${1:-}
@@ -30,6 +33,17 @@ if [ -f /usr/lib/azm/azm-nonet.so ]; then
     LD_PRELOAD=/usr/lib/azm/azm-nonet.so
     AZM_NETWORK_LOG=$CTL/network.log
     export LD_PRELOAD AZM_NETWORK_LOG
+fi
+
+# The cache of compiled objects (azm-slot runs compiles through ccache when CCACHE_DIR is set). The build
+# always uses the same guest paths, so an object of one build fits another; "depend" takes the includes from
+# the compiler's own dependency output instead of running the preprocessor first.
+if [ -n "${AZM_CCACHE:-}" ] && [ -d "$AZM_CCACHE" ] && command -v ccache > /dev/null 2>&1; then
+    CCACHE_DIR=$AZM_CCACHE CCACHE_MAXSIZE=${AZM_CCACHE_SIZE:-3G} CCACHE_DEPEND=1 CCACHE_COMPILERCHECK=content
+    CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime CCACHE_TEMPDIR=$AZM_CCACHE/tmp
+    export CCACHE_DIR CCACHE_MAXSIZE CCACHE_DEPEND CCACHE_COMPILERCHECK CCACHE_SLOPPINESS CCACHE_TEMPDIR
+else
+    unset CCACHE_DIR
 fi
 
 say() { printf 'azm: %s\n' "$*"; }
@@ -84,14 +98,29 @@ case $step in
 prepare)
     if finished prepare; then say "source already prepared"; exit 0; fi
     rm -rf "$SRC" "$SRC.partial" "$DEPS" "$DEPS.partial" "$BUILD" "$STAGE"
-    rm -f "$STATE"/*.done
+    rm -f "$STATE"/*.done "$STATE/patches.left-out"
     mkdir -p "$SRC.partial" "$DEPS.partial"
     name=$(cat "$RECIPE/source.name")
     say "unpacking the pristine source $name"
     tar -xzf "$KIT/source/$name" -C "$SRC.partial" --no-same-owner --no-same-permissions
-    # patches.list: <directory inside the source, or .> TAB <patch file in source/patches>
-    while IFS='	' read -r dir file; do
+    # patches.list: <directory inside the source, or .> TAB <patch file in source/patches> [TAB if-fits]
+    # A pinned kit's patches belong to its exact source and must apply. A recipe's (if-fits) were written for
+    # one version and meet others: one the source already has, or that does not fit it, is left out and named.
+    while IFS='	' read -r dir file fit; do
         [ -n "${file:-}" ] || continue
+        if [ "${fit:-}" = if-fits ]; then
+            if [ ! -d "$SRC.partial/$dir" ]; then left="there is no $dir in this version"
+            elif patch -p1 --forward --force --dry-run -d "$SRC.partial/$dir" -i "$KIT/source/patches/$file" > "$CTL/patch.out" 2>&1; then left=
+            elif patch -p1 --reverse --force --dry-run -d "$SRC.partial/$dir" -i "$KIT/source/patches/$file" > "$CTL/patch.out" 2>&1; then
+                left="this version already has it"
+            else left="it does not fit this version"; fi
+            rm -f "$CTL/patch.out"
+            if [ -n "$left" ]; then
+                say "left out $file: $left"
+                printf '%s\t%s\n' "$file" "$left" >> "$STATE/patches.left-out"
+                continue
+            fi
+        fi
         say "applying $file in $dir"
         patch -p1 --forward --batch --no-backup-if-mismatch -d "$SRC.partial/$dir" -i "$KIT/source/patches/$file"
     done < "$RECIPE/patches.list"
@@ -139,6 +168,8 @@ compile)
     rm -f "$CTL/slots/stop"
     AZM_SLOTS=$CTL/slots
     export AZM_SLOTS
+    # Counted from here, so the receipt can say how much of this build came from earlier ones.
+    if [ -n "${CCACHE_DIR:-}" ]; then ccache --zero-stats > /dev/null 2>&1 || :; fi
     # -k 0: a job that fails or that Android stops (its limit on an app's background processes, or
     # the kernel out of memory) does not stop the others. Up to three passes: the next pass builds
     # only what is left, so a stopped job runs again and a real error is reported after it repeats.
@@ -156,6 +187,7 @@ compile)
     done
     echo "$pass" > "$STATE/compile.passes"
     mark compile
+    if [ -n "${CCACHE_DIR:-}" ]; then ccache --print-stats > "$STATE/ccache" 2>/dev/null || rm -f "$STATE/ccache"; fi
     say "compiled"
     ;;
 install)
