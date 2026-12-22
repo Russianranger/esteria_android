@@ -134,6 +134,8 @@ def main():
     helper({args.work: '/device:ro', vault: '/vault:ro', args.content.parent: '/contents'}, '/app/runtime/esteria_server.py', 'content',
            '--recipe', '/device/selection.json', '--commit', commit, '--source', '/vault/server',
            *[value for path, _at, _address, archive in parts for value in ('--part', f'{path}={archive}')], '--output', f'/contents/{args.content.name}')
+    # The helper writes as the container's root, for itself alone; the next steps and the workflow's cache are the runner's.
+    subprocess.run(['sudo', 'chown', '-R', f'{os.getuid()}:{os.getgid()}', str(args.content)], check=True)
     result = dict(recipe=recipe.id, repository=repository, commit=commit, revision=revision, kitId=document['kitId'][:12], seconds=seconds,
                   sourceFiles=document['source']['entries'], layout=document['source']['layout'], mapFormats=document['source']['mapFormats'],
                   downloads=[row['content'] for row in document['downloads']['provided']], downloadsMissing=document['downloads']['missing'],
