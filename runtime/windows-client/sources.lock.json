@@ -1,0 +1,18 @@
+{
+  "formatVersion": 1,
+  "scope": "azerrothmulti-windows-client-layers",
+  "direct3d": {
+    "name": "DXVK",
+    "version": "1.10.3",
+    "source": "https://github.com/doitsujin/dxvk/tree/v1.10.3",
+    "archive": {
+      "url": "https://github.com/doitsujin/dxvk/releases/download/v1.10.3/dxvk-1.10.3.tar.gz",
+      "sha256": "8d1a3c912761b450c879f98478ae64f6f6639e40ce6848170a0f6b8596fd53c6"
+    },
+    "files": {
+      "x32/d3d9.dll": {"bytes": 3305486, "sha256": "b6cfa2cd62af73b80d461085d126004b0e22dd3944c9246c58e3a68e747b56b6"},
+      "x64/d3d9.dll": {"bytes": 3002382, "sha256": "7129d7e67b9abb06608fe1c30bec4c7a7c7f0649198e39425cd7ef322569c383"}
+    },
+    "license": {"file": "DXVK-LICENSE.txt", "sha256": "240101b852af584ded719e7335a36f9a3aae3ac816774cf3f460c00d2c88c161"}
+  }
+}

@@ -1002,6 +1002,15 @@ class Server:
     def alive(self) -> bool:
         return self.child.poll() is None
 
+    def ending(self) -> str:
+        code = self.child.poll()
+        if code is None:
+            return 'still running'
+        with contextlib.suppress(ValueError):
+            if code < 0:
+                return 'crashed: ' + signal.Signals(-code).name
+        return f'exit code {code}'
+
     def stop(self, timeout: float) -> int | None:
         if self.alive():
             with contextlib.suppress(ProcessLookupError):
@@ -1050,7 +1059,7 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
             servers.append(server)
             deadline = time.monotonic() + timeout
             while not listening(port):
-                require(server.alive(), f'{name} exited during startup: {tail(server.log)}')
+                require(server.alive(), f'{name} exited during startup ({server.ending()}): {tail(server.log)}')
                 require(time.monotonic() < deadline, f'{name} did not listen on {port} in time: {tail(server.log)}')
                 if selector.select(0.5):
                     line = sys.stdin.readline()

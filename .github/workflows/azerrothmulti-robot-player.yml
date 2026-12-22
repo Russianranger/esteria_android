@@ -124,17 +124,8 @@ jobs:
       - name: Its stored source, as the app downloads it, and its content from that
         run: |
           set -euo pipefail
-          revision=$(python3 -c 'import json; print(json.load(open("config/server-recipes/fta.json"))["source"]["commit"])')
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/in/fta-source.zip" "https://github.com/Russianranger/fta_server_android/archive/$revision.zip"
-          python3 - "$revision" > "$RUNNER_TEMP/in/fta-recipe.json" <<'PY'
-          import json, sys
-          print(json.dumps(dict(formatVersion=1, scope='azerrothmulti-server-selection', serverRevision=sys.argv[1],
-                                recipe=json.load(open('config/server-recipes/fta.json')))))
-          PY
-          docker run --rm --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in" azm-server-runtime \
-            /usr/bin/python3 -B /app/runtime/esteria_server.py content --recipe /in/fta-recipe.json --source /in/fta-source.zip --output /in/fta-content
-          sudo du -sh "$RUNNER_TEMP/in/fta-content"
-          echo "REVISION=$revision" >> "$GITHUB_ENV"
+          bash tools/robot_fta_content.sh "$RUNNER_TEMP/in"
+          cat "$RUNNER_TEMP/in/fta.env" >> "$GITHUB_ENV"
       - name: Play on it, with the public 3.3.5a data in place of the server's own
         run: |
           set -euo pipefail
@@ -143,7 +134,7 @@ jobs:
             -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/world:/esteria-world" azm-server-runtime \
             /usr/bin/python3 -B /app/tools/server_robot_test.py --recipe fta --mysql-version "$MYSQL_VERSION" \
             --release "programs=/in/fta-programs,content=/in/fta-content,revision=$REVISION" \
-            --data-zip /in/Data.zip --dbc official-v20 --report /out/report.json | tee out/robot-progress.log
+            --data-zip /in/Data.zip --dbc official-v20 --stand-ins --report /out/report.json | tee out/robot-progress.log
       - name: Result
         if: always()
         run: bash tools/robot_result.sh out/robot

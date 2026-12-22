@@ -1,0 +1,125 @@
+name: AzeRRothMulti Windows client
+# A real 32-bit 3.3.5a Wow.exe, run by the app's own runner (runtime/windows_client.py) in the app's Wine
+# filesystem, against a From the Ashes server the robot player prepared: login, character list, entering
+# the world, walking, leaving. The public ChromieCraft client is read for this one run and not kept. The
+# picture is drawn by the CPU here; speed says nothing about a device.
+on:
+  workflow_dispatch:
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - .github/workflows/azerrothmulti-windows-client.yml
+      - runtime/windows_client.py
+      - tools/windows_client_drive.py
+      - tools/public_client.py
+      - tools/rfb.py
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azerrothmulti-windows-client-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MYSQL_VERSION: 8.0.46-0ubuntu0.24.04.4
+  RUNTIME_URL: https://github.com/Russianranger/esteria_android/releases/download/deps-server-arm64-b06de55-21a9e8020aac/server-runtime-arm64.tar.gz
+  DATA_URL: https://github.com/wowgaming/client-data/releases/download/v20.0/Data.zip
+  DATA_SHA256: a3d4df635ae6c2c8f08052c32a79e0f806955150ad36b014a823dd08a32a4610
+jobs:
+  play:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: The public client, verified piece by piece (in the background)
+        run: |
+          mkdir -p out
+          nohup python3 tools/public_client.py --output "$RUNNER_TEMP/client" > out/client.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/client.pid"
+      - name: The app's Wine filesystem and Direct3D layer
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > "$RUNNER_TEMP/wine.txt"
+          import json
+          a = json.load(open('runtime/runtime-sources.lock.json'))['packages']['wine-arm64']['archive']
+          print(a['url'], a['sha256'])
+          PY
+          read -r url digest < "$RUNNER_TEMP/wine.txt"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/wine-arm64.tar.gz" "$url"
+          echo "$digest  $RUNNER_TEMP/wine-arm64.tar.gz" | sha256sum -c -
+          docker import --platform linux/arm64 "$RUNNER_TEMP/wine-arm64.tar.gz" azm-wine > /dev/null
+          rm "$RUNNER_TEMP/wine-arm64.tar.gz"
+          python3 tools/windows_client_bundle.py build --output "$RUNNER_TEMP/layers"
+          python3 -m unittest tests.test_windows_client
+      - name: The app's server runtime and the public server data
+        run: bash tools/robot_inputs.sh "$RUNNER_TEMP/in"
+      - name: From the Ashes programs built from this exact kit
+        id: programs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/in/fta-programs
+          key: fta-programs-${{ hashFiles('app/src/main/assets/build-kit/kits/fta.kit.json', 'app/src/main/assets/build-kit/guest/**') }}
+      - name: Build the server from its kit when no earlier run kept it
+        if: steps.programs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/robot_kit_build.py --kit app/src/main/assets/build-kit/kits/fta.kit.json --artifact 17020319195 \
+            --work "$RUNNER_TEMP/build" --programs "$RUNNER_TEMP/in/fta-programs" --logs out/build
+      - name: Prepare the server, let the robot make its character, and keep it open
+        run: |
+          set -euo pipefail
+          bash tools/robot_fta_content.sh "$RUNNER_TEMP/in"
+          source "$RUNNER_TEMP/in/fta.env"
+          mkdir -p out/robot "$RUNNER_TEMP/work" "$RUNNER_TEMP/world" "$RUNNER_TEMP/shared"
+          docker run -d --name server --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/out/robot:/out" \
+            -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/world:/esteria-world" -v "$RUNNER_TEMP/shared:/shared" azm-server-runtime \
+            /usr/bin/python3 -B /app/tools/server_robot_test.py --recipe fta --mysql-version "$MYSQL_VERSION" \
+            --release "programs=/in/fta-programs,content=/in/fta-content,revision=$REVISION" \
+            --data-zip /in/Data.zip --dbc official-v20 --stand-ins --report /out/report.json --serve /shared
+          while [ ! -f "$RUNNER_TEMP/shared/ready" ]; do
+            [ "$(docker inspect -f '{{.State.Running}}' server)" = true ] || { docker logs server | tail -40; exit 1; }
+            sleep 5
+          done
+          docker logs server | tail -5
+      - name: Wait for the client's files
+        run: |
+          pid=$(cat "$RUNNER_TEMP/client.pid")
+          while kill -0 "$pid" 2>/dev/null; do sleep 10; done
+          tail -25 out/client.log
+          grep -q '"unpacked"' out/client.log
+          ls -la "$RUNNER_TEMP/client" | head -40; df -h / | tail -1
+      - name: Play with the real client
+        run: |
+          mkdir -p out/play "$RUNNER_TEMP/client-work"
+          docker run --rm --network container:server --shm-size 512m -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/client:/client-folder:ro" \
+            -v "$RUNNER_TEMP/client-work:/work" -v "$RUNNER_TEMP/layers:/layers:ro" -v "$RUNNER_TEMP/shared:/shared" -v "$PWD/out/play:/out" azm-wine \
+            /usr/bin/python3 -B /app/tools/windows_client_drive.py --client /client-folder --work /work/windows-client --layers /layers \
+            --shared /shared --output /out | tee out/play.log
+      - name: What the server saw, and the pictures
+        if: always()
+        run: |
+          touch "$RUNNER_TEMP/shared/stop" 2>/dev/null || sudo touch "$RUNNER_TEMP/shared/stop"
+          docker wait server || true
+          docker logs server > out/server.log 2>&1 || true
+          grep -E 'reached|serving' out/server.log || true
+          bash tools/robot_result.sh out/robot
+          sudo chown -R "$(id -u)" out
+          sudo apt-get install --no-install-recommends -y python3-pil > /dev/null 2>&1 || true
+          for picture in out/play/*.png; do
+            [ -f "$picture" ] || continue
+            echo "AZM-PICTURE $(basename "$picture")"
+            python3 -c "import sys,io,base64; from PIL import Image; i=Image.open(sys.argv[1]).convert('RGB'); i.thumbnail((480,360)); b=io.BytesIO(); i.save(b,'JPEG',quality=55); print(base64.b64encode(b.getvalue()).decode())" "$picture" || true
+          done
+          tail -c 3000 out/play/wine.log || true
+          grep -q '"characterOnline": true' out/robot/report.json
+      - name: Keep the logs and pictures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-client-${{ github.sha }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: warn

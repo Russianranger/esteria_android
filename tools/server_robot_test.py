@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -128,6 +129,25 @@ class Device:
             return self.helper('world', '--recipe', STATE / 'server-recipe.json', '--store', WORLD, '--refresh')
         return self.helper('world', '--recipe', STATE / 'server-recipe.json', '--store', WORLD, '--terrain-zip', arguments.data_zip, '--dbc', arguments.dbc)
 
+    def stand_ins(self) -> dict:
+        """Give every creature model of the server that the public game data does not know a stand-in display.
+
+        AzerothCore does not survive a creature_model_info row whose display is missing from its data. On a
+        device the server's own Data folder or the player's client has them; a CI machine has neither. The
+        stand-ins go where servers add such rows themselves: the *_dbc tables."""
+        raw = ((WORLD / 'current').resolve() / 'data/dbc/CreatureDisplayInfo.dbc').read_bytes()
+        magic, records, fields, size, _ = struct.unpack_from('<4s4I', raw)
+        require(magic == b'WDBC' and fields == 16 and size == 64, 'the display table has another format')
+        known = dict(struct.unpack_from('<2I', raw, 20 + index * size) for index in range(records))
+        with self.mysql():
+            wanted = {int(row) for row in self.query('SELECT DisplayID FROM acore_world.creature_model_info')}
+            present = {int(row) for row in self.query('SELECT ID FROM acore_world.creaturedisplayinfo_dbc')}
+            missing = sorted(wanted - set(known) - present)
+            for first in range(0, len(missing), 500):
+                rows = ','.join(f'({display},{known[49]},1,255)' for display in missing[first:first + 500])
+                self.query(f'INSERT INTO acore_world.creaturedisplayinfo_dbc (ID,ModelID,CreatureModelScale,CreatureModelAlpha) VALUES {rows}')
+        return dict(models=len(wanted), standIns=len(missing))
+
     def visit(self, *, create: bool, minimum_level: int = 1) -> dict:
         """One game session: database, servers, the player, and everything stopped as the app stops it."""
         generation = (WORLD / 'current').resolve(); link('/esteria-data', generation)
@@ -159,6 +179,40 @@ class Device:
             row = self.character_row()
         require(row['online'] == 0, 'the character was not saved as logged out')
         return dict(readySeconds=ready, play=played, saved=row, memoryMiB=memory, undoCopyRemoved='undo-copy-removed' in phases)
+
+    def serve(self, shared: Path, seconds: float) -> dict:
+        """Hold the servers open for a real client; say what the database knows about its session, over and over."""
+        shared.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(STATE / 'accounts/local-player.json', shared / 'account.json'); (shared / 'account.json').chmod(0o644)
+        intent = json.loads((shared / 'account.json').read_text())
+        generation = (WORLD / 'current').resolve(); link('/esteria-data', generation)
+        seen, before = dict(sessionOnline=False, characterOnline=False), None
+        with self.mysql():
+            servers = subprocess.Popen(PYTHON + [str(HELPERS / 'esteria_server.py'), 'run', '--recipe', str(STATE / 'server-recipe.json'),
+                                                 '--state', str(STATE), '--data', '/esteria-data/data', '--world-generation', generation.name,
+                                                 '--timeout', '1500'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                for line in servers.stdout:
+                    event = json.loads(line)
+                    require(event['event'] != 'failed', str(event)[:2000])
+                    if event['event'] == 'ready': break
+                before = self.character_row(); (shared / 'ready').write_text('ready'); say(serving=before)
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline and not (shared / 'stop').exists():
+                    account = self.query(f"SELECT online FROM acore_auth.account WHERE id={int(intent['accountId'])}")
+                    online = self.query(f"SELECT online FROM acore_characters.characters WHERE name='{NAME}'")
+                    now = dict(sessionOnline=account == ['1'], characterOnline=online == ['1'])
+                    for key, value in now.items():
+                        if value and not seen[key]: seen[key] = True; say(reached=key)
+                    (shared / 'world.new').write_text(json.dumps(now)); os.replace(shared / 'world.new', shared / 'world.json')
+                    time.sleep(2)
+                time.sleep(25)  # the server lets a closed client's character stand for a moment before it saves it
+            finally:
+                with contextlib.suppress(BrokenPipeError):
+                    servers.stdin.write('shutdown\n'); servers.stdin.close()
+                servers.stdout.read(); code = servers.wait(timeout=90)
+            after = self.character_row()
+        return dict(exitCode=code, reached=seen, before=before, after=after, walked=round(robot.distance(before, after), 1))
 
     def query(self, sql: str) -> list[str]:
         password = db.read_secret(STATE / 'accounts/database-secret')
@@ -195,7 +249,10 @@ def main() -> int:
     parser.add_argument('--release', action='append', required=True, type=Release, help='programs=DIR,content=DIR,revision=COMMIT; repeat for updates')
     parser.add_argument('--data-zip', type=Path, required=True); parser.add_argument('--dbc', default='snapshot')
     parser.add_argument('--race', type=int, default=1); parser.add_argument('--character-class', type=int, default=1)
+    parser.add_argument('--stand-ins', action='store_true', help="stand-ins for the server's own creature models, for runs without its Data folder")
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--serve', type=Path, help='afterwards hold the servers open for a real client and exchange its progress in this folder')
+    parser.add_argument('--serve-seconds', type=float, default=5400)
     arguments = parser.parse_args()
     device = Device(arguments.recipe, arguments.mysql_version, arguments)
     stood, succeeded = None, False
@@ -207,6 +264,8 @@ def main() -> int:
             row = dict(revision=release.revision, database={key: database.get(key) for key in
                        ('operation', 'appliedUpdates', 'tables', 'account', 'dbimportSeconds', 'history')},
                        world={key: world.get(key) for key in ('operation', 'terrainFiles', 'serverMaps', 'seconds')}, visits=[])
+            if arguments.stand_ins:
+                row['standIns'] = device.stand_ins(); say(step='stand-ins', result=row['standIns'])
             device.report['releases'].append(row)
             for _ in range(2 if index == 0 else 1):
                 visit = device.visit(create=stood is None)
@@ -217,6 +276,10 @@ def main() -> int:
                 same_place(stood, visit['saved'], 'after the logout')
                 require(any(visit['play']['creatures'].values()), 'the server knows none of the asked creatures')
                 say(step='visit', result=visit)
+        if arguments.serve is not None:
+            device.report['client'] = device.serve(arguments.serve, arguments.serve_seconds)
+            succeeded = device.report['client']['reached']['characterOnline']
+            return 0 if succeeded else 1
         say(step='backup-and-restore')
         with device.mysql():
             saved = device.helper('backup', '--state', STATE, '--mysql-version', device.version)
