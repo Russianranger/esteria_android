@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * the installed package supplies product classes and assets. No server, no graphics chip.
  */
 public final class WindowsClientOnAndroid {
-    private static final String ACCOUNT = "EST0123456789ABCD", PASSWORD = "ABCDEFGH23456789";
+    private static final String ACCOUNT = "EST0123456789ABCD", PASSWORD = "ABCDEFGH23456789", REALM = "From the Ashes";
     private static void require(boolean ok, String reason) throws IOException { InstalledApp.require(ok, reason); }
     private static void say(String line) { InstalledApp.say(line); }
     private static String text(Path file, java.nio.charset.Charset charset) throws IOException { return InstalledApp.text(file, charset); }
@@ -77,7 +77,7 @@ public final class WindowsClientOnAndroid {
             for (List<String> folder : List.of(List.<String>of(), List.of("-b", "/sys/devices/system/cpu"))) {
                 String label = folder.isEmpty() ? "no processor folder" : "with it", work = "/work/azm-probe/" + (folder.isEmpty() ? "plain" : "cpu");
                 List<String> runner = new java.util.ArrayList<>(List.of("/usr/bin/python3", "-B", "-s", "-E", WindowsClientFolder.GUEST_HELPERS + "/windows_client.py"));
-                runner.addAll(launch.client.arguments(launch.digest, "", launch.locale, "1280x720", 0, null, List.of()));
+                runner.addAll(launch.client.arguments(launch.digest, "", "", launch.locale, "1280x720", 0, null, List.of()));
                 runner.addAll(List.of("--work", work, "--prepare-only"));
                 probe(context, root, wine, lease.work, label + ", prefix", runner, java.util.Map.of(), List.of(
                     new io.github.russianranger.esteria.core.runtime.process.ProotLaunch.Mount(launch.helpers, WindowsClientFolder.GUEST_HELPERS),
@@ -132,7 +132,7 @@ public final class WindowsClientOnAndroid {
             OwnedProcess process = null;
             try {
                 display.start(); say("display ready");
-                process = display.startWindowsClient(launch, null, ACCOUNT);
+                process = display.startWindowsClient(launch, null, ACCOUNT, REALM);
                 Path output = display.diagnosticLogs().get("client.stdout.log");
                 await(process, display, () -> Files.exists(output) && text(output, StandardCharsets.UTF_8).contains("windows-client-started"), 180, "the client was not started");
                 say("client started");
@@ -169,6 +169,7 @@ public final class WindowsClientOnAndroid {
                     "\"written\": 6", "\"resolution\": \"1280x720\"")) require(report.contains(part), "the client saw something else than " + part);
             String settings = text(saved.resolve("WTF/Config.wtf"), StandardCharsets.UTF_8);
             require(settings.split("Sound_MasterVolume", -1).length - 1 == number && settings.contains("SET realmList \"127.0.0.1\""), "the player's settings did not stay");
+            require(settings.contains("SET realmName \"" + REALM + "\""), "the client was not told its realm");
             require(Files.isRegularFile(saved.resolve("Cache/WDB/creaturecache.wdb")) && Files.isRegularFile(work.resolve("view/StandinExtras.log")), "the client's files are not in the app");
             require(!addOns || Files.isSymbolicLink(work.resolve("view/Interface/AddOns/ConsolePort")), "the app's AddOns are missing");
             Path layer = work.resolve("logs/Wow_d3d9.log");

@@ -526,10 +526,18 @@ public final class MainActivity extends Activity {
     /** On the login screen of a server's own client: types this profile's password, by the player's own tap. */
     private void typeLogin() {
         GameSession.Handle owner=boundGame;
-        if(owner==null)return;
+        if(owner!=null)typeIntoGame(owner::typeLogin,"The login could not be typed: ");
+    }
+    /** Esc for the films of a server's own client at its first start. */
+    private void skipFilm() {
+        GameSession.Handle owner=boundGame;
+        if(owner!=null)typeIntoGame(owner::skipFilm,"The film could not be skipped: ");
+    }
+    private interface Typing{void run()throws IOException;}
+    private void typeIntoGame(Typing typing,String failed) {
         new Thread(()->{
             String problem=null;
-            try{owner.typeLogin();}catch(IOException|RuntimeException error){problem="The login could not be typed: "+error.getMessage();}
+            try{typing.run();}catch(IOException|RuntimeException error){problem=failed+error.getMessage();}
             String text=problem;
             if(text!=null)runOnUiThread(()->android.widget.Toast.makeText(this,text,android.widget.Toast.LENGTH_LONG).show());
         },"azm-type-login").start();
@@ -796,7 +804,8 @@ public final class MainActivity extends Activity {
             immersive(true);
             applyGamePacing(true);
             if(resumed)gamePanel.resume();
-            if(owner.windowsClient())android.widget.Toast.makeText(this,"When the login screen shows, tap the gear and choose Log in.",android.widget.Toast.LENGTH_LONG).show();
+            if(owner.windowsClient())android.widget.Toast.makeText(this,"A first start plays the game's film: tap the gear, then Skip film. On the login screen: the gear, then Log in.",
+                android.widget.Toast.LENGTH_LONG).show();
         }
         if(owner.state()!=GameSession.State.CLIENT_STARTED&&gamePanel!=null)gamePanel.pause();
     }
@@ -971,7 +980,10 @@ public final class MainActivity extends Activity {
         java.util.List<String> items=new ArrayList<>();
         java.util.List<Runnable> choices=new ArrayList<>();
         // A server's own client asks for the password on its login screen; the account name is filled in.
-        if(boundGame.windowsClient()){items.add("Log in · types your password on the login screen");choices.add(this::typeLogin);}
+        if(boundGame.windowsClient()) {
+            items.add("Log in · types your password on the login screen");choices.add(this::typeLogin);
+            items.add("Skip film · presses Esc");choices.add(this::skipFilm);
+        }
         items.add("Frame limit · "+boundGame.presentation().frameCap()+" FPS this session");choices.add(this::showDisplaySettings);
         items.add("Open keyboard");choices.add(()->gamePanel.requestKeyboard());
         // The second screen (the Thor's bottom screen): show it again after it was closed, or close it.

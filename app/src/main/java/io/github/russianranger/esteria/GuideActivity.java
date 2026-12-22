@@ -111,8 +111,10 @@ public final class GuideActivity extends Activity {
                 + "Where a recipe offers both, step 2 has the choice; you can change it at any time.",
             "Playing with a server's own Windows client: link its folder (step 2), then check and allow its program there; the app asks "
                 + "once, and again when the program changes. It runs inside the app, and your folder is only read: settings, caches and "
-                + "logs stay in the app. The first start sets up Windows for it, which takes a few minutes. When the login screen shows, "
-                + "tap the gear and choose Log in: the account name is filled in, and the app types your password.",
+                + "logs stay in the app. The first start sets up Windows for it, which takes a few minutes, and plays the game's film "
+                + "(tap the gear, then Skip film). When the login screen shows, tap the gear and choose Log in: the account name is "
+                + "filled in, the app types your password, and your server's realm is chosen. When this client crashes, the app ends "
+                + "it, says why, and the support bundle has its report.",
             "The app adds its controller AddOns (ConsolePort) to either client, unless the client folder already has a ConsolePort.",
             "This app's own client can come newer than the app: step 2 → Client build imports a client package (ZIP) from the people who "
                 + "build that client. The app shows its SHA-256 and asks before anything of it runs, and each profile chooses which build it "

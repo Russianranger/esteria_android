@@ -348,14 +348,15 @@ public final class ClientPresentationSession implements AutoCloseable {
     }
     /**
      * A server's own Windows client, by its runner (runtime/windows_client.py), as this owner's client process.
-     * The runner ends when the client does, with 0 when the client closed normally. {@code account} is the name
-     * filled in on the login screen; the password is typed by the player's own action, never passed here.
+     * The runner ends when the client does, with 0 when the client closed normally, and ends one that crashed.
+     * {@code account} is the name filled in on the login screen and {@code realm} the server's realm, chosen without
+     * asking; the password is typed by the player's own action, never passed here.
      */
-    public OwnedProcess startWindowsClient(WindowsClientSetup.Launch launch,TurnipSetup turnip,String account)throws IOException {
+    public OwnedProcess startWindowsClient(WindowsClientSetup.Launch launch,TurnipSetup turnip,String account,String realm)throws IOException {
         background();return operations.run(()->{
             check();if(!ready||clientStartAttempted)throw new IOException("Client presentation launch is unavailable or already attempted");
             clientStartAttempted=true;providersUnchanged(prepared);
-            client=windowsRunner(launch,turnip,account,directory(session.resolve("client")),false);
+            client=windowsRunner(launch,turnip,account,realm,directory(session.resolve("client")),false);
             return client;
         });
     }
@@ -378,7 +379,7 @@ public final class ClientPresentationSession implements AutoCloseable {
             progress.update("windows-client-prefix","",0,-1);
             Path process=directory(session.resolve(PREFIX_UPDATE_LEAF));
             long startedAt=System.nanoTime(),deadline=startedAt+Duration.ofMinutes(20).toNanos();
-            prefixUpdater=windowsRunner(launch,turnip,"",process,true);
+            prefixUpdater=windowsRunner(launch,turnip,"","",process,true);
             while(prefixUpdater.isAlive()) {
                 checkCancellation(cancelled);
                 if(!server.isAlive())throw new IOException("The private display ended while Windows was being set up for the client");
@@ -391,10 +392,10 @@ public final class ClientPresentationSession implements AutoCloseable {
             return null;
         });
     }
-    private OwnedProcess windowsRunner(WindowsClientSetup.Launch launch,TurnipSetup turnip,String account,Path process,boolean prepareOnly)throws IOException {
+    private OwnedProcess windowsRunner(WindowsClientSetup.Launch launch,TurnipSetup turnip,String account,String realm,Path process,boolean prepareOnly)throws IOException {
         List<String> command=new ArrayList<>(List.of("/usr/bin/python3","-B","-s","-E",
             io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_HELPERS+"/windows_client.py"));
-        command.addAll(launch.client.arguments(launch.digest,account,launch.locale,X11SessionPlan.GEOMETRY,frameCap,
+        command.addAll(launch.client.arguments(launch.digest,account,realm,launch.locale,X11SessionPlan.GEOMETRY,frameCap,
             launch.addOns==null?null:ClientLaunchView.BundledAddOns.GUEST,launch.addOns==null?List.of():launch.addOns.folders));
         if(prepareOnly)command.add("--prepare-only");
         List<ProotLaunch.Mount> mounts=new ArrayList<>();

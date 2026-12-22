@@ -88,13 +88,13 @@ class Screen:
 class Client:
     """The runner's process and its events."""
 
-    def __init__(self, args, account: str, extra=(), environment: dict | None = None, log: str = 'wine.log'):
+    def __init__(self, args, account: str, extra=(), environment: dict | None = None, log: str = 'wine.log', realm: str = ''):
         self.events, self.began = [], time.monotonic()
         runner = Path(__file__).resolve().parents[1] / 'runtime/windows_client.py'
         start = [str(runner)] if not environment else ['-c', WITH_ENVIRONMENT, str(runner.parent), json.dumps(environment)]
         self.process = subprocess.Popen(['/usr/bin/python3', '-B', '-s', '-E', *start,
                                          '--client', str(args.client), '--work', str(args.work), '--layers', str(args.layers), '--account', account,
-                                         '--screen', args.screen, '--frame-cap', '30', *extra],
+                                         '--screen', args.screen, '--frame-cap', '30', f'--realm-name={realm}', *extra],
                                         stdout=subprocess.PIPE, stderr=(args.output / log).open('ab'), text=True)
         threading.Thread(target=self.follow, daemon=True).start()
 
@@ -149,7 +149,7 @@ def standin(args, screen: Screen) -> None:
     require(code == 0 and prepared.phase('windows-prefix-ready')['operation'] == 'created', f'the prefix was not prepared: {prepared.events[-1:]}')
     say(prefixSeconds=prepared.phase('windows-prefix-ready')['seconds'])
     for number in (1, 2):
-        client = Client(args, username, ['--addons', str(args.addons), '--addon', 'ConsolePort'] if args.addons else [])
+        client = Client(args, username, ['--addons', str(args.addons), '--addon', 'ConsolePort'] if args.addons else [], realm='From the Ashes')
         try:
             require(client.wait('client-started', lambda: client.phase('windows-client-started'), 300), 'the client was not started')
             require(client.phase('windows-prefix-ready')['operation'] == 'reused', 'the prefix was made again')
@@ -175,11 +175,19 @@ def standin(args, screen: Screen) -> None:
         require(realm.asked == [f'LOGIN {username}'] * number, f'the realm heard {realm.asked}')
         settings = (state / 'WTF/Config.wtf').read_text()
         require(settings.count('Sound_MasterVolume') == number and 'SET realmList "127.0.0.1"' in settings, "the player's settings did not stay")
+        require(settings.count('SET realmName "From the Ashes"') == 1, 'the client was not told its realm')
         for name in ('Cache/WDB/creaturecache.wdb', 'Screenshots/shot.jpg', 'Errors/none.txt'):
             require((state / name).is_file(), f'{name} is not in the app')
         view = args.work / 'view'
         require((view / 'StandinExtras.log').is_file() and (view / 'StandinExtras.ini').read_text().startswith('[window]'), 'what a library writes was lost')
         if args.addons: require((view / 'Interface/AddOns/ConsolePort/ConsolePort.toc').is_file(), "the app's AddOns are missing")
+        require('== crash' not in (args.work / 'logs/client-report.log').read_text(), 'a crash was reported for a client that closed normally')
+    # One that crashes leaves a report and a window that waits; the runner ends it and says why, without names.
+    crashed = Client(args, username, ['--argument=-crash']); code = crashed.process.wait(timeout=300); time.sleep(0.5)
+    failed = next((event for event in crashed.events if event.get('event') == 'failed'), {})
+    require(code == 1 and 'ERROR #132' in failed.get('detail', '') and '02EE4360' in failed['detail'], f'the crash was not understood: {code} {crashed.events[-2:]}')
+    report = (args.work / 'logs/client-report.log').read_text()
+    require('ILLEGAL_INSTRUCTION' in report and not any(name in report.lower() for name in ('hiddenname', 'somebody', 'somewhere')), f'the report says {report[:800]}')
     require(fingerprint(args.client) == before, "the player's folder changed")
     logs = list((args.work / 'logs').glob('*_d3d9.log'))
     require(logs and 'DXVK: v1.10.3' in logs[0].read_text(errors='replace'), 'Direct3D did not go through the app\'s layer')
@@ -271,7 +279,7 @@ class Visit:
         self.known = self.world().get('login')
         self.scene, self.scene_at, self.scenes = None, time.monotonic(), 0
         say(visit=title, options=list(extra), environment=environment or {})
-        self.client = Client(args, intent['username'], extra, environment, f'wine-{title.replace(" ", "-")}.log')
+        self.client = Client(args, intent['username'], extra, environment, f'wine-{title.replace(" ", "-")}.log', self.world().get('realm', ''))
 
     def mark(self, name: str, **more) -> None:
         if name not in self.marks:
@@ -338,7 +346,10 @@ class Visit:
         if not self.until(self.accepted, act, 25, 95, 1200): return False
         self.mark('password-accepted')
 
-        def realm(number): self.picture('realms'); self.screen.display.press(RETURN)
+        def realm(number):
+            # The app names the server's realm; should the client ask all the same, its first row and Okay are where they always are.
+            self.picture('realms')
+            if number > 1: self.screen.display.click(430, 180); time.sleep(3); self.screen.display.click(747, 569); time.sleep(3); self.picture('realm-chosen')
         if not self.until(lambda: self.world().get('sessionOnline') is True, realm, 40, 45, 600): return False
         self.mark('realm-entered'); return True
 

@@ -218,7 +218,7 @@ class Device:
                     event = json.loads(line)
                     require(event['event'] != 'failed', f"{event.get('detail')}\n{event.get('log', '')[-2000:]}")
                     if event['event'] == 'ready': break
-                before = self.character_row(); say(serving=before)
+                before = self.character_row(); say(serving=before, realm=event.get('realmName'))
                 deadline = time.monotonic() + seconds
                 while time.monotonic() < deadline and not (shared / 'stop').exists():
                     require(servers.poll() is None, 'the servers ended while the client played')
@@ -230,7 +230,7 @@ class Device:
                     for key, value in now.items():
                         if value != seen.get(key + 'Now', False): seen[key + 'Now'] = value; say(client=key, now=value)
                         if value and not seen[key]: seen[key] = True; say(reached=key)
-                    now |= dict(login=account[1], position=[character[axis] for axis in 'xyz'])
+                    now |= dict(login=account[1], position=[character[axis] for axis in 'xyz'], realm=event.get('realmName', ''))
                     (shared / 'world.new').write_text(json.dumps(now)); os.replace(shared / 'world.new', shared / 'world.json')
                     (shared / 'ready').write_text('ready')
                     time.sleep(2)

@@ -82,6 +82,43 @@ class WindowsClientTests(unittest.TestCase):
         self.assertEqual(text.count('realmList'), 1); self.assertIn('SET realmList "127.0.0.1"', text)
         self.assertIn('SET gxResolution "1280x720"', text); self.assertNotIn('1920x1080', text); self.assertIn('SET maxFPS "60"', text)
 
+    def test_the_servers_realm_is_chosen_and_follows_its_name(self):
+        view, _ = self.view()
+        for name in ('AzerothCore', 'From the Ashes', 'Пепел'):
+            client.configure(view.state, account='EST0123456789ABCD', locale='enUS', screen='1280x720', frame_cap=0, realm=name)
+            text = (view.state / 'WTF/Config.wtf').read_text(encoding='utf-8')
+            self.assertEqual([line for line in text.splitlines() if 'realmName' in line], [f'SET realmName "{name}"'])
+        client.configure(view.state, account='', locale='enUS', screen='1280x720', frame_cap=0)  # an unknown name changes nothing
+        self.assertIn('SET realmName "Пепел"', (view.state / 'WTF/Config.wtf').read_text(encoding='utf-8'))
+
+    def test_a_crash_report_says_what_happened_and_not_who_played(self):
+        view, _ = self.view(); state, errors = view.state, view.state / 'Errors'
+        (errors / 'notes.txt').write_text('nothing critical'); (errors / 'old Crash.txt').write_text('x\n' + client.CRITICAL)
+        earlier = client.crash_reports(state)
+        self.assertEqual(set(earlier), {'old Crash.txt'})
+        report = ('World of WarCraft (build 12340)\r\n\r\nExe:      Z:\\work\\view\\Wow.exe\r\nUser:     somebody\r\nComputer: THOR\r\n\r\n' + client.CRITICAL + ':\r\n\r\n'
+                  'ERROR #132 (0x85100084) Fatal Exception\r\nProgram:\tZ:\\work\\view\\Wow.exe\r\nException:\t0xC000001D (ILLEGAL_INSTRUCTION) at 0023:02EE4360\r\n'
+                  'Realm: Ashes [127.0.0.1:8085]\r\nLocal Zone: Northshire\r\nLocal Player: Zaphod, 0000000000000001, (1,2,3)\r\nSET accountName "EST0123456789ABCD"\r\n'
+                  'SET realmName "Ashes"\r\nSET gxApi "D3D9"\r\nEAX=878A62A9  zaphod\r\n')
+        (errors / '2026-12-22 16.07.19 Crash.txt').write_text(report, newline='')
+        self.assertEqual(set(client.crash_reports(state, earlier)), {'2026-12-22 16.07.19 Crash.txt'})
+        self.assertEqual(client.crash_reason(report), 'ERROR #132 (0x85100084) Fatal Exception, 0xC000001D (ILLEGAL_INSTRUCTION) at 0023:02EE4360')
+        self.assertEqual(client.crash_reason('ERROR #134 (0x85100086) Fatal Condition\r\nProgram:\tZ:\\work\\view\\Wow.exe\r\n\r\nFailed to open archive patch-3.MPQ.\r\n\r\nWoWBuild: 12340'),
+                         'ERROR #134 (0x85100086) Fatal Condition, Failed to open archive patch-3.MPQ.')
+        self.assertEqual(client.crash_reason('ERROR #1 x\r\nProgram:\tWow.exe\r\n\r\nWoWBuild: 12340'), 'ERROR #1 x')
+        self.assertEqual(client.crash_reason('anything'), 'no reason given')
+        (state / 'Logs/connection.log').write_text('12/22 GRUNT: state: LOGIN_STATE_AUTHENTICATED est0123456789abcd\r\n'); (state / 'Logs/gx.log').write_text('x' * 20000)
+        (self.work / 'logs').mkdir()
+        client.write_report(self.work, state, 'EST0123456789ABCD', '2026-12-22 16.07.19 Crash.txt')
+        text = (self.work / 'logs' / client.REPORT).read_text(encoding='utf-8')
+        for part in ('== crash', 'ILLEGAL_INSTRUCTION', 'Local Zone: Northshire', 'SET gxApi "D3D9"', 'EAX=878A62A9', '== connection', 'LOGIN_STATE_AUTHENTICATED', '== picture'):
+            self.assertIn(part, text)
+        for part in ('zaphod', 'somebody', 'thor', 'est0123456789abcd', 'ashes', 'old crash'):
+            self.assertNotIn(part, text.lower())
+        self.assertLess(len(text), 8000)
+        client.write_report(self.work, state, '', '')  # nothing crashed: only the client's own logs
+        self.assertNotIn('== crash', (self.work / 'logs' / client.REPORT).read_text(encoding='utf-8'))
+
     def test_only_a_32_bit_windows_program_starts_and_only_the_confirmed_one(self):
         self.assertEqual(client.executable_kind(self.folder / 'Wow.exe'), 'x86')
         (self.folder / 'Wow.exe').write_bytes(program(0xAA64))

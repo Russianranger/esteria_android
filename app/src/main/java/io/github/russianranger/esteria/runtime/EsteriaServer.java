@@ -441,6 +441,7 @@ public final class EsteriaServer {
         /** The last words of the server that ended, from its own log; "" when the helper gave none. */
         private volatile String lastWords = "";
         private volatile String detail = "";
+        private volatile String realmName = "";
         private long consumed;
         Session(OwnedProcess process, Path logs) { this.process = process; this.logs = logs; }
         public boolean isAlive() { return process.isAlive(); }
@@ -448,6 +449,8 @@ public final class EsteriaServer {
         public boolean isReady() { return ready && process.isAlive(); }
         /** True once both servers had been ready, whatever came after. */
         boolean wasReady() { return ready; }
+        /** What the server calls its realm, once it is ready. */
+        String realmName() { return realmName; }
         public String failure() { return failure; }
         /** Why the servers ended or did not start, when their last words name it; null otherwise. */
         public FailureCauses.Cause cause() { return failure == null ? null : FailureCauses.server(failure + "\n" + lastWords); }
@@ -476,7 +479,7 @@ public final class EsteriaServer {
         public synchronized void poll(RuntimeWork.Progress progress) throws IOException {
             for (JSONObject event : events(logs.resolve("logs/stdout.log"))) {
                 String kind = event.optString("event");
-                if (kind.equals("ready")) ready = true;
+                if (kind.equals("ready")) { realmName = event.optString("realmName"); ready = true; }
                 else if (kind.equals("done")) done = event.optJSONObject("result");
                 else if (kind.equals("failed")) {
                     lastWords = event.optString("log"); detail = event.optString("detail").trim();

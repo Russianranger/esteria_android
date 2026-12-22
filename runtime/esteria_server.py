@@ -1238,8 +1238,8 @@ class Server:
         return code
 
 
-def ready_realm(state: Path) -> str:
-    """The app's realm as both servers need it to start; returns what had to be done.
+def ready_realm(state: Path) -> tuple[str, str]:
+    """The app's realm as both servers need it to start; returns what had to be done and the realm's name.
 
     A world server marks its realm as not ready while it starts. One that is ended just then, as Android does when
     memory runs short, leaves the mark; the authserver marks every realm offline as well, finds none it may offer and
@@ -1249,7 +1249,8 @@ def ready_realm(state: Path) -> str:
         if connection.query('SELECT COUNT(*) FROM `acore_auth`.`realmlist` WHERE `id`=1 AND `flag` & 1') != ['0']:
             connection.query('UPDATE `acore_auth`.`realmlist` SET `flag`=`flag` & ~1 WHERE `id`=1')
             operation += '-and-ready'
-    return operation
+        name = connection.query('SELECT `name` FROM `acore_auth`.`realmlist` WHERE `id`=1')
+    return operation, name[0] if name else ''
 
 
 def run_servers(state: Path, data: Path, timeout: float, selection, world_generation: str | None = None,
@@ -1277,7 +1278,8 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
     # Names only, never values: the support bundle keeps this log.
     emit(event='phase', phase='world-settings', applied=len(applied), keys=applied[:world_settings.MAX_REPORTED],
          refused=refused[:world_settings.MAX_REPORTED])
-    emit(event='phase', phase='realm', detail=ready_realm(state))
+    operation, realm_name = ready_realm(state)
+    emit(event='phase', phase='realm', detail=operation)
     servers = []
     selector = selectors.DefaultSelector(); selector.register(sys.stdin, selectors.EVENT_READ)
     outcome, unsaved = 1, []
@@ -1303,7 +1305,7 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
         # The servers run on this database, so the copy from before its last update is no longer needed.
         if backup.guard_discard(state):
             emit(event='phase', phase='undo-copy-removed')
-        emit(event='ready', serverRevision=revision, worldGeneration=world['generation'], worldSettingsApplied=len(applied))
+        emit(event='ready', serverRevision=revision, worldGeneration=world['generation'], worldSettingsApplied=len(applied), realmName=realm_name)
         while all(server.alive() for server in servers):
             if selector.select(1.0):
                 line = sys.stdin.readline()

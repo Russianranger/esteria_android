@@ -156,11 +156,26 @@ public final class WindowsClientFolder {
         return String.join(", ", shown) + (names.size() > shown.size() ? " and " + (names.size() - shown.size()) + " more" : "");
     }
 
-    /** The runner's arguments for this client; {@code account} is the name to fill in, never a password. */
-    public List<String> arguments(String digest, String account, String locale, String screen, int frameCap, String addOnsRoot, List<String> addOns) {
+    /**
+     * A realm's name as the runner takes it, "" for one it would not: 64 letters, digits, spaces and signs at
+     * most, without the two signs that mean something in the client's settings. Without a name a client that
+     * already has a character shows its realm list, with this one realm in it.
+     */
+    public static String realmName(String name) {
+        if (name == null || name.isEmpty() || name.length() > 64) return "";
+        for (int index = 0; index < name.length(); index++) {
+            char sign = name.charAt(index);
+            if (!Character.isLetterOrDigit(sign) && (sign < ' ' || sign > '~' || sign == '"' || sign == '\\')) return "";
+        }
+        return name;
+    }
+
+    /** The runner's arguments for this client; {@code account} and {@code realm} are the names to fill in, never a password. */
+    public List<String> arguments(String digest, String account, String realm, String locale, String screen, int frameCap, String addOnsRoot, List<String> addOns) {
         List<String> result = new ArrayList<>(List.of("--client", GUEST_FOLDER, "--executable", name(), "--executable-sha256", digest,
             "--work", GUEST_WORK, "--layers", GUEST_LAYERS, "--locale", locale, "--screen", screen, "--frame-cap", Integer.toString(frameCap)));
         if (account != null && !account.isEmpty()) Collections.addAll(result, "--account", account);
+        if (!realmName(realm).isEmpty()) result.add("--realm-name=" + realmName(realm));
         if (addOnsRoot != null) { Collections.addAll(result, "--addons", addOnsRoot); for (String name : addOns) Collections.addAll(result, "--addon", name); }
         return result;
     }

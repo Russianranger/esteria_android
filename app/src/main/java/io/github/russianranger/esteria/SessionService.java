@@ -2335,7 +2335,10 @@ public final class SessionService extends Service {
             finally{
                 rememberEsteriaLogs(null);
                 String why=owner.windowsClientFailure();
-                if(!why.isEmpty()){log("Windows client ended early: "+why);status="The server's own client ended early: "+why;}
+                if(!why.isEmpty()) {
+                    log("Windows client ended early: "+why);
+                    status="The server's own client ended early: "+why+(why.startsWith("it crashed")?". Its own report is in the support bundle (Tools)":"");
+                }
             }
             return;
         }

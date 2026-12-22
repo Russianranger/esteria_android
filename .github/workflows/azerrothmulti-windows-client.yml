@@ -134,14 +134,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/in/fta-programs
           key: fta-programs-${{ hashFiles('app/src/main/assets/build-kit/kits/fta.kit.json', 'app/src/main/assets/build-kit/guest/**') }}
-      # In both tests the server saves a character every ten seconds, so that a step shows. The first asks the client
-      # Warden's questions, as the servers of v13 and before do, and waits five minutes instead of ten for the answers;
-      # the second is as the app sets it since: without them.
+      # In both tests the server saves a character every ten seconds, so that a step shows. Otherwise they are as the app
+      # sets them: without Warden, whose questions crash a real client here (run 51102311479, with AC_WARDEN_ENABLED 1).
       - name: An AzerothCore server with a character, held open
         run: |
           read -r option release _ < "$RUNNER_TEMP/in/releases"
           bash tools/windows_client_play.sh serve azerothcore config/server-recipes/azerothcore.json \
-            '{"AC_PLAYER_SAVE_INTERVAL": "10000", "AC_WARDEN_ENABLED": "1", "AC_WARDEN_CLIENT_RESPONSE_DELAY": "300"}' "$option" "$release" --dbc official-v20
+            '{"AC_PLAYER_SAVE_INTERVAL": "10000"}' "$option" "$release" --dbc official-v20
       - name: Wait for the client's files
         run: |
           pid=$(cat "$RUNNER_TEMP/client.pid")

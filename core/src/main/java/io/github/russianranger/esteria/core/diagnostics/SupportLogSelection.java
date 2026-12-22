@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
  * credentials, configuration or arbitrary caller-selected filesystem paths.
  * Revalidate immediately before export; metadata is not a future-open lease. */
 public final class SupportLogSelection {
-    // 28 stock roles and 6 Esteria roles can be selected at once (a selection outlives a profile switch).
+    // 28 stock roles, 6 Esteria roles and a Windows client's 2 can be selected at once (a selection outlives a profile switch).
     public static final int MAX_NAMES=40,MAX_ENCODED_BYTES=64*1024,MAX_RELATIVE_PATH=1024;
     private static final String HEADER="Esteria owned support logs v1";
     private static final String PREFERENCE_HEADER="Esteria owned support logs b64 v2:";
@@ -34,6 +34,8 @@ public final class SupportLogSelection {
     // The Esteria servers' run helper during a game session (its JSON events: phases, applied settings, readiness).
     private static final Pattern GAME_ESTERIA=Pattern.compile("game\\.server\\.esteria\\.(stdout|stderr)\\.log");
     private static final Pattern ESTERIA_SERVER=Pattern.compile("esteria\\.(authserver|worldserver)\\.log");
+    // A server's own Windows client: Direct3D's log, named after the program, and the runner's report of a crash and the client's logs.
+    private static final Pattern WINDOWS_CLIENT=Pattern.compile("game\\.windowsClient\\.(d3d9|report)\\.log");
     private SupportLogSelection(){ }
     /** Single-line transport avoids Android XML indentation on newline-terminated strings. */
     public static String encodePreference(Path canonicalAppRoot,Map<String,Path> fixedOwnedLogPaths)throws IOException {
@@ -172,6 +174,8 @@ public final class SupportLogSelection {
         if(expected==null&&(match=ESTERIA_HELPER.matcher(name)).matches())expected="state/esteria-operations/"+OP+"/logs/"+match.group(1)+"\\.log";
         if(expected==null&&(match=GAME_ESTERIA.matcher(name)).matches())expected="state/esteria-operations/"+OP+"/logs/"+match.group(1)+"\\.log";
         if(expected==null&&(match=ESTERIA_SERVER.matcher(name)).matches())expected="state/server-work/state/logs/servers/"+match.group(1)+"\\.console\\.log";
+        if(expected==null&&(match=WINDOWS_CLIENT.matcher(name)).matches())
+            expected="state/client-work/windows-client/logs/"+(match.group(1).equals("d3d9")?"[A-Za-z0-9_.-]{1,64}_d3d9":"client-report")+"\\.log";
         if(expected==null||!relative.matches(expected))throw new IOException("Unsupported owned diagnostic role or path");
         Path path=root.resolve(relative);
         if(!path.normalize().equals(path)||!path.startsWith(root))throw new IOException("Diagnostic selection escapes private storage");

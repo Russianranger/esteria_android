@@ -52,8 +52,13 @@ public final class WindowsClientFolderTests {
         Files.write(folder.resolve("Wow.exe"), new byte[100]);
         refused(() -> WindowsClientFolder.inspect(folder, null), "not a Windows program");
 
-        List<String> arguments = client.arguments(digest, "EST0123456789ABCD", "enUS", "1280x720", 30, "/esteria-addons", List.of("ConsolePort"));
-        check(arguments.contains(digest) && arguments.contains("ConsolePort") && !arguments.toString().contains(root.toString()), "the runner's arguments");
+        List<String> arguments = client.arguments(digest, "EST0123456789ABCD", "From the Ashes", "enUS", "1280x720", 30, "/esteria-addons", List.of("ConsolePort"));
+        check(arguments.contains(digest) && arguments.contains("ConsolePort") && arguments.contains("--realm-name=From the Ashes") && !arguments.toString().contains(root.toString()),
+            "the runner's arguments");
+        // The server names its realm as it likes; a name the settings cannot hold is left out, and the player chooses the realm.
+        for (String name : new String[]{"AzerothCore", "-x-", "Dunkler Turm (PvE) #1", "\u041f\u0435\u043f\u0435\u043b"}) check(WindowsClientFolder.realmName(name).equals(name), "a realm called " + name);
+        for (String name : new String[]{null, "", "a\"b", "a\\b", "a\nb", "\ud83d\udd25", "x".repeat(65)})
+            check(WindowsClientFolder.realmName(name).isEmpty() && !client.arguments(digest, "", name, "enUS", "1280x720", 0, null, List.of()).toString().contains("realm"), "a realm's name was taken");
 
         // The folder is mounted whole, and only as that.
         ProotLaunch.Mount mount = ProotLaunch.Mount.clientFolder(folder);

@@ -161,6 +161,9 @@ public final class SupportLogSelectionTests {
                 logs.put("game.server.esteria."+stream+".log",root.resolve("state/esteria-operations/"+OP+"/logs/"+stream+".log"));
             }
             for(String server:List.of("authserver","worldserver"))logs.put("esteria."+server+".log",root.resolve("state/server-work/state/logs/servers/"+server+".console.log"));
+            // A server's own Windows client: Direct3D's log is named after the program, the runner's report is not.
+            logs.put("game.windowsClient.d3d9.log",root.resolve("state/client-work/windows-client/logs/Wow_d3d9.log"));
+            logs.put("game.windowsClient.report.log",root.resolve("state/client-work/windows-client/logs/client-report.log"));
             check(SupportLogSelection.decode(root,SupportLogSelection.encode(root,logs)).equals(logs),"Esteria roles round-trip");
             Map<String,Path> wrong=new LinkedHashMap<>();
             wrong.put("game.server.esteria.stdout",root.resolve("state/esteria-operations/"+OP+"/logs/stdout.log"));
@@ -169,6 +172,11 @@ public final class SupportLogSelectionTests {
             SupportLogSelection.Recovery recovery=SupportLogSelection.recover(root,wrong);
             check(recovery.rejected==2&&recovery.logs.keySet().equals(java.util.Set.of("game.server.esteria.stdout.log")),
                 "A role without .log or at another path is refused; the run helper's own log is kept");
+            // Nothing else beside a Windows client's logs: not its settings, its saved accounts or the crash report as the client wrote it.
+            for(String place:List.of("state/WTF/Config.wtf","state/Errors/report.txt","logs/other.log","state/Logs/client-report.log")) {
+                recovery=SupportLogSelection.recover(root,Map.of("game.windowsClient.report.log",root.resolve("state/client-work/windows-client/"+place)));
+                check(recovery.rejected==1&&recovery.logs.isEmpty(),"The Windows client's "+place+" is refused");
+            }
         }finally{remove(root);}
     }
     public static void main(String[] arguments)throws Exception {

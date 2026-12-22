@@ -10,8 +10,10 @@ which is installed into a Wine prefix used for nothing else; both are set up onc
 marker, and an interrupted setup starts over, because the prefix holds nothing of the player's.
 
 The client, its libraries and its helper programs run exactly as they are in the folder. The player
-logs in: the account name is filled in, the password is typed through the app's keyboard input. This
-program never receives it.
+logs in: the account name is filled in and the server's one realm chosen, the password is typed through
+the app's keyboard input. This program never receives it. A client that writes a crash report is over,
+whatever windows it still shows: it is ended, and the report's facts, without names, go into
+logs/client-report.log with what the client wrote about its connection, picture and sound.
 
 One JSON object per line on stdout; Wine's own messages go to stderr.
 """
@@ -41,6 +43,12 @@ REALM_LIST = 'set realmlist 127.0.0.1\r\n'
 SETTINGS_FILE = re.compile(r'.*\.(ini|cfg|conf|json|xml|yaml|yml|toml|txt)', re.I)
 MAX_ENTRIES, MAX_SETTINGS_FILE = 8192, 1 << 20
 SMALL_TREE_FILES, SMALL_TREE_BYTES = 500, 32 << 20
+REPORT = 'client-report.log'
+CLIENT_LOGS = (('connection', 'connection.log', 6000), ('picture', 'gx.log', 6000), ('sound', 'SESound.log', 4000))
+CRITICAL = 'This application has encountered a critical error'
+# Lines of a crash report that say who plays, and where on which machine.
+PERSONAL = re.compile(r'\s*(?:SET\s+(?:accountName|accountList|realmName)\b|(?:User|Computer|Realm|Account|Character|Local Player|Player|Target|Pet|Guild|'
+                      r'Current Object)\b[^:]*:)', re.I)
 VIEW_RECORD = '.azm-view.json'
 PREFIX_MARKER = '.azm-windows-prefix.json'
 OVERRIDES = 'winemenubuilder,mshtml,mscoree=;winepulse.drv=;d3d9=n,b'
@@ -216,7 +224,7 @@ class View:
 
 # ---------------------------------------------------------------- settings
 
-def configure(state: Path, *, account: str, locale: str, screen: str, frame_cap: int) -> None:
+def configure(state: Path, *, account: str, locale: str, screen: str, frame_cap: int, realm: str = '') -> None:
     """Config.wtf: what this device needs is set at every start; every other setting is the player's."""
     path = state / 'WTF/Config.wtf'
     lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path.is_file() else []
@@ -225,6 +233,9 @@ def configure(state: Path, *, account: str, locale: str, screen: str, frame_cap:
                'readTOS': '1', 'readEULA': '1', 'readTerminationWithoutNotice': '1'}
     if account:
         managed['accountName'] = account
+    if realm:
+        # Without the name of a realm a client asks for one, in a list of one, before it shows the characters.
+        managed['realmName'] = realm
     if frame_cap:
         managed |= {'maxFPS': str(frame_cap), 'maxFPSBk': str(frame_cap)}
     if first:
@@ -296,6 +307,56 @@ def prepare_prefix(prefix: Path, layers: Path, environment: dict) -> dict:
     return dict(operation='created', seconds=round(time.monotonic() - began, 1))
 
 
+# ---------------------------------------------------------------- what a client says about its end
+
+def crash_reports(state: Path, known=()) -> dict[str, int]:
+    """The client's crash reports by name, with their size; those already known are not read again."""
+    found = {}
+    for path in (state / 'Errors').glob('*.txt'):
+        if path.name in known:
+            continue
+        try:
+            with path.open(encoding='utf-8', errors='replace') as stream:
+                if CRITICAL in stream.read(4096):
+                    found[path.name] = path.stat().st_size
+        except OSError:
+            continue
+    return found
+
+
+def crash_reason(text: str) -> str:
+    """The report's own two lines: which error, and what happened where or what the client could not do."""
+    error = re.search(r'^\s*(ERROR #\d+ [^\r\n]{0,80})', text, re.M)
+    what = re.search(r'^\s*Exception:\s*([^\r\n]{1,120})', text, re.M) or re.search(r'^\s*Program:[^\n]*\n\s*(?!WoWBuild|Settings)(\w[^\r\n]{1,120})', text, re.M)
+    return ', '.join(' '.join(found[1].split()) for found in (error, what) if found) or 'no reason given'
+
+
+def without_names(text: str, account: str) -> str:
+    """A crash report's facts: no line that names the player, and the names it gave taken out of the others."""
+    names = [found[1] for found in re.finditer(r'^\s*(?:Local )?Player:\s*([^\s,]+)', text, re.M | re.I)] + ([account] if account else [])
+    for name in names:
+        text = re.sub(re.escape(name), '[name]', text, flags=re.I)
+    return '\n'.join(line for line in text.splitlines() if not PERSONAL.match(line))
+
+
+def shortened(path: Path, limit: int) -> str:
+    text = path.read_text(encoding='utf-8', errors='replace').replace('\r', '')
+    return text if len(text) <= limit else text[:limit // 2] + '\n[...]\n' + text[-limit // 2:]
+
+
+def write_report(work: Path, state: Path, account: str, crash: str) -> None:
+    """One small file for a support bundle: the crash of this start, if there was one, and what the client and Direct3D logged."""
+    parts = []
+    if crash:
+        parts.append('== crash\n' + without_names((state / 'Errors' / crash).read_text(encoding='utf-8', errors='replace')[:200000], account)[:30000])
+    layer = max((work / 'logs').glob('*_d3d9.log'), key=lambda path: path.stat().st_mtime, default=None)
+    for title, path, limit in [(title, state / 'Logs' / name, limit) for title, name, limit in CLIENT_LOGS] + [('direct3d', layer, 6000)]:
+        if path is not None and path.is_file():
+            parts.append(f'== {title}\n' + shortened(path, limit))
+    text = '\n'.join(parts) + '\n'
+    (work / 'logs' / REPORT).write_text(re.sub(re.escape(account), '[name]', text, flags=re.I) if account else text, encoding='utf-8')
+
+
 # ---------------------------------------------------------------- the client
 
 def windows_path(path: Path) -> str:
@@ -326,11 +387,14 @@ def run(arguments) -> int:
     began = time.monotonic()
     view = View(client, work, arguments.addons, arguments.addon)
     emit(event='phase', phase='windows-view', seconds=round(time.monotonic() - began, 1), **view.prepare())
-    configure(view.state, account=arguments.account, locale=arguments.locale, screen=arguments.screen, frame_cap=arguments.frame_cap)
+    configure(view.state, account=arguments.account, locale=arguments.locale, screen=arguments.screen, frame_cap=arguments.frame_cap,
+              realm=arguments.realm_name)
     environment = client_environment(work)
     emit(event='phase', phase='windows-prefix-ready', **prepare_prefix(work / 'prefix', arguments.layers, environment))
     if arguments.prepare_only:
         return 0
+    (work / 'logs' / REPORT).unlink(missing_ok=True)
+    earlier = crash_reports(view.state)
     process = subprocess.Popen([str(WINE), windows_path(view.root / executable.name), *arguments.argument], cwd=view.root, env=environment,
                                stdin=subprocess.DEVNULL, stdout=sys.stderr)
     stopping = [False]
@@ -340,9 +404,17 @@ def run(arguments) -> int:
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, stop)
     emit(event='phase', phase='windows-client-started', executable=executable.name)
-    started = time.monotonic()
+    started, looked, crash, size = time.monotonic(), time.monotonic(), '', -1
     while process.poll() is None and not stopping[0]:
         time.sleep(0.2)
+        if time.monotonic() - looked < 2:
+            continue
+        looked = time.monotonic(); new = crash_reports(view.state, earlier)
+        if new:
+            # Written completely before the client's windows about it come up; the same size twice says so.
+            if crash in new and new[crash] == size:
+                break
+            crash = max(new); size = new[crash]
     if process.poll() is None:
         stop_server(environment)
         try:
@@ -352,7 +424,16 @@ def run(arguments) -> int:
     # Helper programs the client started end with it; Wine's own processes follow.
     if not wait_for_server(environment, 8):
         stop_server(environment)
-    emit(event='phase', phase='windows-client-exited', exitCode=process.returncode, stopped=stopping[0], seconds=round(time.monotonic() - started))
+    crash = max(crash_reports(view.state, earlier), default='')
+    try:
+        write_report(work, view.state, arguments.account, crash)
+    except OSError as error:
+        print(f'the client\'s report was not written: {error}', file=sys.stderr)
+    emit(event='phase', phase='windows-client-exited', exitCode=process.returncode, stopped=stopping[0], crashed=bool(crash), seconds=round(time.monotonic() - started))
+    if crash:
+        text = (view.state / 'Errors' / crash).read_text(encoding='utf-8', errors='replace')[:20000]
+        emit(event='failed', reason='client-crashed', detail=f'it crashed ({crash_reason(text)})')
+        return 1
     return 0 if process.returncode == 0 else 143 if stopping[0] else 1
 
 
@@ -362,12 +443,14 @@ def main() -> int:
     parser.add_argument('--executable', default='Wow.exe'); parser.add_argument('--executable-sha256', default='')
     parser.add_argument('--work', type=Path, required=True); parser.add_argument('--layers', type=Path, required=True)
     parser.add_argument('--addons', type=Path); parser.add_argument('--addon', action='append', default=[])
-    parser.add_argument('--account', default=''); parser.add_argument('--locale', default='enUS', choices=LOCALES)
+    parser.add_argument('--account', default=''); parser.add_argument('--realm-name', default='', help="the server's one realm")
+    parser.add_argument('--locale', default='enUS', choices=LOCALES)
     parser.add_argument('--screen', default='1280x720'); parser.add_argument('--frame-cap', type=int, default=0)
     parser.add_argument('--argument', action='append', default=[]); parser.add_argument('--prepare-only', action='store_true')
     arguments = parser.parse_args()
     try:
-        require(re.fullmatch('[A-Za-z0-9]{0,32}', arguments.account) and re.fullmatch(r'[0-9]{3,5}x[0-9]{3,5}', arguments.screen) and
+        require(re.fullmatch('[A-Za-z0-9]{0,32}', arguments.account) and len(arguments.realm_name) <= 64 and arguments.realm_name.isprintable() and
+                not set(arguments.realm_name) & set('"\\\\') and re.fullmatch(r'[0-9]{3,5}x[0-9]{3,5}', arguments.screen) and
                 0 <= arguments.frame_cap <= 1000 and re.fullmatch(r'[A-Za-z0-9_.()\- ]{1,64}\.exe', arguments.executable, re.I) and
                 all(re.fullmatch('[A-Za-z0-9_]{1,64}', name) for name in arguments.addon), 'invalid launch options')
         return run(arguments)

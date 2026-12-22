@@ -307,9 +307,14 @@ public final class GameSession {
             EsteriaServer.Session esteriaServer=esteriaServers;
             if(esteriaServer!=null)esteriaServer.diagnosticLogs().forEach((name,path)->result.put("game.server.esteria."+name+".log",path));
             if(display!=null)display.diagnosticLogs().forEach((name,path)->result.put("game.presentation."+name,path));
-            // The Direct3D layer's own log: the device, its features and the client's display modes.
-            if(esteria!=null&&esteria.windows!=null)
-                result.put("game.windowsClient.d3d9.log",leases.client.work.resolve("windows-client/logs/"+esteria.windows.client.name().replaceFirst("(?i)\\.exe$","")+"_d3d9.log"));
+            // The Direct3D layer's own log (the device, its features and the client's display modes), which is named after
+            // the program, and the runner's report at the end: what the client said about a crash, its connection and its sound.
+            if(esteria!=null&&esteria.windows!=null) {
+                java.nio.file.Path logs=leases.client.work.resolve("windows-client/logs");
+                String program=esteria.windows.client.name().replaceFirst("(?i)\\.exe$","");
+                if(program.matches("[A-Za-z0-9_.-]{1,64}"))result.put("game.windowsClient.d3d9.log",logs.resolve(program+"_d3d9.log"));
+                result.put("game.windowsClient.report.log",logs.resolve("client-report.log"));
+            }
             return java.util.Collections.unmodifiableMap(result);
         }
         /** Observed native wrapper groups only. PRoot guest tracees can detach;
@@ -407,7 +412,7 @@ public final class GameSession {
             try(OwnedLogin login=ownedLogin(database.instanceUuid())){account=new String(login.username);}
             check(stop);esteria.requireUnchanged(root);
             consolePort=esteria.addOns!=null;
-            process=presentation.startWindowsClient(esteria.windows,turnip,account);
+            process=presentation.startWindowsClient(esteria.windows,turnip,account,esteriaServers.realmName());
             state=State.CLIENT_STARTED;updates.update("client-started-not-gameplay-qualified","",0,-1);
             monitor=new Thread(this::monitor,"esteria-game-session-owner");monitor.setDaemon(true);monitor.start();
         }
@@ -415,6 +420,15 @@ public final class GameSession {
         public boolean windowsClient(){return esteria!=null&&esteria.windows!=null;}
         /** Why a Windows client ended early, in its runner's words; empty otherwise. */
         public String windowsClientFailure(){ClientPresentationSession display=presentation;return !windowsClient()||display==null?"":display.windowsClientFailure();}
+        /**
+         * Esc, by the player's own tap: it ends the films a Windows client plays at its first start. A controller set up
+         * for ConsolePort, which works only in the world, has no button for it there.
+         */
+        public void skipFilm()throws IOException {
+            background();
+            if(!windowsClient()||state!=State.CLIENT_STARTED||!isClientAlive())throw new IOException("The game's own client is not running");
+            presentation.input().keySequence(new int[]{0xff1b,0xff1b},new boolean[]{true,false});
+        }
         /**
          * The player's request on a Windows client's login screen: types this profile's password and Enter into the
          * field that has the cursor (the account name is already filled in). The password goes only to the private display.
