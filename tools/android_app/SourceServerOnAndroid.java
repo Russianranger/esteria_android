@@ -109,7 +109,8 @@ public final class SourceServerOnAndroid {
         KitManifest kit = versions.makeKit(named, repository, commit, RecipeServerOnAndroid::progress, GO);
         InstalledApp.say("kit made " + kit.label + " in " + (System.nanoTime() - began) / 1_000_000_000L + " s, layout " + kit.sourceFacts + ", missing " + kit.missingDownloads);
         int[] shown = {-1};
-        ServerBuild.setMaxWorkers(context, ServerBuild.cores());
+        // Written at once: the thread a deferred write uses asks for a priority a process outside Android's own may not have.
+        context.getSharedPreferences(ServerBuild.PREFERENCES, Context.MODE_PRIVATE).edit().putInt(ServerBuild.MAX_WORKERS, ServerBuild.cores()).commit();
         ServerBuild.Result result = ServerBuild.run(context, root, kit, (phase, line, done, total) -> {
             int percent = BuildStatus.CURRENT.percent();
             if (percent / 10 != shown[0]) { shown[0] = percent / 10; InstalledApp.say("build " + BuildStatus.CURRENT.step + " " + percent + "% " + BuildStatus.CURRENT.workers); }
