@@ -100,26 +100,24 @@ public final class WindowsClientOnAndroid {
 
     /** A small 32-bit console program in the prepared prefix, to tell the translator's own trouble from a client's. */
     private static void probes(Context context, Path root, RuntimeSetup wine, Path program) throws Exception {
-        String[][] variants = {
-            {"as the app runs it", "WINEDEBUG=+seh"},
-            {"PE files mapped", "WINEDEBUG=+seh", "WINE_ANDROID_PRIVATE_PE_COPY=0"},
-            {"PRoot tracing every call", "WINEDEBUG=+seh"},
-        };
-        android.content.SharedPreferences settings = context.getSharedPreferences(ProotProcess.RUNTIME_SETTINGS, Context.MODE_PRIVATE);
+        // The translator's first question is the processor's layout, which Wine reads below /sys: the guest had none.
+        String[][] variants = {{"as the app runs it"}, {"with the processor's folder", "-b", "/sys/devices/system/cpu"}, {"with /sys", "-b", "/sys"}};
         try (ClientLaunchSetup.Lease lease = ClientLaunchSetup.claim(root)) {
             Path place = lease.work.resolve("azm-probe");
             if (!Files.isDirectory(place)) Files.createDirectory(place, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
             Files.copy(program, place.resolve("probe.exe"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             for (int index = 0; index < variants.length; index++) {
-                settings.edit().putBoolean(ProotProcess.SECCOMP_ACCELERATION, index != 2).commit();
                 java.util.Map<String, String> environment = new java.util.TreeMap<>(wine.wineEnvironment(new java.util.TreeMap<>(java.util.Map.of(
                     "WINEPREFIX", "/work/windows-client/prefix", "WINEARCH", "win64", "FEX_X87REDUCEDPRECISION", "1", "FEX_DISABLETELEMETRY", "1",
                     "WINEDLLOVERRIDES", "winemenubuilder,mshtml,mscoree=;winepulse.drv=", "WINEESYNC", "0", "WINEFSYNC", "0"))));
-                for (int item = 1; item < variants[index].length; item++) { String[] pair = variants[index][item].split("=", 2); environment.put(pair[0], pair[1]); }
                 Path session = Files.createDirectory(root.resolve("probe-session-" + index), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
                 long began = System.nanoTime();
-                OwnedProcess process = ProotProcess.start(context, wine.installer(), wine.packagePlan(), lease.work, session,
-                    List.of("/opt/wine/bin/wine", "Z:\\work\\azm-probe\\probe.exe"), environment, List.of(), null);
+                OwnedProcess.Specification plan = ProotProcess.prepare(context, wine.installer(), wine.packagePlan(), lease.work, session,
+                    List.of("/opt/wine/bin/wine", "Z:\\work\\azm-probe\\probe.exe"), environment, List.of());
+                java.util.ArrayList<String> arguments = new java.util.ArrayList<>(plan.arguments);
+                arguments.addAll(arguments.indexOf("-w"), List.of(variants[index]).subList(1, variants[index].length));
+                OwnedProcess process = OwnedProcess.start(new NativeProcessBridge(), new OwnedProcess.Specification(plan.executable, arguments,
+                    plan.environment, plan.cwd, plan.stdout, plan.stderr), null);
                 while (process.isAlive() && System.nanoTime() - began < TimeUnit.SECONDS.toNanos(90)) Thread.sleep(200);
                 boolean finished = !process.isAlive();
                 if (!finished) try { process.stop(Duration.ZERO); } catch (IOException forced) { /* It is over either way. */ }
@@ -130,7 +128,6 @@ public final class WindowsClientOnAndroid {
                     if (line < 60 || line >= lines.length - 60) say("probe " + index + " " + line + "/" + lines.length + " " + lines[line]);
             }
         }
-        settings.edit().remove(ProotProcess.SECCOMP_ACCELERATION).commit();
     }
 
     /** One game session without servers: the same presentation owner and client process a game start uses. */
