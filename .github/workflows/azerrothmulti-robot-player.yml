@@ -1,0 +1,150 @@
+name: AzeRRothMulti robot player
+# Plays on the app's servers without a device: the app's own guest helpers, inside the exact server
+# runtime the APK carries, on native ARM64, with the public AzerothCore server data and a scripted
+# 3.3.5a player (tools/server_robot_test.py). Esteria: the previous release, then the update to the
+# pinned one under a played character. From the Ashes: built from its kit with the device's steps, its
+# content unpacked from its stored source. This is not Android (no PRoot, no client, no screen).
+on:
+  workflow_dispatch:
+    inputs:
+      servers:
+        description: Which servers to play on
+        type: choice
+        options: [all, esteria, fta]
+        default: all
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - .github/workflows/azerrothmulti-robot-player.yml
+      - tools/server_robot_test.py
+      - tools/robot_player.py
+      - runtime/esteria_server.py
+      - runtime/server_backup.py
+      - runtime/server_recipe.py
+      - config/server-recipes/**
+      - profiles/esteria/bundle.lock.json
+      - profiles/fta/**
+      - app/src/main/assets/build-kit/kits/fta.kit.json
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azerrothmulti-robot-player-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MYSQL_VERSION: 8.0.46-0ubuntu0.24.04.4
+  RUNTIME_URL: https://github.com/Russianranger/esteria_android/releases/download/deps-server-arm64-b06de55-21a9e8020aac/server-runtime-arm64.tar.gz
+  DATA_URL: https://github.com/wowgaming/client-data/releases/download/v20.0/Data.zip
+  DATA_SHA256: a3d4df635ae6c2c8f08052c32a79e0f806955150ad36b014a823dd08a32a4610
+jobs:
+  esteria:
+    if: github.repository == 'Russianranger/esteria_android' && (github.event_name == 'push' || inputs.servers != 'fta')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: The app's server runtime and the public server data
+        run: bash tools/robot_inputs.sh "$RUNNER_TEMP/in"
+      - name: Both Esteria releases, as the APK carries them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for release in previous current; do
+            lock=profiles/esteria/bundle.lock.json; [ $release = current ] || lock=profiles/esteria/previous-bundle.lock.json
+            python3 tools/acquire_esteria_bundle.py --lock "$lock" --output "$RUNNER_TEMP/bundle-$release" | tee "$RUNNER_TEMP/$release.json"
+            mkdir -p "$RUNNER_TEMP/in/$release/programs" "$RUNNER_TEMP/in/$release/content"
+            tar -xzf "$RUNNER_TEMP/bundle-$release/server-programs-runtime-arm64.tar.gz" -C "$RUNNER_TEMP/in/$release/programs"
+            tar -xzf "$RUNNER_TEMP/bundle-$release/server-content.tar.gz" -C "$RUNNER_TEMP/in/$release/content"
+            rm -r "$RUNNER_TEMP/bundle-$release"
+          done
+          ls "$RUNNER_TEMP/in/current/programs" "$RUNNER_TEMP/in/current/content"
+      - name: Play, update under the character, play again, restore a backup, play again
+        run: |
+          set -euo pipefail
+          mkdir -p out/robot "$RUNNER_TEMP/work" "$RUNNER_TEMP/world"
+          revision() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["serverRevision"])' "$RUNNER_TEMP/$1.json"; }
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/out/robot:/out" \
+            -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/world:/esteria-world" azm-server-runtime \
+            /usr/bin/python3 -B /app/tools/server_robot_test.py --recipe esteria-custom --mysql-version "$MYSQL_VERSION" \
+            --release "programs=/in/previous/programs,content=/in/previous/content,revision=$(revision previous)" \
+            --release "programs=/in/current/programs,content=/in/current/content,revision=$(revision current)" \
+            --data-zip /in/Data.zip --report /out/report.json | tee out/robot-progress.log
+      - name: Result
+        if: always()
+        run: bash tools/robot_result.sh out/robot
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: robot-player-esteria-${{ github.sha }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: warn
+  fta:
+    if: github.repository == 'Russianranger/esteria_android' && (github.event_name == 'push' || inputs.servers != 'esteria')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: The app's server runtime and the public server data
+        run: bash tools/robot_inputs.sh "$RUNNER_TEMP/in"
+      - name: Programs built from this exact kit earlier
+        id: programs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/in/fta-programs
+          key: fta-programs-${{ hashFiles('app/src/main/assets/build-kit/kits/fta.kit.json', 'app/src/main/assets/build-kit/guest/**') }}
+      - name: Build the server from its kit with the device's steps
+        if: steps.programs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/robot_kit_build.py --kit app/src/main/assets/build-kit/kits/fta.kit.json --artifact 17020319195 \
+            --work "$RUNNER_TEMP/build" --programs "$RUNNER_TEMP/in/fta-programs" --logs out/build
+          sudo rm -rf "$RUNNER_TEMP/build"
+      - name: Keep the built programs for later runs
+        if: steps.programs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/in/fta-programs
+          key: ${{ steps.programs.outputs.cache-primary-key }}
+      - name: Its stored source, as the app downloads it, and its content from that
+        run: |
+          set -euo pipefail
+          revision=$(python3 -c 'import json; print(json.load(open("config/server-recipes/fta.json"))["source"]["commit"])')
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/in/fta-source.zip" "https://github.com/Russianranger/fta_server_android/archive/$revision.zip"
+          python3 - "$revision" > "$RUNNER_TEMP/in/fta-recipe.json" <<'PY'
+          import json, sys
+          print(json.dumps(dict(formatVersion=1, scope='azerrothmulti-server-selection', serverRevision=sys.argv[1],
+                                recipe=json.load(open('config/server-recipes/fta.json')))))
+          PY
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in" azm-server-runtime \
+            /usr/bin/python3 -B /app/runtime/esteria_server.py content --recipe /in/fta-recipe.json --source /in/fta-source.zip --output /in/fta-content
+          sudo du -sh "$RUNNER_TEMP/in/fta-content"
+          echo "REVISION=$revision" >> "$GITHUB_ENV"
+      - name: Play on it, with the public 3.3.5a data in place of the server's own
+        run: |
+          set -euo pipefail
+          mkdir -p out/robot "$RUNNER_TEMP/work" "$RUNNER_TEMP/world"
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/out/robot:/out" \
+            -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/world:/esteria-world" azm-server-runtime \
+            /usr/bin/python3 -B /app/tools/server_robot_test.py --recipe fta --mysql-version "$MYSQL_VERSION" \
+            --release "programs=/in/fta-programs,content=/in/fta-content,revision=$REVISION" \
+            --data-zip /in/Data.zip --dbc official-v20 --report /out/report.json | tee out/robot-progress.log
+      - name: Result
+        if: always()
+        run: bash tools/robot_result.sh out/robot
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: robot-player-fta-${{ github.sha }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: warn

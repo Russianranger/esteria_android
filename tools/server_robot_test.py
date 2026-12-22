@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Play on a server recipe from nothing: the app's own helpers, a real database, a scripted player.
+
+Runs inside the app's Ubuntu server runtime (the exact archive the APK carries) on native ARM64. It
+stands in for the Android side only: it issues the same helper command lines, in the same order, that
+EsteriaServer.java issues, and tools/robot_player.py is the player. A scenario is a list of releases
+(programs, content and revision); each one after the first is a server update under the characters of
+the one before.
+
+For every release: database (first setup or update behind the undo copy), world data (composed, or
+refreshed for the new revision), both servers, the player's visit, a clean stop. The player must stand
+where it was left, after a restart and after every update. At the end a backup is made, the character
+is changed, the backup is restored, and the player visits once more.
+
+Prints JSON lines; never credentials.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from runtime import mysql_bootstrap as db, server_recipe as recipes  # noqa: E402
+from tools import robot_player as robot  # noqa: E402
+
+WORK, STATE = Path('/work'), Path('/work/state')
+WORLD = Path('/esteria-world')
+HELPERS = ROOT / 'runtime'
+PYTHON = ['/usr/bin/python3', '-B', '-s', '-E']
+NAME = 'Robotest'
+
+
+def say(**fields):
+    print(json.dumps(fields, sort_keys=True), flush=True)
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def link(name: str, target: Path) -> None:
+    """The app mounts the active release at a fixed path; here that path is a link."""
+    path = Path(name)
+    if path.is_symlink():
+        path.unlink()
+    path.symlink_to(target)
+
+
+class Release:
+    def __init__(self, text: str):
+        fields = dict(part.split('=', 1) for part in text.split(','))
+        self.programs, self.content, self.revision = Path(fields['programs']), Path(fields['content']), fields['revision']
+
+
+class Device:
+    def __init__(self, recipe: str, version: str, arguments):
+        self.recipe, self.version, self.arguments = recipes.repository_recipe(recipe), version, arguments
+        self.release, self.report = None, dict(recipe=recipe, releases=[])
+        for folder in ('mysql-sessions', 'setup-results', 'state'):
+            (WORK / folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+        WORLD.mkdir(mode=0o700, exist_ok=True)
+
+    def install(self, release: Release) -> None:
+        """Installing a server release: mounts and the profile's selection document."""
+        self.release = release
+        link('/esteria-server-programs', release.programs); link('/esteria-server-content', release.content)
+        db.atomic_json(STATE / 'server-recipe.json', dict(formatVersion=1, scope=recipes.SELECTION_SCOPE, serverRevision=release.revision,
+                                                          recipe=self.recipe.document))
+
+    def helper(self, *arguments, timeout: float = 7200, expect: int = 0) -> dict:
+        began = time.monotonic()
+        process = subprocess.Popen(PYTHON + [str(HELPERS / 'esteria_server.py'), *map(str, arguments)], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, text=True)
+        result, failure = None, None
+        for line in process.stdout:
+            event = json.loads(line)
+            if event['event'] == 'done': result = event['result']
+            elif event['event'] == 'failed': failure = event
+            elif event['event'] == 'phase': say(helper=arguments[0], phase=event['phase'], detail=str(event.get('detail', ''))[:200])
+        code = process.wait(timeout=timeout)
+        say(helper=arguments[0], exitCode=code, seconds=round(time.monotonic() - began, 1), failure=failure)
+        require(code == expect, f'{arguments[0]} ended with {code}: {failure}')
+        return result if expect == 0 else failure
+
+    @contextlib.contextmanager
+    def mysql(self):
+        operation = secrets.token_hex(16); session = WORK / 'mysql-sessions' / operation
+        process = subprocess.Popen(PYTHON + [str(HELPERS / 'mysql_service.py'), '--expected-version', self.version, '--operation-id', operation],
+                                   stdin=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 180
+            while not (session / 'ready.json').exists():
+                require(process.poll() is None and time.monotonic() < deadline, 'the database service did not become ready')
+                time.sleep(0.1)
+            yield
+        finally:
+            with contextlib.suppress(BrokenPipeError):
+                process.stdin.write(b'shutdown\n'); process.stdin.close()
+            require(process.wait(timeout=60) == 0, 'the database service did not stop cleanly')
+
+    def prepare_database(self) -> dict:
+        subprocess.run(PYTHON + [str(HELPERS / 'android_database_setup.py'), '--expected-version', self.version, '--operation-id',
+                                 secrets.token_hex(16)], check=True, timeout=900)
+        receipt = STATE / 'esteria-database.json'
+        update = receipt.exists() and json.loads(receipt.read_text())['serverRevision'] != self.release.revision
+        if update:
+            self.helper('guard', '--state', STATE, '--action', 'begin', '--operation', 'update', '--target', self.release.revision)
+        with self.mysql():
+            result = self.helper('database', '--state', STATE, '--mysql-version', self.version, '--recipe', STATE / 'server-recipe.json')
+        if update:
+            self.helper('guard', '--state', STATE, '--action', 'finish')
+        return result
+
+    def world(self) -> dict:
+        arguments = self.arguments
+        if (WORLD / 'current').is_symlink():
+            return self.helper('world', '--recipe', STATE / 'server-recipe.json', '--store', WORLD, '--refresh')
+        return self.helper('world', '--recipe', STATE / 'server-recipe.json', '--store', WORLD, '--terrain-zip', arguments.data_zip, '--dbc', arguments.dbc)
+
+    def visit(self, *, create: bool, minimum_level: int = 1) -> dict:
+        """One game session: database, servers, the player, and everything stopped as the app stops it."""
+        generation = (WORLD / 'current').resolve(); link('/esteria-data', generation)
+        with self.mysql():
+            began = time.monotonic()
+            servers = subprocess.Popen(PYTHON + [str(HELPERS / 'esteria_server.py'), 'run', '--recipe', str(STATE / 'server-recipe.json'),
+                                                 '--state', str(STATE), '--data', '/esteria-data/data', '--world-generation', generation.name,
+                                                 '--timeout', '1500'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            phases, ready, memory = [], None, None
+            try:
+                for line in servers.stdout:
+                    event = json.loads(line)
+                    if event['event'] == 'phase': phases.append(event['phase'])
+                    if event['event'] == 'failed': raise RuntimeError('the servers failed: ' + str(event)[:4000])
+                    if event['event'] == 'ready': ready = round(time.monotonic() - began, 1); break
+                require(ready is not None, 'the servers stopped before they were ready')
+                say(servers='ready', seconds=ready, phases=phases)
+                intent = json.loads((STATE / 'accounts/local-player.json').read_text())
+                played = robot.play(intent, NAME, create=create, race=self.arguments.race, character_class=self.arguments.character_class)
+                memory = server_memory()
+            finally:
+                with contextlib.suppress(BrokenPipeError):
+                    servers.stdin.write('shutdown\n'); servers.stdin.close()
+                rest = [json.loads(line) for line in servers.stdout if line.startswith('{')]
+                code = servers.wait(timeout=90)
+            stopped = {event['server']: event['exitCode'] for event in rest if event['event'] == 'stopped'}
+            say(servers='stopped', exitCode=code, programs=stopped)
+            require(code == 0 and stopped == {'authserver': 0, 'worldserver': 0}, f'the servers did not stop cleanly: {code} {stopped}')
+            row = self.character_row()
+        require(row['online'] == 0, 'the character was not saved as logged out')
+        return dict(readySeconds=ready, play=played, saved=row, memoryMiB=memory, undoCopyRemoved='undo-copy-removed' in phases)
+
+    def query(self, sql: str) -> list[str]:
+        password = db.read_secret(STATE / 'accounts/database-secret')
+        with db.option_file(STATE, 'esteria', password) as options, db.Mysql(Path('/usr/bin/mysql'), options) as connection:
+            return connection.query(sql)
+
+    def character_row(self) -> dict:
+        rows = self.query(f"SELECT map,position_x,position_y,position_z,level,online,money FROM acore_characters.characters WHERE name='{NAME}'")
+        require(len(rows) == 1, 'the character is not in the database exactly once')
+        values = rows[0].split('\t')
+        return dict(map=int(values[0]), x=float(values[1]), y=float(values[2]), z=float(values[3]), level=int(values[4]), online=int(values[5]),
+                    money=int(values[6]))
+
+
+def server_memory() -> dict:
+    """Resident and peak memory of both servers and MySQL, from their own process records."""
+    found = {}
+    for status in Path('/proc').glob('[0-9]*/status'):
+        with contextlib.suppress(OSError):
+            text = status.read_text(); name = re.search(r'^Name:\s+(\S+)', text, re.M)[1]
+            if name in ('authserver', 'worldserver', 'mysqld'):
+                found[name] = {key: int(re.search(rf'^{field}:\s+(\d+) kB', text, re.M)[1]) >> 10 for key, field in (('now', 'VmRSS'), ('peak', 'VmHWM'))}
+    return found
+
+
+def same_place(expected: dict, observed: dict, what: str) -> None:
+    require(expected['map'] == observed['map'] and robot.distance(expected, observed) < 3,
+            f'{what}: the character stands at {observed}, not at {expected}')
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--recipe', required=True); parser.add_argument('--mysql-version', required=True)
+    parser.add_argument('--release', action='append', required=True, type=Release, help='programs=DIR,content=DIR,revision=COMMIT; repeat for updates')
+    parser.add_argument('--data-zip', type=Path, required=True); parser.add_argument('--dbc', default='snapshot')
+    parser.add_argument('--race', type=int, default=1); parser.add_argument('--character-class', type=int, default=1)
+    parser.add_argument('--report', type=Path, required=True)
+    arguments = parser.parse_args()
+    device = Device(arguments.recipe, arguments.mysql_version, arguments)
+    stood, succeeded = None, False
+    try:
+        for index, release in enumerate(arguments.release):
+            device.install(release)
+            say(step='release', index=index, revision=release.revision)
+            database, world = device.prepare_database(), device.world()
+            row = dict(revision=release.revision, database={key: database.get(key) for key in
+                       ('operation', 'appliedUpdates', 'tables', 'account', 'dbimportSeconds', 'history')},
+                       world={key: world.get(key) for key in ('operation', 'terrainFiles', 'serverMaps', 'seconds')}, visits=[])
+            device.report['releases'].append(row)
+            for _ in range(2 if index == 0 else 1):
+                visit = device.visit(create=stood is None)
+                row['visits'].append(visit)
+                if stood is not None:
+                    same_place(stood, visit['play']['entered'], 'after the restart' if len(row['visits']) > 1 else 'after the update')
+                stood = visit['play']['left'] | dict(map=visit['play']['entered']['map'])
+                same_place(stood, visit['saved'], 'after the logout')
+                require(any(visit['play']['creatures'].values()), 'the server knows none of the asked creatures')
+                say(step='visit', result=visit)
+        say(step='backup-and-restore')
+        with device.mysql():
+            saved = device.helper('backup', '--state', STATE, '--mysql-version', device.version)
+            device.query(f"UPDATE acore_characters.characters SET money=1234567, position_x=position_x+500 WHERE name='{NAME}'")
+        device.helper('guard', '--state', STATE, '--action', 'begin', '--operation', 'restore', '--target', device.release.revision)
+        with device.mysql():
+            restored = device.helper('restore', '--state', STATE, '--mysql-version', device.version, '--recipe', STATE / 'server-recipe.json',
+                                     '--backup', saved['id'])
+        device.helper('guard', '--state', STATE, '--action', 'finish')
+        visit = device.visit(create=False)
+        same_place(stood, visit['play']['entered'], 'after the restore')
+        require(visit['saved']['money'] != 1234567, 'the restore did not bring the old character back')
+        device.report['restore'] = dict(backup={key: saved[key] for key in ('characterCount', 'accountCount', 'bytes')},
+                                        restored=restored['characterCount'], visit=visit)
+        succeeded = True
+        return 0
+    finally:
+        device.report['succeeded'] = succeeded
+        arguments.report.write_text(json.dumps(device.report, indent=2, sort_keys=True) + '\n')
+        logs = arguments.report.parent / 'logs'; logs.mkdir(exist_ok=True)
+        for path in (STATE / 'logs/servers').glob('*'):
+            if path.is_file():
+                shutil.copyfile(path, logs / path.name)
+        os.sync()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

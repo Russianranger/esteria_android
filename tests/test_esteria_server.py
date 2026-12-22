@@ -328,6 +328,43 @@ class EsteriaServerHelperTests(unittest.TestCase):
         with self.assertRaisesRegex(helper.Failure, 'choose one DBC source'):
             helper.compose_world(self.root / 'other', fta, terrain_dir=folder, dbc='folder')
 
+    def source_zip(self, name, files, comment=b'', links=()):
+        path = self.root / name
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.comment = comment
+            for member, data in files.items():
+                archive.writestr(member, data)
+            for member, target in links:
+                info = zipfile.ZipInfo(member); info.external_attr = 0o120777 << 16; archive.writestr(info, target)
+        return path
+
+    def test_content_comes_from_the_stored_source_and_its_submodules(self):
+        generic = recipes.Selection(recipes.repository_recipe('azerothcore'), REVISION)
+        main = self.source_zip('main.zip', {
+            'server-ccc/data/sql/base/db_auth/a.sql': 'A', 'server-ccc/data/sql/base/db_characters/c.sql': 'C',
+            'server-ccc/data/sql/base/db_world/w.sql': 'W', 'server-ccc/data/sql/updates/db_world/u.sql': 'U',
+            'server-ccc/lua_scripts/hello.lua': '-- hi', 'server-ccc/src/main.cpp': 'int main;',
+            'server-ccc/modules/mod-one/data/sql/db-world/m.sql': 'M', 'server-ccc/modules/mod-one/src/x.cpp': 'x'},
+            comment=REVISION.encode(), links=[('server-ccc/data/sql/base/link.sql', '/etc/passwd')])
+        module = self.source_zip('module.zip', {'mod-two-ddd/data/sql/db-characters/n.sql': 'N', 'mod-two-ddd/README.md': 'r'})
+        output = self.root / 'server-content/one'
+        result = helper.source_content(output, generic, main, [('modules/mod-two', module)])
+        self.assertEqual((result['operation'], result['files']), ('unpacked', 7))
+        found = sorted(path.relative_to(output).as_posix() for path in output.rglob('*') if path.is_file())
+        self.assertEqual(found, ['data/sql/base/db_auth/a.sql', 'data/sql/base/db_characters/c.sql', 'data/sql/base/db_world/w.sql',
+                                 'data/sql/updates/db_world/u.sql', 'lua_scripts/hello.lua', 'metadata/content.json',
+                                 'modules/mod-one/data/sql/db-world/m.sql', 'modules/mod-two/data/sql/db-characters/n.sql'])
+        self.assertTrue((output / 'data/sql/custom/db_auth').is_dir() and (output / 'data/sql/updates/pending_db_world').is_dir())
+        self.assertEqual(helper.source_content(output, generic, main, [('modules/mod-two', module)])['operation'], 'reused')
+        with self.assertRaisesRegex(helper.Failure, 'another commit'):
+            helper.source_content(self.root / 'server-content/two', recipes.Selection(generic.recipe, 'd' * 40), main, [])
+        with self.assertRaisesRegex(helper.Failure, 'no AzerothCore database files'):
+            helper.source_content(self.root / 'server-content/three', generic, module, [])
+        evil = self.source_zip('evil.zip', {'server/../../etc/x.sql': 'E'})
+        with self.assertRaisesRegex(helper.Failure, 'unsafe file name'):
+            helper.source_content(self.root / 'server-content/four', generic, evil, [])
+        self.assertEqual([path.name for path in (self.root / 'server-content').iterdir()], ['one'])
+
 
 import unittest.mock  # noqa: E402
 

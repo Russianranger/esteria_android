@@ -43,8 +43,10 @@ def load_lock(path: Path) -> dict:
             lock.get('repository') == 'Russianranger/esteria_android' and type(lock.get('artifactId')) is int and
             type(lock.get('workflowRun')) is int and len(lock.get('bundleDescriptorSha256', '')) == 64 and
             len(lock.get('artifact', {}).get('sha256', '')) == 64, 'esteria-bundle-lock-format')
-    profile = json.loads((ROOT / 'profiles/esteria/sources.lock.json').read_text())
-    require(lock.get('serverRevision') == profile['sources']['server']['commit'], 'esteria-bundle-lock-server-differs')
+    # The app packages the bundle of its own profile lock; the update test also takes the one before it.
+    if path.resolve() == (ROOT / 'profiles/esteria/bundle.lock.json').resolve():
+        profile = json.loads((ROOT / 'profiles/esteria/sources.lock.json').read_text())
+        require(lock.get('serverRevision') == profile['sources']['server']['commit'], 'esteria-bundle-lock-server-differs')
     return lock
 
 

@@ -37,6 +37,7 @@ import selectors
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -127,6 +128,9 @@ def check_programs(selection) -> None:
         commits.add(document['serverCommit']); slots.add(document.get('questLogSlots', selection.recipe.quest_log_slots))
     require(commits == {selection.revision}, 'the server programs are another revision than the profile runs')
     require(slots == {selection.recipe.quest_log_slots}, "the server programs have another quest capacity than the profile's client")
+    unpacked = CONTENT / 'metadata/content.json'
+    if unpacked.is_file():
+        require(json.loads(unpacked.read_text())['serverRevision'] == selection.revision, 'the server content is another revision than the profile runs')
 
 
 def bind_revision(revision: str) -> str:
@@ -134,6 +138,83 @@ def bind_revision(revision: str) -> str:
     require(re.fullmatch('[0-9a-f]{40}', revision or ''), 'invalid server revision')
     realm.SERVER_REVISION = revision
     return revision
+
+
+# ---------------------------------------------------------------- content from a stored source
+
+def included(name: str, patterns: list) -> bool:
+    return any(pattern.match(name) for pattern in patterns)
+
+
+def source_members(archive: zipfile.ZipFile, prefix: str):
+    """The files of one stored source ZIP, below the single folder GitHub puts around them."""
+    top = None
+    for member in archive.infolist():
+        name = member.filename
+        parts = PurePosixPath(name).parts
+        require(name and not name.startswith('/') and '..' not in parts and '\\' not in name and len(name) <= 1024,
+                'the stored source has an unsafe file name')
+        top = parts[0] if top is None else top
+        require(parts[0] == top, 'the stored source is not a repository archive')
+        if member.is_dir() or len(parts) == 1:
+            continue
+        kind = stat.S_IFMT(member.external_attr >> 16)
+        if kind == stat.S_IFLNK:
+            continue  # never part of what a server reads from its content
+        require(kind in (0, stat.S_IFREG), 'the stored source holds something other than files')
+        yield member, (prefix + '/' if prefix else '') + '/'.join(parts[1:])
+
+
+def source_content(output: Path, selection, source: Path, parts: list) -> dict:
+    """The server's content folder (its SQL, Lua scripts and what else the recipe names) from the stored
+    source this server is built from. Published complete or not at all; a finished folder is reused."""
+    recipe = selection.recipe
+    require(recipe.content_from == 'source', 'this recipe brings its content in a bundle')
+    archives = [('', source)] + list(parts)
+    record = dict(formatVersion=1, scope='azerrothmulti-server-content', recipe=recipe.id, serverRevision=selection.revision,
+                  include=list(recipe.include), archives=[dict(path=path, **identity(archive)) for path, archive in archives])
+    existing = output / 'metadata/content.json'
+    if existing.is_file():
+        saved = json.loads(existing.read_text())
+        if {key: saved.get(key) for key in record} == record:
+            return saved | dict(operation='reused')
+    patterns = [re.compile('/'.join('[^/]+' if part == '*' else re.escape(part) for part in item.split('/')) + '/') for item in recipe.include]
+    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staging = output.with_name('.' + output.name + '.' + uuid.uuid4().hex); staging.mkdir(mode=0o700)
+    files, total, reported = 0, 0, 0
+    try:
+        for prefix, path in archives:
+            emit(event='phase', phase='content', detail=prefix or 'server')
+            with zipfile.ZipFile(path) as archive:
+                # GitHub writes the commit into the archive's comment: the source itself says what it is.
+                comment = archive.comment.decode('ascii', 'replace')
+                require(prefix or not re.fullmatch('[0-9a-f]{40}', comment) or comment == selection.revision,
+                        'the stored source is another commit than the profile runs')
+                for member, name in source_members(archive, prefix):
+                    if not included(name, patterns):
+                        continue
+                    files += 1; total += member.file_size
+                    require(files <= 200_000 and total <= 16 << 30 and member.file_size <= 4 << 30, 'the server content exceeds its bounds')
+                    target = staging / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with archive.open(member) as incoming, target.open('xb') as outgoing:
+                        shutil.copyfileobj(incoming, outgoing, 1 << 20)
+                    if total - reported >= 64 << 20:
+                        reported = total; emit(event='progress', phase='content', files=files, bytes=total)
+        require((staging / 'data/sql/base/db_world').is_dir() and (staging / 'data/sql/base/db_auth').is_dir() and
+                (staging / 'data/sql/base/db_characters').is_dir(), 'the stored source has no AzerothCore database files (data/sql/base)')
+        # Update folders that hold nothing are not in an archive, but the updater wants them there.
+        for name in ('db_auth', 'db_characters', 'db_world'):
+            for folder in ('updates', 'custom', 'updates/pending_', 'archive'):
+                (staging / 'data/sql' / (folder + name if folder.endswith('_') else folder + '/' + name)).mkdir(mode=0o700, parents=True, exist_ok=True)
+        record |= dict(files=files, bytes=total)
+        atomic_json(staging / 'metadata/content.json', record)
+        if output.exists():
+            shutil.rmtree(output)
+        os.rename(staging, output); db.sync_directory(output.parent)
+        return record | dict(operation='unpacked')
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
 
 # ---------------------------------------------------------------- configuration
@@ -1007,6 +1088,9 @@ def main() -> int:
     world.add_argument('--link', action='store_true', help="hard-link this profile's own map pack instead of copying")
     world.add_argument('--dbc', choices=recipes.DBC_SOURCES, default='snapshot'); world.add_argument('--dbc-dir', type=Path)
     world.add_argument('--data-folder', action='store_true', help='the terrain is a data folder the owner chose')
+    content = command('content', "unpack the server's content from its stored source"); content.add_argument('--output', type=Path, required=True)
+    content.add_argument('--source', type=Path, required=True); content.add_argument('--part', action='append', default=[],
+                                                                                    help="a submodule's stored source: path=archive")
     configured = command('configure', 'write the configuration files'); configured.add_argument('--state', type=Path, required=True)
     configured.add_argument('--data', type=Path, required=True)
     configured.add_argument('--overrides', type=Path, help='JSON object of worldserver values written into the file')
@@ -1033,6 +1117,11 @@ def main() -> int:
                 kind = 'esteria-map-pack' if args.link else 'data-folder' if args.data_folder else 'prepared-world-data'
                 emit(event='done', result=compose_world(args.store, selection, terrain_dir=args.terrain_dir, terrain_zip=args.terrain_zip,
                                                         link=args.link, source_kind=kind, dbc=args.dbc, dbc_dir=args.dbc_dir))
+        elif args.command == 'content':
+            parts = [(path, Path(archive)) for path, _, archive in (part.partition('=') for part in args.part)]
+            require(all(re.fullmatch(r'[A-Za-z0-9_.\-]+(/[A-Za-z0-9_.\-]+){0,7}', path) and '..' not in path.split('/') for path, _ in parts),
+                    'a submodule path is not a plain folder')
+            emit(event='done', result=source_content(args.output, selection, args.source, parts))
         elif args.command == 'configure':
             overrides = json.loads(args.overrides.read_text()) if args.overrides else {}
             require(isinstance(overrides, dict) and all(re.fullmatch('[A-Za-z0-9_.]{1,128}', k) for k in overrides),
