@@ -96,15 +96,19 @@ public final class MainActivity extends Activity {
             if (service != null) {
                 String latestStatus = service.status();
                 if (!android.text.TextUtils.equals(status.getText(), latestStatus)) status.setText(latestStatus);
-                for (Button action : actions) action.setEnabled(!service.busy());
-                startGame.setEnabled(!service.busy()&&completeProfile());
-                exportSupport.setEnabled(service.supportExportAvailable());
+                // Each button gets its state once: one that goes on and off within a refresh keeps the screen from ever resting.
+                boolean busy=service.busy();
+                Button toPlay=stepPrimary[SetupReadiness.READY];
+                for (Button action : actions)
+                    if(action!=startGame&&action!=exportSupport&&action!=launcherForceStop&&action!=scanStorage&&action!=trimStorage&&action!=toPlay)enable(action,!busy);
+                enable(startGame,!busy&&completeProfile());
+                enable(exportSupport,service.supportExportAvailable());
                 launcherForceStop.setVisibility(service.forceStopAvailable()?View.VISIBLE:View.GONE);
-                launcherForceStop.setEnabled(service.forceStopAvailable());
-                if(clientLanguage!=null)clientLanguage.setEnabled(!service.busy());
-                preparationSpeed.setEnabled(!service.busy());
-                scanStorage.setEnabled(service.storageMaintenanceAvailable());
-                trimStorage.setEnabled(service.storageTrimAvailable());
+                enable(launcherForceStop,service.forceStopAvailable());
+                enable(clientLanguage,!busy);
+                enable(preparationSpeed,!busy);
+                enable(scanStorage,service.storageMaintenanceAvailable());
+                enable(trimStorage,service.storageTrimAvailable());
                 if(!android.text.TextUtils.equals(storageSummary.getText(),service.storageStatus()))storageSummary.setText(service.storageStatus());
                 io.github.russianranger.esteria.core.profile.ServerProfile profile=service.activeProfile();
                 io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=service.activeNamedProfile();
@@ -124,7 +128,7 @@ public final class MainActivity extends Activity {
                 showStrip(service,ready);
                 BuildMonitor.sync(MainActivity.this,service.building(),
                     io.github.russianranger.esteria.serverbuild.BuildStatus.CURRENT.startedAt,service::note);
-                cancel.setEnabled(service.busy());
+                enable(cancel,service.busy());
                 cancel.setVisibility(service.busy()?View.VISIBLE:View.GONE);
                 ClientLaunchSetup.UiReview review=service.uiReview();
                 if(review==null) {
@@ -650,8 +654,9 @@ public final class MainActivity extends Activity {
             text.append(ready.steps[SetupReadiness.EXTRAS].done()?"✓  Extras · reviewed":"·  Extras · optional");
             if(!android.text.TextUtils.equals(readyChecklist.getText(),text))readyChecklist.setText(text);
         }
-        if(stepPrimary[SetupReadiness.READY]!=null)stepPrimary[SetupReadiness.READY].setEnabled(!busy||ready.ready());
+        enable(stepPrimary[SetupReadiness.READY],!busy||ready.ready());
     }
+    private static void enable(View view,boolean on) { if(view!=null&&view.isEnabled()!=on)view.setEnabled(on); }
     /**
      * The client in this Stock profile is the Esteria client: give it to an Esteria custom profile that has no
      * client and switch to it (nothing is copied), or add one first.

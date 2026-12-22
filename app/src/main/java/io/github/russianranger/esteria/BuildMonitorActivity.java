@@ -162,8 +162,10 @@ public final class BuildMonitorActivity extends Activity {
         if (active) build = status.startedAt;
         long now = SystemClock.uptimeMillis();
         // Keep the screen on only while something runs; after it, the device sleeps normally.
-        if (active) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (active != ((getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0)) {
+            if (active) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         set(title, BuildConfig.APP_NAME + " · " + (status.label.isEmpty() ? "server build" : status.label));
         int index = -1;
         for (BuildJournal.Step item : BuildJournal.Step.values()) if (item.label.equals(status.step)) index = item.ordinal();

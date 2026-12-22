@@ -272,9 +272,11 @@ public final class BuildActivity extends Activity {
         boolean busy = bound != null && bound.busy();
         boolean building = bound != null && bound.building();
         banner.setVisibility(building || BuildStatus.CURRENT.active ? View.VISIBLE : View.GONE);
-        // Keep this screen on while a build runs here; the device sleeps normally otherwise.
-        if (building) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Keep this screen on while a build runs here; the device sleeps normally otherwise. Setting a flag lays the window out again.
+        if (building != ((getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0)) {
+            if (building) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         if (bound != null) {
             setText(serviceStatus, bound.status());
             BuildMonitor.sync(this, building, BuildStatus.CURRENT.startedAt, bound::note);
