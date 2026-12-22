@@ -360,13 +360,17 @@ def guard_begin(state: Path, *, operation: str, target: str, progress=lambda cop
         return record
 
 
-def guard_rollback(state: Path) -> dict:
-    """Put the copied folder and records back. Safe to repeat after any interruption."""
+def guard_rollback(state: Path, *, finished: bool = False) -> dict:
+    """Put the copied folder and records back. Safe to repeat after any interruption.
+
+    With ``finished``, also after an update that succeeded: its copy is kept until the new servers ran once,
+    so a version that does not start can be left again without losing anything."""
     with stopped_engine(state):
         undo = state / GUARD
         record = guard(state)
-        require(record is not None and record['phase'] in ('pending', 'rolling-back'), 'there is nothing to undo')
-        if record['phase'] == 'pending':
+        update = record is not None and record['phase'] == 'complete' and record['operation'] == 'update'
+        require(record is not None and record['phase'] in ('pending', 'rolling-back') or finished and update, 'there is nothing to undo')
+        if record['phase'] != 'rolling-back':
             record = record | dict(phase='rolling-back'); db.atomic_json(undo / 'undo.json', record)
         copy, live, discarded = undo / 'database', state / 'database', undo / 'discarded'
         if copy.is_dir():

@@ -52,10 +52,108 @@ public final class KitStore {
         String recorded = new String(Files.readAllBytes(marker), StandardCharsets.US_ASCII).trim();
         if (!recorded.equals(manifest.rawSha256)) return null;
         for (Map.Entry<String, KitManifest.Pin> file : manifest.files.entrySet()) {
-            Path path = folder.resolve(file.getKey());
+            Path path = place(manifest, file.getKey());
             if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) != file.getValue().bytes) return null;
         }
         return folder;
+    }
+
+    /** Where a file of the kit lies: in its own folder, or for a kit made here the environment in its toolchain's. */
+    private Path place(KitManifest manifest, String name) {
+        return root.resolve(manifest.elsewhere(name) ? manifest.toolchainKitId : manifest.kitId).resolve(name);
+    }
+
+    /** The build environment archive this kit installs. */
+    public Path environmentArchive(KitManifest manifest) { return place(manifest, KitManifest.ENVIRONMENT_PREFIX + manifest.environment.archiveFile); }
+
+    /** Manifests read before, by file: a complete kit's never changes, and the screens ask every few seconds. */
+    private static final java.util.Map<Path, KitManifest> READ = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Every complete kit in the store, newest first: imported ones (also of an earlier app version) and the ones
+     * made here. One that no longer reads is left out.
+     */
+    public java.util.List<KitManifest> complete() throws IOException {
+        java.util.List<KitManifest> kits = new java.util.ArrayList<>();
+        java.util.Map<String, Long> times = new java.util.HashMap<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
+            for (Path entry : entries) {
+                Path file = entry.resolve(MANIFEST), mark = entry.resolve(COMPLETE);
+                if (!entry.getFileName().toString().matches("[0-9a-f]{64}") || !Files.isRegularFile(mark, LinkOption.NOFOLLOW_LINKS)
+                        || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > KitManifest.MAX_BYTES) continue;
+                try {
+                    KitManifest kit = READ.get(file);
+                    if (kit == null) READ.put(file, kit = KitManifest.parse(Files.readAllBytes(file)));
+                    if (!entry.getFileName().toString().equals(kit.kitId) || installed(kit) == null) continue;
+                    times.put(kit.kitId, Files.getLastModifiedTime(mark).toMillis());
+                    kits.add(kit);
+                } catch (IOException unreadable) { /* Of another version, or cut short: imported or made again. */ }
+            }
+        }
+        kits.sort((a, b) -> Long.compare(times.get(b.kitId), times.get(a.kitId)));
+        return kits;
+    }
+
+    /** The complete kits made on this device from stored sources, newest first. */
+    public java.util.List<KitManifest> made() throws IOException {
+        java.util.List<KitManifest> kits = new java.util.ArrayList<>();
+        for (KitManifest kit : complete()) if (kit.madeHere()) kits.add(kit);
+        return kits;
+    }
+
+    /** Where the guest helper writes the kit it makes; an earlier attempt's leftovers are removed. */
+    public Path making() throws IOException {
+        Path folder = root.resolve("making");
+        deleteTree(folder);
+        return Files.createDirectory(folder);
+    }
+
+    /**
+     * Takes in the kit the guest helper made in {@code folder} (below {@link #making()}): every file is hashed against
+     * its kit.json, nothing else may be there, and its toolchain must be a complete kit with exactly that environment.
+     */
+    public KitManifest adopt(Path folder, KitManifest toolchain, Cancellation cancelled) throws IOException {
+        Path file = folder.resolve(MANIFEST);
+        KitManifest.require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= KitManifest.MAX_BYTES, "The kit was not finished");
+        KitManifest kit = KitManifest.parse(Files.readAllBytes(file));
+        KitManifest.require(kit.madeHere() && kit.toolchainKitId.equals(toolchain.kitId) && installed(toolchain) != null
+            && kit.environment.archiveSha256.equals(toolchain.environment.archiveSha256), "The kit names another toolchain");
+        if (installed(kit) != null) return kit;
+        Set<String> present = new HashSet<>();
+        try (java.util.stream.Stream<Path> files = Files.walk(folder)) {
+            for (Path path : (Iterable<Path>) files::iterator) {
+                if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) continue;
+                KitManifest.require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS), "The kit holds something other than files");
+                present.add(folder.relativize(path).toString());
+            }
+        }
+        present.remove(MANIFEST);
+        for (Map.Entry<String, KitManifest.Pin> pin : kit.files.entrySet()) {
+            if (kit.elsewhere(pin.getKey())) continue;
+            KitManifest.require(present.remove(pin.getKey())
+                && hash(folder.resolve(pin.getKey()), pin.getValue().bytes, cancelled).equals(pin.getValue().sha256), "The kit differs from its list: " + pin.getKey());
+        }
+        KitManifest.require(present.isEmpty(), "The kit holds files it does not list");
+        Files.write(folder.resolve(COMPLETE), (kit.rawSha256 + "\n").getBytes(StandardCharsets.US_ASCII));
+        Path target = root.resolve(kit.kitId);
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) deleteTree(target);
+        Files.move(folder, target, StandardCopyOption.ATOMIC_MOVE);
+        return kit;
+    }
+
+    /** Removes one kit; a kit whose environment others use is only removed by {@link #retainOnly}. */
+    public void remove(KitManifest kit) throws IOException { deleteTree(root.resolve(kit.kitId)); }
+
+    /** The pinned kit a ZIP holds, by its kit.json. */
+    public static KitManifest which(Path zip, java.util.List<KitManifest> pinned) throws IOException {
+        try (ZipFile archive = new ZipFile(zip.toFile())) {
+            ZipEntry entry = archive.getEntry(commonPrefix(archive) + MANIFEST);
+            KitManifest.require(entry != null, "This ZIP is not a build kit: it has no kit.json");
+            byte[] bytes;
+            try (InputStream in = archive.getInputStream(entry)) { bytes = readBounded(in, KitManifest.MAX_BYTES); }
+            for (KitManifest kit : pinned) if (Arrays.equals(bytes, kit.raw)) return kit;
+        }
+        throw new IOException("This is a build kit of another app version. Setup names the kits this version uses and where they are.");
     }
 
     /** Checks every byte of a complete kit again (sizes and hashes). */
@@ -65,7 +163,7 @@ public final class KitStore {
         long done = 0;
         for (Map.Entry<String, KitManifest.Pin> file : manifest.files.entrySet()) {
             check(cancelled);
-            String digest = hash(folder.resolve(file.getKey()), file.getValue().bytes, cancelled);
+            String digest = hash(place(manifest, file.getKey()), file.getValue().bytes, cancelled);
             KitManifest.require(digest.equals(file.getValue().sha256), "The stored build kit changed: " + file.getKey());
             done += file.getValue().bytes;
             progress.update("verify", file.getKey(), done, manifest.totalBytes);
@@ -154,6 +252,7 @@ public final class KitStore {
     public void exportZip(KitManifest manifest, OutputStream destination, Progress progress, Cancellation cancelled) throws IOException {
         Path folder = installed(manifest);
         KitManifest.require(folder != null, "The build kit is not imported");
+        KitManifest.require(!manifest.madeHere(), "This kit was made here from a stored source, and is made again from it any time");
         long done = 0;
         try (ZipOutputStream zip = new ZipOutputStream(destination)) {
             zip.setLevel(Deflater.NO_COMPRESSION);
@@ -186,8 +285,21 @@ public final class KitStore {
         }
     }
 
-    /** Removes kits other than these and abandoned partial imports. */
-    public void retainOnly(Set<String> kitIds) throws IOException {
+    /**
+     * Removes kits other than these, the ones made here and their toolchains, and abandoned partial imports. A build
+     * environment is a large download: while none of the kits that stay brings one, the newest of the others stays too.
+     */
+    public void retainOnly(Set<String> pinned) throws IOException {
+        Set<String> kitIds = new HashSet<>(pinned);
+        java.util.List<KitManifest> complete = complete();
+        for (KitManifest kit : complete) if (kit.madeHere()) { kitIds.add(kit.kitId); kitIds.add(kit.toolchainKitId); }
+        KitManifest spare = null;
+        boolean environment = false;
+        for (KitManifest kit : complete) if (!kit.madeHere()) {
+            if (kitIds.contains(kit.kitId)) environment = true;
+            else if (spare == null) spare = kit;
+        }
+        if (!environment && spare != null) kitIds.add(spare.kitId);
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
             for (Path entry : entries) {
                 String name = entry.getFileName().toString();

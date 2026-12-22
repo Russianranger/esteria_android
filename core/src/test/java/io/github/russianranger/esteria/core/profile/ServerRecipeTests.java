@@ -16,6 +16,7 @@ public final class ServerRecipeTests {
     public static void main(String[] args) throws Exception {
         List<ServerRecipe> shipped = shipped();
         theShippedRecipesParse(shipped);
+        recipesSayWhatIsBuilt(shipped);
         badDocumentsAreRefused(shipped);
         profilesFollowTheirRecipes(shipped);
         aProfileOutlivesItsRecipe(shipped);
@@ -44,6 +45,25 @@ public final class ServerRecipeTests {
         check(selection.startsWith("{\"formatVersion\": 1, \"scope\": \"azerrothmulti-server-selection\", \"serverRevision\": \"" + COMMIT + "\", \"recipe\": {")
             && selection.endsWith("}}\n"), "the guest's selection document: " + selection.substring(0, 180));
         expectFailure(() -> fta.selection("main"), "revision is unknown");
+    }
+
+    private static void recipesSayWhatIsBuilt(List<ServerRecipe> shipped) throws IOException {
+        check(shipped.get(1).patches.size() == 6 && shipped.get(2).patches.contains("0101-object-log-declaration.patch") && shipped.get(3).patches.isEmpty(), "the patches they carry");
+        check(shipped.get(2).modules.isEmpty() && shipped.get(2).revision(COMMIT).equals(COMMIT), "without modules a version is its commit");
+        String generic = shipped.get(3).json, a = "a".repeat(40), c = "c".repeat(40);
+        String modules = generic.replace("\"commit\": \"\"}", "\"commit\": \"\", \"modules\": [{\"name\": \"mod-hello\", \"repository\": \"Someone/mod-hello\", \"commit\": \"" + c + "\"}]}");
+        ServerRecipe with = ServerRecipe.parse(modules);
+        // The same value as runtime/server_recipe.py (tests/test_source_kit.py).
+        check(with.modules.get(0).path().equals("modules/mod-hello") && with.revision(a).equals("517be93ed84f509ae30ce673ab4072132ab1d431"), "a version with modules: " + with.revision(a));
+        expectFailure(() -> with.revision(""), "Choose the source");
+        expectFailure(() -> ServerRecipe.parse(modules.replace(c, "main")), "invalid commit");
+        expectFailure(() -> ServerRecipe.parse(modules.replace("\"mod-hello\", \"repository", "\"..\", \"repository")), "invalid name");
+        String build = generic.replace("\"configuration\": {}", "\"configuration\": {}, \"build\": {\"options\": [\"-DLUA_VERSION=lua54\"], \"patches\": [{\"name\": \"x.patch\", \"directory\": \".\", \"text\": \"--- a\\n\"}]}");
+        check(ServerRecipe.parse(build).patches.equals(Collections.singletonList("x.patch")), "options and patches");
+        expectFailure(() -> ServerRecipe.parse(build.replace("-DLUA_VERSION=lua54", "-DCMAKE_INSTALL_PREFIX=/x")), "not allowed");
+        expectFailure(() -> ServerRecipe.parse(build.replace("-DLUA_VERSION=lua54", "-DFETCHCONTENT_BASE_DIR=/x")), "not allowed");
+        expectFailure(() -> ServerRecipe.parse(build.replace("\"directory\": \".\"", "\"directory\": \"../x\"")), "a patch has");
+        expectFailure(() -> ServerRecipe.parse(generic.replace("\"include\": [", "\"place\": {\"../x\": \"a\"}, \"include\": [")), "invalid placed content");
     }
 
     private static void badDocumentsAreRefused(List<ServerRecipe> shipped) {
@@ -89,6 +109,13 @@ public final class ServerRecipeTests {
         expectFailure(() -> registry.chooseSource("p3", REPO, "main"), "exact commit");
         expectFailure(() -> registry.chooseSource("p3", "https://example.com/x/y", COMMIT), "exact commit");
         check(registry.chooseSource("p3", "", "").ref.isEmpty() && registry.get("p3").repo.isEmpty(), "back to the template's source");
+        // Esteria follows the app's own server, or another commit of the same repository; stock follows nothing.
+        String esteria = "https://github.com/Russianranger/EsteriaWoW";
+        check(registry.chooseSource("p2", esteria, COMMIT).sourceCommit().equals(COMMIT) && registry.get("p2").serverRevision().equals(COMMIT)
+            && registry.get("p2").sourceRepository().equals(esteria), "a newer Esteria");
+        expectFailure(() -> registry.chooseSource("p2", REPO, COMMIT), "builds Russianranger/EsteriaWoW only");
+        check(registry.chooseSource("p2", "", "").serverRevision().isEmpty() && registry.get("p2").sourceRepository().equals(esteria), "and back to the app's");
+        expectFailure(() -> registry.chooseSource("p1", esteria, COMMIT), "pinned source revision");
         String json = ProfileRegistry.templateJson(registry.get("p3"));
         ProfileRegistry.Template template = ProfileRegistry.readTemplate(new java.io.ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
         check(template.family.equals("fta") && template.client.equals("own"), "a recipe profile's template file");

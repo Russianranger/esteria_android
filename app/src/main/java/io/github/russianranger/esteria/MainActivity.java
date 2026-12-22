@@ -36,7 +36,7 @@ import java.util.Locale;
 
 public final class MainActivity extends Activity {
     private static final int BASE = 10, OVERLAY = 11, EXPORT = 12, BASE_FOLDER = 13, OVERLAY_FOLDER = 14, LINK_FOLDER = 15, TERRAIN_ARCHIVE = 16,
-        PROFILE_TEMPLATE_EXPORT = 17, PROFILE_TEMPLATE_IMPORT = 18, DATA_FOLDER = 19, RECIPE_FILE = 20;
+        PROFILE_TEMPLATE_EXPORT = 17, PROFILE_TEMPLATE_IMPORT = 18, DATA_FOLDER = 19, RECIPE_FILE = 20, CLIENT_PACKAGE_FILE = 21;
     /** The profile whose template the document picker is saving. */
     private String templateExportSlot;
     // Set while the person is in Android's All files access screen for a folder link.
@@ -88,7 +88,7 @@ public final class MainActivity extends Activity {
     /** Shown for every profile made from a recipe (all but the stock one), and what depends on the recipe itself. */
     private final List<View> esteriaOnly=new ArrayList<>();
     private TextView serverIntro,buildIntro,clientChoiceText;
-    private Button getSource,clientKind,allowClient,mapsFromClient,mapsFromFolder,mapsFromStock,mapsFromArchive;
+    private Button getSource,clientKind,clientBuild,allowClient,mapsFromClient,mapsFromFolder,mapsFromStock,mapsFromArchive;
     private boolean resumed;
     static final String[] CLIENT_LOCALES={"enUS","enGB","ruRU","deDE","esES","esMX","frFR","koKR","zhCN","zhTW","enCN","enTW"};
     private final Runnable refresh = new Runnable() {
@@ -178,7 +178,7 @@ public final class MainActivity extends Activity {
         buildIntro=text("",13,RealmLauncher.PAPER);callout.addView(buildIntro);
         stepPrimary[SetupReadiness.SERVER]=button(callout,"Build the server on this device",this::openBuild);
         actions.remove(stepPrimary[SetupReadiness.SERVER]);   // stays enabled while a build runs: the build screen shows it
-        getSource=button(callout,"Get the server's source (its database files)",this::getServerSource);getSource.setVisibility(View.GONE);
+        getSource=button(callout,"Get the server's source",this::getServerSource);getSource.setVisibility(View.GONE);
         button(callout,"Guide · bundled or device-built server",()->GuideActivity.open(this,GuideActivity.SERVER));
         Button guideBelow=button(callout,"Show the guide on the bottom screen",()->GuideActivity.openBelow(this,GuideActivity.SERVER));
         actions.remove(guideBelow);
@@ -193,6 +193,7 @@ public final class MainActivity extends Activity {
         // Either/or, per profile: this app's native client, or the server's own Windows client from the folder.
         clientChoiceText=text("",13,Ui.MUTED);step.addView(clientChoiceText);
         clientKind=button(step,"Plays with",this::chooseClientKind);clientKind.setVisibility(View.GONE);
+        clientBuild=button(step,"Client build",this::chooseClientBuild);clientBuild.setVisibility(View.GONE);
         // The server's own client program runs only once its owner has said so, for exactly that program.
         allowClient=button(step,"Check and allow the folder's client program",this::askAboutClientProgram);allowClient.setVisibility(View.GONE);
         stepPrimary[SetupReadiness.CLIENT]=button(step, "Link client folder · SD card, no copy", this::explainLinkedFolder);
@@ -366,7 +367,7 @@ public final class MainActivity extends Activity {
             return "Not included in this build";
         } else {
             String revision="";
-            try{revision=profile.recipe().bundled()?BuildConfig.ESTERIA_SERVER_REVISION:named==null?"":named.serverRevision();}catch(IOException unknown){revision="";}
+            try{revision=named==null?"":io.github.russianranger.esteria.runtime.ServerVersions.revision(named);}catch(IOException unknown){revision="";}
             server=profile.label+(revision.isEmpty()?" server":" "+shortRevision(revision)+" server");
             boolean own=false,standard=false;
             try{own=io.github.russianranger.esteria.runtime.ClientRuntimeSetup.packagedFor(profile.recipe());standard=profile.recipe().standardLayout();}catch(IOException unknown){own=false;}
@@ -418,16 +419,20 @@ public final class MainActivity extends Activity {
             io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named) {
         io.github.russianranger.esteria.core.profile.ServerRecipe recipe=null;
         try{recipe=profile.recipe();}catch(IOException missing){recipe=null;}
-        String key=profile.id+"|"+(named==null?"":named.client)+"|"+(recipe==null);
+        boolean bundled=false;
+        try{bundled=recipe!=null&&(named==null?recipe.bundled():named.bundledServer());}catch(IOException missing){bundled=false;}
+        String key=profile.id+"|"+(named==null?"":named.client+"|"+named.ref)+"|"+(recipe==null)+bundled;
         if(key.equals(recipeShown))return;
         recipeShown=key;
-        boolean bundled=recipe!=null&&recipe.bundled(), stock=profile.isStock();
+        boolean stock=profile.isStock();
         serverIntro.setText(recipe==null?"The recipe this profile was made from is not installed. Import its file again: Options → Server recipes."
             :bundled?"The bundled server comes with the app and is ready to use: nothing to download or compile."
+            :recipe.bundled()?"This profile runs a version of "+profile.label+" built on this device. The app also carries one, ready to use."
             :profile.label+" is built on this device from its own source; the app does not carry it ready-made.");
-        buildIntro.setText(bundled?"Compile the same server on this device from a build kit, with no network: hours of heavy work, best "
+        buildIntro.setText(bundled?"Compile the same server on this device, or a newer version of it from its source, with no network: hours of heavy work, best "
             +"while charging. "+(stock?"For profiles made from another template. ":"")+"The bundled server stays ready meanwhile."
-            :"Import its build kit, build it with no network (hours of heavy work, best while charging), then choose Use this build.");
+            :"Get the server's source, import the build tools once, and build it with no network (hours of heavy work, best while charging). Newer versions later "
+            +"take less: what did not change is compiled already.");
         boolean choice=recipe!=null&&!stock&&recipe.clientKinds.size()>1;
         clientKind.setVisibility(choice?View.VISIBLE:View.GONE);
         clientChoiceText.setVisibility(choice?View.VISIBLE:View.GONE);
@@ -448,16 +453,9 @@ public final class MainActivity extends Activity {
             :"esteria-custom".equals(profile.id)?"This profile needs the Esteria client folder (its own Wow.exe and the Esteria patches)."
             :"This profile needs the client folder players of "+profile.label+" use (its Wow.exe, Data and Interface folders).");
     }
-    /** The build screen, on this profile's own kit. */
+    /** The build screen: it opens on a running build, else on the version of this profile's server. */
     private void openBuild() {
-        Intent intent=new Intent(this,BuildActivity.class);
-        try{
-            io.github.russianranger.esteria.core.profile.ServerProfile profile=service==null?null:service.activeProfile();
-            io.github.russianranger.esteria.core.serverbuild.KitManifest kit=profile==null?null
-                :io.github.russianranger.esteria.serverbuild.BuildKits.forRecipe(this,profile.recipe());
-            if(kit!=null&&!service.building())intent.putExtra(SessionService.KIT_ID,kit.kitId);
-        }catch(IOException none){/* The build screen explains what it can build. */}
-        startActivity(intent);
+        startActivity(new Intent(this,BuildActivity.class));
     }
     /** The recipe's own repository at the exact commit this profile runs: the lookup and every link are still shown first. */
     private void getServerSource() {
@@ -465,9 +463,8 @@ public final class MainActivity extends Activity {
         io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=service.activeNamedProfile();
         Intent intent=new Intent(this,SourcesActivity.class);
         try{
-            io.github.russianranger.esteria.core.profile.ServerRecipe recipe=service.activeProfile().recipe();
-            String repository=named!=null&&!named.repo.isEmpty()?named.repo:recipe.repository;
-            String commit=named==null?recipe.commit:named.serverRevision();
+            String repository=named==null?"":named.sourceRepository();
+            String commit=named==null?"":named.sourceCommit();
             if(!repository.isEmpty()&&!commit.isEmpty())intent.putExtra(SourcesActivity.REPOSITORY,repository).putExtra(SourcesActivity.COMMIT,commit);
         }catch(IOException none){/* The sources screen opens without a suggestion. */}
         startActivity(intent);
@@ -517,6 +514,53 @@ public final class MainActivity extends Activity {
                 operation(new Intent(this,SessionService.class).setAction(SessionService.CHOOSE_CLIENT).putExtra(SessionService.CLIENT_KIND,kinds[index]));
             }).setNegativeButton("Cancel",null).show();
     }
+    /** The builds of the app's own client this profile can play with: the one in the app, and client packages that came as a ZIP. */
+    private void chooseClientBuild() {
+        SessionService bound=service;
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=bound==null?null:bound.activeNamedProfile();
+        if(named==null)return;
+        new Thread(()->{
+            java.util.List<io.github.russianranger.esteria.core.clientpackage.ClientPackage> found=new java.util.ArrayList<>();
+            io.github.russianranger.esteria.core.profile.ServerRecipe recipe;boolean packaged;
+            try{
+                java.nio.file.Path root=getFilesDir().getCanonicalFile().toPath();
+                recipe=named.template().recipe();packaged=io.github.russianranger.esteria.runtime.ClientRuntimeSetup.packagedFor(recipe);
+                found.addAll(new io.github.russianranger.esteria.core.clientpackage.ClientPackageStore(root).list());
+            }catch(IOException unreadable){return;}
+            io.github.russianranger.esteria.core.profile.ServerRecipe server=recipe;boolean own=packaged;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                java.util.List<String> labels=new java.util.ArrayList<>();
+                java.util.List<Runnable> actions=new java.util.ArrayList<>();
+                if(own){labels.add("The client that comes with the app");actions.add(()->operation(new Intent(this,SessionService.class).setAction(SessionService.CLIENT_PACKAGE_USE)));}
+                for(io.github.russianranger.esteria.core.clientpackage.ClientPackage each:found) {
+                    boolean fits=each.fits(server.questLogSlots,server.containerSlots);
+                    labels.add(each.label()+(fits?"":" · for another server"));
+                    actions.add(()->clientPackageDetails(each,named,fits));
+                }
+                labels.add("+  Import a client package (ZIP)…");
+                actions.add(()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/zip","application/x-zip-compressed","application/octet-stream"}),CLIENT_PACKAGE_FILE));
+                new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle("Client build for "+named.name)
+                    .setItems(labels.toArray(new String[0]),(dialog,index)->actions.get(index).run()).setNegativeButton("Close",null).show();
+            });
+        },"azm-client-packages").start();
+    }
+    /** What a client package is, by its own descriptor, and the owner's word before anything of it runs. */
+    private void clientPackageDetails(io.github.russianranger.esteria.core.clientpackage.ClientPackage chosen,
+            io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named,boolean fits) {
+        android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this,R.style.RealmDialog).setTitle(chosen.label())
+            .setMessage("Source revision "+chosen.clientRevision+"\nPackage SHA-256 "+chosen.id+"\n"+(chosen.totalBytes>>20)+" MB, "
+                +(chosen.ownTranslator?"with its own shader translator":"with the app's shader translator")+".\n\nThis program runs inside the app with the access the app has. "
+                +"Allow it only if it comes from the people who build this client; compare the SHA-256 with the one they publish."
+                +(fits?"":"\n\nIt speaks another server's layout than "+named.template().label+" does, so this profile cannot use it."))
+            .setNeutralButton("Remove it",(view,which)->operation(new Intent(this,SessionService.class).setAction(SessionService.CLIENT_PACKAGE_REMOVE)
+                .putExtra(SessionService.CLIENT_PACKAGE,chosen.id)))
+            .setNegativeButton("Close",null);
+        if(fits)dialog.setPositiveButton("Allow and use it",(view,which)->operation(new Intent(this,SessionService.class).setAction(SessionService.CLIENT_PACKAGE_USE)
+            .putExtra(SessionService.CLIENT_PACKAGE,chosen.id)));
+        dialog.show();
+    }
     private void chooseDataFolder() {
         if(!LinkedClientFolders.hasAccess()){explainLinkedFolder();return;}
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),DATA_FOLDER);
@@ -559,8 +603,15 @@ public final class MainActivity extends Activity {
         for(int i=0;i<steps.length;i++)if(steps[i]!=null)steps[i].show(ready.steps[i],i==ready.next);
         if(useBundled!=null)useBundled.setVisibility(ready.deviceBuildInUse?View.VISIBLE:View.GONE);
         if(moveClient!=null)moveClient.setVisibility(ready.clientMisfit?View.VISIBLE:View.GONE);
-        if(getSource!=null)getSource.setVisibility(ready.sourceMissing?View.VISIBLE:View.GONE);
+        if(getSource!=null){
+            getSource.setVisibility(ready.sourceMissing?View.VISIBLE:View.GONE);
+            relabel(getSource,ready.sourceUnchosen?"Choose the server's source (GitHub or an archive)":"Get the server's source");
+        }
         if(allowClient!=null)allowClient.setVisibility(ready.clientNeedsWord?View.VISIBLE:View.GONE);
+        if(clientBuild!=null){
+            clientBuild.setVisibility(ready.clientBuild.isEmpty()?View.GONE:View.VISIBLE);
+            relabel(clientBuild,"Client build · "+ready.clientBuild);
+        }
         if(extrasReviewed!=null)relabel(extrasReviewed,ready.steps[SetupReadiness.EXTRAS].done()?"Reviewed ✓ · tap to undo":"Mark the extras as reviewed");
         if(readyChecklist!=null){
             String[] names={"Server","Client","World"};
@@ -644,15 +695,15 @@ public final class MainActivity extends Activity {
                 +"objects are kept.\n\nResume with "+ready.resumeWorkers+" worker"+(ready.resumeWorkers==1?"":"s")+", one fewer than it "
                 +"had? Close other apps and games first.")
             .setPositiveButton("Resume the build",(dialog,which)->{
-                SetupReadiness.acknowledge(this,ready.buildInterruptions);
+                SetupReadiness.acknowledge(this,ready.kitId,ready.buildInterruptions);
                 operation(new Intent(this,SessionService.class).setAction(SessionService.BUILD_SERVER).putExtra(SessionService.KIT_ID,ready.kitId));
                 BuildMonitor.show(this,line->{SessionService bound=service;if(bound!=null)bound.note(line);});
             })
             .setNeutralButton("Open the build screen",(dialog,which)->{
-                SetupReadiness.acknowledge(this,ready.buildInterruptions);
+                SetupReadiness.acknowledge(this,ready.kitId,ready.buildInterruptions);
                 startActivity(new Intent(this,BuildActivity.class));
             })
-            .setNegativeButton("Later",(dialog,which)->SetupReadiness.acknowledge(this,ready.buildInterruptions)).show();
+            .setNegativeButton("Later",(dialog,which)->SetupReadiness.acknowledge(this,ready.kitId,ready.buildInterruptions)).show();
     }
     private void toggleBottomScreen() {
         BottomScreenHold.setMode(this,BottomScreenHold.mode(this).next());
@@ -1002,6 +1053,8 @@ public final class MainActivity extends Activity {
                 .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
         else if (request == DATA_FOLDER) operation(new Intent(this, SessionService.class).setAction(SessionService.ESTERIA_MAPS)
                 .putExtra(SessionService.MAP_SOURCE,"folder").setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        else if (request == CLIENT_PACKAGE_FILE) operation(new Intent(this, SessionService.class).setAction(SessionService.CLIENT_PACKAGE_IMPORT)
+                .setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         else if (request == RECIPE_FILE) operation(new Intent(this, SessionService.class).setAction(SessionService.RECIPE_IMPORT)
                 .setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         else if (request == PROFILE_TEMPLATE_IMPORT) operation(new Intent(this, SessionService.class)
@@ -1093,11 +1146,8 @@ public final class MainActivity extends Activity {
                     .putExtra(SessionService.PROFILE_FAMILY,offered.get(checked).id));
             }).setNegativeButton("Cancel",null).show();
     }
-    /** A template whose server this version can provide: bundled, or built from a kit it pins. */
-    private boolean buildable(io.github.russianranger.esteria.core.profile.ServerProfile template) {
-        try{return template.isStock()||template.recipe().bundled()||io.github.russianranger.esteria.serverbuild.BuildKits.forRecipe(this,template.recipe())!=null;}
-        catch(IOException unknown){return false;}
-    }
+    /** A template whose server can be had here: every recipe's, since servers are built from stored sources. */
+    private boolean buildable(io.github.russianranger.esteria.core.profile.ServerProfile template) { return template.isStock()||!template.missing(); }
     private void renameProfile(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile) {
         android.widget.EditText name=nameField(profile.name);
         LinearLayout form=new LinearLayout(this);form.setPadding(dp(18),dp(8),dp(18),0);form.addView(name,new LinearLayout.LayoutParams(-1,-2));

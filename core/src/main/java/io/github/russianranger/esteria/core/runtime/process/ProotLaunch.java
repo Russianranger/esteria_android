@@ -57,7 +57,7 @@ public final class ProotLaunch {
             this.linked = false;
             if (source == null || destination == null || !Arrays.asList("/esteria-client", "/esteria-data",
                     "/esteria-data-admission", "/esteria-content", "/esteria-server", "/esteria-server-programs", "/esteria-server-content", "/esteria-server-extractors", "/esteria-bridges", "/esteria-shaders", "/esteria-shader-tools", "/esteria-stock-client", "/esteria-shader-repair", "/esteria-turnip",
-                    "/esteria-world", "/esteria-terrain", "/esteria-navigation", "/esteria-addons", "/azm-kit", "/azm-vault", "/azm-content",
+                    "/esteria-world", "/esteria-terrain", "/esteria-navigation", "/esteria-addons", "/azm-kit", "/azm-vault", "/azm-content", "/azm-toolchain", "/azm-ccache",
                     io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_HELPERS,
                     io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_LAYERS).contains(destination))
                 throw new IllegalArgumentException("Unsupported runtime provider mount");

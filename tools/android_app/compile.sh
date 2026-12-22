@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# compile.sh WORK CLASS: one of this folder's tests as WORK/observer.jar, a DEX that holds nothing of the app's.
+# compile.sh WORK CLASS...: this folder's tests, each with what it uses of the others, as WORK/observer.jar: a DEX that holds nothing of the app's.
 set -euo pipefail
-work=$1 observer=$2
+work=$1; shift
 mkdir -p "$work/classes" "$work/generated/io/github/russianranger/esteria"
 python3 - "$work" <<'PY'
 from pathlib import Path
@@ -14,10 +14,11 @@ stub = Path(sys.argv[1]) / 'generated/io/github/russianranger/esteria/BuildConfi
 stub.write_text('package io.github.russianranger.esteria; public final class BuildConfig {\n'
                 + ''.join(f'public static {kind} {name};\n' for name, kind in fields.items()) + '}\n')
 PY
+set -- "${@/#/tools/android_app/}"
 platform="$ANDROID_HOME/platforms/android-35/android.jar"
 javac --release 17 -implicit:none -cp "$platform" -sourcepath "app/src/main/java:core/src/main/java:$work/generated" \
-    -d "$work/classes" tools/android_app/InstalledApp.java "tools/android_app/$observer.java"
-if find "$work/classes" -type f ! -name "$observer*.class" ! -name 'InstalledApp*.class' | grep -q .; then
+    -d "$work/classes" tools/android_app/InstalledApp.java "${@/%/.java}"
+if find "$work/classes" -type f ! -name '*OnAndroid*.class' ! -name 'InstalledApp*.class' | grep -q .; then
     echo "Unexpected product class in observer DEX" >&2
     exit 1
 fi

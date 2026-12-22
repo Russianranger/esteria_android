@@ -17,7 +17,10 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import io.github.russianranger.esteria.core.profile.ProfileRegistry;
+import io.github.russianranger.esteria.core.profile.ServerRecipe;
 import io.github.russianranger.esteria.core.source.GitHubSource;
+import io.github.russianranger.esteria.core.source.ServerSources;
 import io.github.russianranger.esteria.core.source.SourcePlan;
 import io.github.russianranger.esteria.core.source.SourceSet;
 import io.github.russianranger.esteria.core.source.SourceVault;
@@ -41,6 +44,8 @@ public final class SourcesActivity extends Activity {
     private static final int IMPORT = 1;
     /** Opens with this repository and commit already chosen (a recipe's own source); the lookup is still confirmed first. */
     static final String REPOSITORY = "repository", COMMIT = "commit";
+    /** As the commit: what the repository's main branch is now. GitHub calls it HEAD. */
+    static final String NEWEST = "HEAD";
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
     private SessionService service;
@@ -57,6 +62,11 @@ public final class SourcesActivity extends Activity {
     private volatile java.util.Map<String, List<SourcePlan.Part>> missing = Collections.emptyMap();
     private LinearLayout setList, planList;
     private TextView setsHeading, plansHeading, objectsHeading;
+    /** The active profile's server: which source it runs, and what to do with the stored ones. */
+    private LinearLayout profileCard;
+    private volatile ProfileRegistry.Profile profile;
+    /** The profile has no programs and no database yet, so its source can still be chosen freely. */
+    private volatile boolean profileFree;
     private Button fromGitHub;
     /** The GitHub lookup in progress (off the UI thread); cancelled by its dialog. */
     private volatile boolean lookupCancelled;
@@ -91,13 +101,14 @@ public final class SourcesActivity extends Activity {
         TextView title = Ui.text(this, "Server sources", 24, RealmLauncher.GOLD);
         title.setTypeface(display, Typeface.BOLD);
         page.addView(title);
-        page.addView(Ui.text(this, "Server source archives, stored untouched. Server builds will start from these.", 14, RealmLauncher.PAPER));
+        page.addView(Ui.text(this, "Server source archives, stored untouched. Servers are built from these.", 14, RealmLauncher.PAPER));
+        profileCard = card(page, RealmLauncher.GOLD);
+        profileCard.setVisibility(View.GONE);
         Ui.about(this, page, "Each archive is kept exactly as it came, named by its SHA-256, once for all profiles. "
             + BuildConfig.APP_NAME + " looks at the names inside it (it unpacks and runs nothing) to recognise the server family "
             + "(AzerothCore, TrinityCore or CMaNGOS) and reads the commit GitHub writes into its archives, so an archive "
             + "downloaded from GitHub is tied to its exact commit. A source it does not recognise is kept, but nothing can build "
-            + "it until a recipe for its family exists. Imports keep only the file's name, never where it was on the device. "
-            + "Getting a source straight from GitHub at an exact commit comes next; building from these sources follows.");
+            + "it until a recipe for its family exists. Imports keep only the file's name, never where it was on the device.");
         fromGitHub = button(page, "Get a source from GitHub", this::askGitHub, true);
         importSource = button(page, "Import a source archive (ZIP or tar.gz)", this::chooseArchive, false);
         setsHeading = heading(page, "Ready to build");
@@ -125,10 +136,34 @@ public final class SourcesActivity extends Activity {
         bound = bindService(new Intent(this, SessionService.class), connection, Context.BIND_AUTO_CREATE);
         ui.post(() -> fromGitHub.requestFocus());
         String wanted = savedState == null ? getIntent().getStringExtra(REPOSITORY) : null, commit = getIntent().getStringExtra(COMMIT);
-        if (wanted != null && commit != null) ui.post(() -> {
-            try { confirmLookup(GitHubSource.repo(wanted), commit); }
-            catch (IOException invalid) { message("Not a GitHub source", invalid.getMessage()); }
-        });
+        if (wanted != null && commit != null) ui.post(() -> startWith(wanted, commit));
+    }
+
+    /** A version of the active profile's server, asked for by another page: its source and what its recipe adds to it. */
+    private void startWith(String repository, String commit) {
+        try { reader.execute(() -> {
+            List<String[]> wanted = new ArrayList<>();
+            String problem = null;
+            try {
+                GitHubSource.Repo repo = GitHubSource.repo(repository);
+                ProfileRegistry.Profile named = new io.github.russianranger.esteria.core.profile.ProfileStore(root).peekProfile();
+                ServerRecipe recipe = named == null || named.template().missing() || named.template().isStock() ? null : named.template().recipe();
+                if (recipe != null && GitHubSource.isCommit(commit)) {
+                    for (ServerSources.Wanted piece : ServerSources.find(new SourceVault(root.resolve("vault")), recipe, repo.url(), commit).missing)
+                        wanted.add(new String[]{piece.repo, piece.commit});
+                } else {
+                    wanted.add(new String[]{repo.url(), commit});
+                    if (recipe != null) for (ServerRecipe.Module module : recipe.modules) wanted.add(new String[]{GitHubSource.WEB + "/" + module.repository, module.commit});
+                }
+            } catch (IOException | RuntimeException invalid) { problem = invalid.getMessage(); }
+            String failed = problem;
+            ui.post(() -> {
+                if (isFinishing()) return;
+                if (failed != null) message("Not a GitHub source", failed);
+                else if (wanted.isEmpty()) message("Already stored", "Everything this version needs is stored. Build it: Setup → step 1 → Build the server on this device.");
+                else confirmLookup(wanted);
+            });
+        }); } catch (java.util.concurrent.RejectedExecutionException closing) { /* The screen is closing. */ }
     }
 
     @Override protected void onResume() { super.onResume(); readAt = 0; ui.post(refresh); }
@@ -174,6 +209,11 @@ public final class SourcesActivity extends Activity {
                     java.util.Map<String, List<SourcePlan.Part>> needs = new java.util.HashMap<>();
                     for (SourcePlan plan : waiting) needs.put(plan.fileName(), vault.missing(plan));
                     sets = vault.sets(); plans = waiting; missing = needs;
+                    ProfileRegistry.Profile named = null;
+                    try { named = new io.github.russianranger.esteria.core.profile.ProfileStore(root).peekProfile(); } catch (IOException switching) { named = null; }
+                    profile = named != null && !named.template().missing() && !named.template().isStock() ? named : null;
+                    profileFree = profile != null && io.github.russianranger.esteria.core.serverbuild.BuiltPrograms.read(root).current == null
+                        && !io.github.russianranger.esteria.runtime.EsteriaServer.databasePrepared(root);
                     entries = read; readError = "";
                 } catch (IOException | RuntimeException unreadable) {
                     readError = "The source store cannot be read: " + unreadable.getMessage();
@@ -187,12 +227,14 @@ public final class SourcesActivity extends Activity {
         List<SourceSet> complete = sets;
         List<SourcePlan> waiting = plans;
         java.util.Map<String, List<SourcePlan.Part>> needs = missing;
-        StringBuilder key = new StringBuilder(readError);
+        ProfileRegistry.Profile named = profile;
+        StringBuilder key = new StringBuilder(readError).append(named == null ? "" : named.slot + named.name + named.ref).append(profileFree);
         for (SourceVault.Entry entry : current) key.append(entry.sha256).append(entry.origins.size());
         for (SourceSet set : complete) key.append(set.fileName());
         for (SourcePlan plan : waiting) key.append(plan.fileName()).append(needs.containsKey(plan.fileName()) ? needs.get(plan.fileName()).size() : -1);
         if (key.toString().equals(shown)) return;
         shown = key.toString();
+        showProfile(named);
         showSets(complete, current);
         showPlans(waiting, needs);
         list.removeAllViews();
@@ -211,7 +253,43 @@ public final class SourcesActivity extends Activity {
             for (SourceVault.Origin origin : entry.origins) card.addView(Ui.text(this, "From " + origin(origin), 13, RealmLauncher.PAPER));
             if (entry.family.isEmpty())
                 card.addView(Ui.text(this, "Not a server this app recognises: it is kept, but nothing builds it.", 13, Ui.MUTED));
+            // An archive imported on its own (no submodules): GitHub's ZIP says its commit, its folder which repository it is.
+            boolean ofSet = false, imported = false;
+            for (SourceSet set : complete) ofSet |= set.commit.equals(entry.commit);
+            for (SourceVault.Origin origin : entry.origins) imported |= origin.kind.equals("import");
+            if (imported && !ofSet) offer(card, entry.family, addressOf(entry), entry.commit);
         }
+    }
+
+    /** Which source the active profile's server is, and the way to a newer one. */
+    private void showProfile(ProfileRegistry.Profile named) {
+        profileCard.setVisibility(named == null ? View.GONE : View.VISIBLE);
+        profileCard.removeAllViews();
+        if (named == null) return;
+        String repository = "", commit = "";
+        boolean carried = false;
+        try { repository = named.sourceRepository(); commit = named.sourceCommit(); carried = named.bundledServer(); } catch (IOException missing) { /* Shown without them. */ }
+        profileCard.addView(Ui.text(this, named.name + " · " + named.template().label, 15, RealmLauncher.GOLD));
+        profileCard.addView(Ui.text(this, carried ? "Runs the server that comes with the app. A newer version of it can be built here from its source."
+            : commit.isEmpty() ? "Its server has no source yet: get one below, then choose it for this profile."
+            : "Its server is " + (repository.isEmpty() ? "" : repository.replace("https://github.com/", "") + " at ") + commit.substring(0, 12) + ".", 13, RealmLauncher.PAPER));
+        String address = repository;
+        if (!address.isEmpty()) button(profileCard, "Look for a newer version of " + address.substring(address.lastIndexOf('/') + 1) + "…", () -> startWith(address, NEWEST), false);
+    }
+
+    /** What the active profile can do with a stored server source: take it as its own while it has none, else build it as another version. */
+    private void offer(LinearLayout card, String family, String repository, String commit) {
+        ProfileRegistry.Profile named = profile;
+        if (named == null || !family.equals("azerothcore") || commit.isEmpty()) return;
+        String mine = "", address = "";
+        boolean carried = false;
+        try { mine = named.sourceCommit(); address = named.sourceRepository(); carried = named.bundledServer(); } catch (IOException missing) { return; }
+        boolean same = address.isEmpty() || repository.equalsIgnoreCase(address);
+        if (profileFree && !carried && !commit.equals(mine) && (same || named.repo.isEmpty() && address.isEmpty() || !named.repo.isEmpty()))
+            button(card, "Use this source for " + named.name, () -> operation(new Intent(this, SessionService.class).setAction(SessionService.CHOOSE_SOURCE)
+                .putExtra(SessionService.SOURCE_REPOSITORY, repository).putExtra(SessionService.SOURCE_COMMIT, commit)), true);
+        else if (same) button(card, "Build this for " + named.name + "…", () -> startActivity(new Intent(this, BuildActivity.class)
+            .putExtra(SessionService.SOURCE_COMMIT, commit)), false);
     }
 
     private void showSets(List<SourceSet> complete, List<SourceVault.Entry> stored) {
@@ -229,7 +307,8 @@ public final class SourcesActivity extends Activity {
             for (SourceSet.Part part : set.parts)
                 card.addView(Ui.text(this, part.path + ": " + part.repo.replace("https://github.com/", "") + " at " + part.commit.substring(0, 12),
                     13, RealmLauncher.PAPER));
-            if (family.isEmpty()) card.addView(Ui.text(this, "Not a server this app recognises: nothing builds it.", 13, Ui.MUTED));
+            if (family.isEmpty()) card.addView(Ui.text(this, "Not a server this app recognises: nothing builds it by itself.", 13, Ui.MUTED));
+            offer(card, family, set.repo, set.commit);
         }
     }
 
@@ -252,10 +331,20 @@ public final class SourcesActivity extends Activity {
             String copied = links.toString();
             Button copy = button(card, "Copy these links", () -> copyLinks(copied), false);
             copy.setEnabled(true);
-            button(card, "Download them now", () -> confirmDownload(plan, false), false);
+            button(card, "Download them now", () -> confirmDownload(Collections.singletonList(plan), false), false);
             button(card, "Forget this source", () -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.SOURCE_PLAN_REMOVE).putExtra(SessionService.SOURCE_PLAN, plan.json())), false);
         }
+    }
+
+    /** The address of an imported archive: the profile's repository when the archive is named after it, else one that only names the commit. */
+    private String addressOf(SourceVault.Entry entry) {
+        ProfileRegistry.Profile named = profile;
+        try {
+            String address = named == null ? "" : named.sourceRepository();
+            if (!address.isEmpty() && io.github.russianranger.esteria.core.source.SourceHead.read(new SourceVault(root.resolve("vault")).object(entry.sha256)).isOf(address)) return address;
+        } catch (IOException unreadable) { /* It keeps its own name. */ }
+        return entry.commit.isEmpty() ? "" : GitHubSource.WEB + "/imported/" + entry.commit.substring(0, 12);
     }
 
     static String familyLabel(String family) {
@@ -300,44 +389,68 @@ public final class SourcesActivity extends Activity {
                     GitHubSource.Repo repo = GitHubSource.repo(repository.getText().toString());
                     String given = ref.getText().toString().trim();
                     if (!GitHubSource.isCommit(given)) GitHubSource.refName(given);
-                    confirmLookup(repo, given);
+                    confirmLookup(Collections.singletonList(new String[]{repo.url(), given}));
                 } catch (IOException invalid) { message("Not a GitHub source", invalid.getMessage()); }
             }).setNegativeButton("Cancel", null).show();
     }
 
-    /** First choice: the small reads that find the commit and the submodules. Nothing is stored by them. */
-    private void confirmLookup(GitHubSource.Repo repo, String ref) {
-        StringBuilder links = new StringBuilder();
+    /** First choice: the small reads that find the commits and the submodules, for each {repository, commit or branch}. Nothing is stored by them. */
+    private void confirmLookup(List<String[]> wanted) {
+        StringBuilder links = new StringBuilder(), names = new StringBuilder();
+        List<GitHubSource.Repo> repos = new ArrayList<>();
         try {
-            boolean commit = GitHubSource.isCommit(ref);
-            if (!commit) links.append("• ").append(GitHubSource.resolveUrl(repo, ref)).append("\n   (which commit ").append(ref).append(" is now)\n");
-            links.append("• ").append(commit ? GitHubSource.gitmodulesUrl(repo, ref) : GitHubSource.RAW + "/" + repo.label() + "/<that commit>/.gitmodules")
-                .append("\n   (its submodules, if any)\n");
-            links.append("• ").append(GitHubSource.API).append("/repos/").append(repo.label()).append("/contents/<path>?ref=<commit>\n   (once for each submodule: the commit it records)");
+            for (String[] each : wanted) {
+                GitHubSource.Repo repo = GitHubSource.repo(each[0]);
+                repos.add(repo);
+                names.append(names.length() == 0 ? "" : ", ").append(repo.label());
+                boolean commit = GitHubSource.isCommit(each[1]);
+                if (!commit) links.append("• ").append(GitHubSource.resolveUrl(repo, each[1])).append("\n   (which commit ")
+                    .append(each[1].equals(NEWEST) ? "its main branch" : each[1]).append(" is now)\n");
+                links.append("• ").append(commit ? GitHubSource.gitmodulesUrl(repo, each[1]) : GitHubSource.RAW + "/" + repo.label() + "/<that commit>/.gitmodules")
+                    .append("\n   (its submodules, if any)\n");
+            }
+            links.append("• ").append(GitHubSource.API).append("/repos/<repository>/contents/<path>?ref=<commit>\n   (once for each submodule: the commit it records)");
         } catch (IOException invalid) { message("Not a GitHub source", invalid.getMessage()); return; }
-        TextView body = Ui.text(this, "To find exactly what " + repo.label() + " needs, " + BuildConfig.APP_NAME + " first reads these from GitHub "
+        TextView body = Ui.text(this, "To find exactly what " + names + " needs, " + BuildConfig.APP_NAME + " first reads these from GitHub "
             + "(small files; nothing is stored yet):\n\n" + links + "\n\nThen it shows every archive it would download, and you choose again.",
             14, RealmLauncher.PAPER);
         body.setPadding(dp(18), dp(8), dp(18), 0);
         body.setTextIsSelectable(true);
-        new android.app.AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Look up " + repo.label() + "?").setView(scrolled(body))
-            .setPositiveButton("Allow lookup", (dialog, which) -> lookUp(repo, ref))
-            .setNeutralButton("Offline only", (dialog, which) -> offlineWithoutLookup(repo, ref))
+        new android.app.AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Look up " + repos.get(0).label() + (repos.size() > 1 ? " and " + (repos.size() - 1) + " more" : "") + "?")
+            .setView(scrolled(body))
+            .setPositiveButton("Allow lookup", (dialog, which) -> lookUp(repos, wanted))
+            .setNeutralButton("Offline only", (dialog, which) -> offlineWithoutLookup(repos, wanted))
             .setNegativeButton("Cancel", null).show();
     }
 
-    private void lookUp(GitHubSource.Repo repo, String ref) {
+    private void lookUp(List<GitHubSource.Repo> repos, List<String[]> wanted) {
         lookupCancelled = false;
         TextView progress = Ui.text(this, "Reading from GitHub…", 14, RealmLauncher.PAPER);
         progress.setPadding(dp(18), dp(12), dp(18), dp(6));
-        android.app.AlertDialog waiting = new android.app.AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Looking up " + repo.label())
+        android.app.AlertDialog waiting = new android.app.AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Looking up " + repos.get(0).label())
             .setView(progress).setCancelable(false).setNegativeButton("Stop", (dialog, which) -> lookupCancelled = true).show();
         try {
             reader.execute(() -> {
                 try {
-                    SourcePlan plan = SourceDownloads.lookUp(repo, ref, url -> ui.post(() -> progress.setText("Reading " + url)),
-                        () -> lookupCancelled);
-                    ui.post(() -> { dismiss(waiting); if (!lookupCancelled && !isFinishing()) confirmDownload(plan, true); });
+                    List<SourcePlan> found = new ArrayList<>();
+                    SourceVault vault = new SourceVault(root.resolve("vault"));
+                    boolean stored = true;
+                    for (int i = 0; i < repos.size() && !lookupCancelled; i++) {
+                        SourcePlan plan = SourceDownloads.lookUp(repos.get(i), wanted.get(i)[1], url -> ui.post(() -> progress.setText("Reading " + url)), () -> lookupCancelled);
+                        found.add(plan);
+                        stored &= vault.missing(plan).isEmpty();
+                    }
+                    ProfileRegistry.Profile named = profile;
+                    String mine = "";
+                    try { if (named != null) mine = named.bundledServer() ? BuildConfig.ESTERIA_SERVER_REVISION : named.sourceCommit(); } catch (IOException unknown) { mine = ""; }
+                    boolean current = found.size() > 0 && found.get(0).commit.equals(mine) && !GitHubSource.isCommit(wanted.get(0)[1]), have = stored;
+                    ui.post(() -> {
+                        dismiss(waiting);
+                        if (lookupCancelled || isFinishing()) return;
+                        if (current) message("No newer version", found.get(0).label() + " is what " + named.name + " runs already.");
+                        else if (have) record(found);
+                        else confirmDownload(found, true);
+                    });
                 } catch (IOException | RuntimeException failed) {
                     ui.post(() -> {
                         dismiss(waiting);
@@ -348,30 +461,40 @@ public final class SourcesActivity extends Activity {
         } catch (java.util.concurrent.RejectedExecutionException closing) { dismiss(waiting); }
     }
 
+    /** Every archive is here already: the plans only have to be completed, without the network. */
+    private void record(List<SourcePlan> plans) { operation(new Intent(this, SessionService.class).setAction(SessionService.SOURCE_GITHUB).putExtra(SessionService.SOURCE_PLANS, json(plans))); }
+
+    private static String[] json(List<SourcePlan> plans) {
+        String[] texts = new String[plans.size()];
+        for (int i = 0; i < texts.length; i++) texts[i] = plans.get(i).json();
+        return texts;
+    }
+
     private static void dismiss(android.app.Dialog dialog) {
         try { dialog.dismiss(); } catch (RuntimeException gone) { /* The screen closed meanwhile. */ }
     }
 
-    /** Second choice: every archive link. Allow download, or Offline only (the plan waits for imported archives). */
-    private void confirmDownload(SourcePlan plan, boolean fresh) {
+    /** Second choice: every archive link. Allow download, or Offline only (the plans wait for imported archives). */
+    private void confirmDownload(List<SourcePlan> plans, boolean fresh) {
         StringBuilder text = new StringBuilder();
-        if (!plan.resolvedFrom.isEmpty())
-            text.append(plan.resolvedFrom).append(" was commit ").append(plan.commit).append(" when looked up. That commit is what will be "
-                + "recorded; ").append(plan.resolvedFrom).append(" itself never selects a source.\n\n");
-        text.append(plan.submodules.isEmpty() ? "No submodules. " : plan.submodules.size() + (plan.submodules.size() == 1 ? " submodule. " : " submodules. "))
+        for (SourcePlan plan : plans) if (!plan.resolvedFrom.isEmpty())
+            text.append(plan.resolvedFrom.equals(NEWEST) ? "The main branch" : plan.resolvedFrom).append(" was commit ").append(plan.commit).append(" when looked up. That commit is what will be "
+                + "recorded; the branch itself never selects a source.\n\n");
+        int submodules = 0;
+        for (SourcePlan plan : plans) submodules += plan.submodules.size();
+        text.append(submodules == 0 ? "No submodules. " : submodules + (submodules == 1 ? " submodule. " : " submodules. "))
             .append("These archives would be downloaded (github.com hands them out from codeload.github.com):\n");
-        try { for (String url : plan.archiveUrls()) text.append("\n• ").append(url); }
+        try { for (SourcePlan plan : plans) for (String url : plan.archiveUrls()) text.append("\n• ").append(url); }
         catch (IOException invalid) { message("The plan is invalid", invalid.getMessage()); return; }
         text.append("\n\nEach is stored untouched and kept only if it records the commit listed. Builds never download anything.");
         TextView body = Ui.text(this, text.toString(), 14, RealmLauncher.PAPER);
         body.setPadding(dp(18), dp(8), dp(18), 0);
         body.setTextIsSelectable(true);
-        new android.app.AlertDialog.Builder(this, R.style.RealmDialog).setTitle(plan.label()).setView(scrolled(body))
-            .setPositiveButton("Allow download", (dialog, which) -> operation(new Intent(this, SessionService.class)
-                .setAction(SessionService.SOURCE_GITHUB).putExtra(SessionService.SOURCE_PLAN, plan.json())))
+        new android.app.AlertDialog.Builder(this, R.style.RealmDialog).setTitle(plans.get(0).label() + (plans.size() > 1 ? " and " + (plans.size() - 1) + " more" : ""))
+            .setView(scrolled(body))
+            .setPositiveButton("Allow download", (dialog, which) -> record(plans))
             .setNeutralButton("Offline only", (dialog, which) -> {
-                if (fresh) operation(new Intent(this, SessionService.class).setAction(SessionService.SOURCE_PLAN_SAVE)
-                    .putExtra(SessionService.SOURCE_PLAN, plan.json()));
+                if (fresh) keep(plans);
                 message("Offline only", "Download these archives on any device, then import each one here with Import a source archive. "
                     + "They are listed under Waiting for archives until every one has arrived; each counts only if it records the commit "
                     + "this source expects.");
@@ -379,17 +502,28 @@ public final class SourcesActivity extends Activity {
             .setNegativeButton("Cancel", null).show();
     }
 
-    /** Offline only before any lookup: with a commit, its archive link; a branch or tag needs its commit first. */
-    private void offlineWithoutLookup(GitHubSource.Repo repo, String ref) {
-        if (!GitHubSource.isCommit(ref)) {
-            message("Offline only", "Offline, " + BuildConfig.APP_NAME + " cannot find which commit " + ref + " is. Open " + repo.url()
-                + "/commits/" + ref + " anywhere, then enter the commit's full 40-character id here.");
-            return;
-        }
+    private void keep(List<SourcePlan> plans) {
+        operation(new Intent(this, SessionService.class).setAction(SessionService.SOURCE_PLAN_SAVE).putExtra(SessionService.SOURCE_PLANS, json(plans)));
+    }
+
+    /** Offline only before any lookup: with commits, their archive links; a branch or tag needs its commit first. */
+    private void offlineWithoutLookup(List<GitHubSource.Repo> repos, List<String[]> wanted) {
+        List<SourcePlan> plans = new ArrayList<>();
+        StringBuilder links = new StringBuilder();
         try {
-            SourcePlan plan = new SourcePlan(repo.url(), GitHubSource.commit(ref), "", System.currentTimeMillis(), Collections.emptyList());
-            operation(new Intent(this, SessionService.class).setAction(SessionService.SOURCE_PLAN_SAVE).putExtra(SessionService.SOURCE_PLAN, plan.json()));
-            message("Offline only", "Download " + plan.archiveUrls().get(0) + " on any device, then import it here. If the source has "
+            for (int i = 0; i < repos.size(); i++) {
+                String ref = wanted.get(i)[1];
+                if (!GitHubSource.isCommit(ref)) {
+                    message("Offline only", "Offline, " + BuildConfig.APP_NAME + " cannot find which commit " + (ref.equals(NEWEST) ? "the main branch" : ref) + " is. Open " + repos.get(i).url()
+                        + "/commits/" + (ref.equals(NEWEST) ? "" : ref) + " anywhere, then enter the commit's full 40-character id here.");
+                    return;
+                }
+                SourcePlan plan = new SourcePlan(repos.get(i).url(), GitHubSource.commit(ref), "", System.currentTimeMillis(), Collections.emptyList());
+                plans.add(plan);
+                links.append(links.length() == 0 ? "" : "\n").append(plan.archiveUrls().get(0));
+            }
+            keep(plans);
+            message("Offline only", "Download on any device, then import here:\n\n" + links + "\n\nIf a source has "
                 + "submodules (its .gitmodules file lists them), look it up once online, or import an archive of the whole source.");
         } catch (IOException invalid) { message("Not a GitHub source", invalid.getMessage()); }
     }

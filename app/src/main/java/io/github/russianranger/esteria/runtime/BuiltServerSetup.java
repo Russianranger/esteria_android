@@ -5,7 +5,7 @@ import io.github.russianranger.esteria.core.profile.ServerProfile;
 import io.github.russianranger.esteria.core.profile.ServerRecipe;
 import io.github.russianranger.esteria.core.runtime.install.RuntimeWork;
 import io.github.russianranger.esteria.core.runtime.process.ProotLaunch;
-import io.github.russianranger.esteria.core.source.SourceSet;
+import io.github.russianranger.esteria.core.source.ServerSources;
 import io.github.russianranger.esteria.core.source.SourceVault;
 import io.github.russianranger.esteria.serverbuild.ServerBuild;
 import java.io.IOException;
@@ -31,17 +31,17 @@ public final class BuiltServerSetup implements ServerPackage {
     private final Context context;
     private final Path root;
     private final ServerRecipe recipe;
-    private final String revision;
+    private final String repository, commit, revision;
     private final ServerRuntimeSetup runtime;
     private final EsteriaProfileSetup tools;
 
-    public BuiltServerSetup(Context context, Path root, ServerProfile template, String revision, ServerRuntimeSetup runtime,
+    /** {@code repository} (a GitHub address, or "") and {@code commit}: the source the profile's server is built from. */
+    public BuiltServerSetup(Context context, Path root, ServerProfile template, String repository, String commit, ServerRuntimeSetup runtime,
             EsteriaProfileSetup tools) throws IOException {
         this.context = context.getApplicationContext(); this.root = root; this.runtime = runtime; this.tools = tools;
         recipe = template.recipe();
-        if (revision == null || !revision.matches("[0-9a-f]{40}"))
-            throw new IOException("Choose the source " + recipe.label + " is built from first (Setup → step 1)");
-        this.revision = revision;
+        this.repository = repository; this.commit = commit;
+        revision = recipe.revision(commit);
     }
 
     @Override public ServerRecipe recipe() { return recipe; }
@@ -57,17 +57,11 @@ public final class BuiltServerSetup implements ServerPackage {
         return EsteriaProfileSetup.regular(contentFolder(root, recipe, revision).resolve("metadata/content.json"));
     }
 
-    /** What the vault holds of this commit: the source and its submodules, or null when the source is not stored. */
-    public static SourceSet storedSource(Path root, String revision) throws IOException {
-        Path vaultFolder = root.resolve("vault");
-        if (!Files.isDirectory(vaultFolder, LinkOption.NOFOLLOW_LINKS)) return null;
-        SourceVault vault = new SourceVault(vaultFolder);
-        for (SourceSet set : vault.sets()) if (set.commit.equals(revision)) return set;
-        // An archive the owner imported as a file: GitHub wrote its commit into it, its repository is unknown.
-        for (SourceVault.Entry entry : vault.entries())
-            if (entry.commit.equals(revision) && "azerothcore".equals(entry.family))
-                return new SourceSet("https://github.com/imported/" + revision.substring(0, 12), revision, entry.sha256, entry.addedAt, Collections.emptyList());
-        return null;
+    /** What the vault holds of this version: the source, its submodules and the recipe's modules; null when some of it is missing. */
+    public static ServerSources storedSource(Path root, ServerRecipe recipe, String repository, String commit) throws IOException {
+        if (!Files.isDirectory(root.resolve("vault"), LinkOption.NOFOLLOW_LINKS)) return null;
+        ServerSources sources = ServerSources.find(new SourceVault(root.resolve("vault")), recipe, repository, commit);
+        return sources.complete() ? sources : null;
     }
 
     @Override public boolean prepared() throws IOException {
@@ -80,15 +74,16 @@ public final class BuiltServerSetup implements ServerPackage {
             throw new IOException("Build the " + recipe.label + " server first, then use that build here (Setup → step 1)");
         tools.prepare(progress, cancelled, EsteriaProfileSetup.Component.EXTRACTORS);
         if (contentReady(root, recipe, revision)) return;
-        SourceSet source = storedSource(root, revision);
+        ServerSources source = storedSource(root, recipe, repository, commit);
         if (source == null)
-            throw new IOException("The " + recipe.label + " server's database files come from its source at commit " + revision.substring(0, 12)
+            throw new IOException("The " + recipe.label + " server's database files come from its source at commit " + commit.substring(0, 12)
                 + ", which is not stored yet. Get it first (Setup → step 1 → Get the source).");
-        Path objects = new SourceVault(root.resolve("vault")).object(source.object).getParent();
+        Path objects = new SourceVault(root.resolve("vault")).object(source.pieces.get(0).object).getParent();
         Path contents = GuestHelperAssets.directory(root, CONTENT), folder = contentFolder(root, recipe, revision);
-        List<String> command = new ArrayList<>(Arrays.asList("content", "--output", CONTENT_MOUNT + "/" + folder.getFileName(),
-            "--source", SOURCE_MOUNT + "/" + source.object));
-        for (SourceSet.Part part : source.parts) command.addAll(Arrays.asList("--part", part.path + "=" + SOURCE_MOUNT + "/" + part.object));
+        List<String> command = new ArrayList<>(Arrays.asList("content", "--output", CONTENT_MOUNT + "/" + folder.getFileName(), "--commit", commit));
+        for (ServerSources.Piece piece : source.pieces)
+            command.addAll(piece.path.isEmpty() ? Arrays.asList("--source", SOURCE_MOUNT + "/" + piece.object)
+                : Arrays.asList("--part", piece.path + "=" + SOURCE_MOUNT + "/" + piece.object));
         EsteriaServer.guest(context, root, runtime, this, Arrays.asList(new ProotLaunch.Mount(objects.toRealPath(), SOURCE_MOUNT),
             new ProotLaunch.Mount(contents.toRealPath(), CONTENT_MOUNT)), command, progress, cancelled, java.util.concurrent.TimeUnit.HOURS.toNanos(1));
         if (!contentReady(root, recipe, revision)) throw new IOException("The server's content was not unpacked");

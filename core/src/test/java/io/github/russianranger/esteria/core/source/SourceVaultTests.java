@@ -28,6 +28,8 @@ public final class SourceVaultTests {
         setsRecordWholeSources();
         offlinePlansWaitForTheirCommits();
         lookupsFollowSubmodules();
+        aServerVersionNamesItsArchives();
+        anArchiveSaysWhenAndWhat();
         System.out.println("SourceVaultTests passed");
     }
 
@@ -272,6 +274,57 @@ public final class SourceVaultTests {
         expectFailure(() -> GitHubSource.plan(repo, COMMIT, (url, accept, max) -> github.get(url), url -> { }), "is not on GitHub");
         github.put("https://raw.githubusercontent.com/Lua/lua/" + OTHER + "/.gitmodules", "[submodule \"gone\"]\n\tpath = gone\n\turl = ../gone.git\n");
         expectFailure(() -> GitHubSource.plan(repo, COMMIT, (url, accept, max) -> github.get(url), url -> { }), "is not in commit");
+    }
+
+    /** A recipe's server at a commit: its source with submodules, and its modules' repositories with theirs. */
+    private static void aServerVersionNamesItsArchives() throws Exception {
+        Path folder = Files.createTempDirectory("server-sources").toRealPath().resolve("vault");
+        SourceVault vault = new SourceVault(folder);
+        String module = "c".repeat(40), web = "https://github.com/";
+        Path repository = Path.of("").toAbsolutePath();
+        while (repository != null && !Files.isDirectory(repository.resolve("config/server-recipes"))) repository = repository.getParent();
+        String generic = new String(Files.readAllBytes(repository.resolve("config/server-recipes/azerothcore.json")), StandardCharsets.UTF_8);
+        io.github.russianranger.esteria.core.profile.ServerRecipe recipe = io.github.russianranger.esteria.core.profile.ServerRecipe.parse(generic.replace(
+            "\"commit\": \"\"}", "\"commit\": \"\", \"modules\": [{\"name\": \"mod-hello\", \"repository\": \"Someone/mod-hello\", \"commit\": \"" + module + "\"}]}"));
+        ServerSources none = ServerSources.find(vault, recipe, web + "Owner/Server", COMMIT);
+        check(!none.complete() && none.pieces.isEmpty() && none.missing.size() == 2 && none.missing.get(0).repo.equals(web + "Owner/Server")
+            && none.missing.get(1).repo.equals(web + "Someone/mod-hello") && none.missing.get(1).commit.equals(module), "both are still to be got");
+        SourceVault.Entry server = vault.add(new ByteArrayInputStream(zip("Server-" + COMMIT + "/", COMMIT, "acore.json", "src/server/apps/worldserver/Main.cpp")),
+            1 << 20, null, SourceVault.Origin.imported("server.zip"), SourceFamily::detect, () -> false);
+        ServerSources half = ServerSources.find(vault, recipe, "", COMMIT);
+        check(half.pieces.size() == 1 && half.pieces.get(0).path.isEmpty() && half.pieces.get(0).object.equals(server.sha256)
+            && half.pieces.get(0).repo.startsWith(web + "imported/") && half.missing.size() == 1, "an imported archive counts by its commit");
+        SourceVault.Entry hello = vault.add(new ByteArrayInputStream(zip("mod-hello/", module, "src/hello.cpp")), 1 << 20, null,
+            SourceVault.Origin.github(web + "Someone/mod-hello", module, ""), SourceFamily::detect, () -> false);
+        SourceVault.Entry lua = vault.add(new ByteArrayInputStream(zip("lua/", OTHER, "lua.c")), 1 << 20, null,
+            SourceVault.Origin.github(web + "Lua/lua", OTHER, "lib/lua"), SourceFamily::detect, () -> false);
+        vault.putSet(new SourceSet(web + "Someone/mod-hello", module, hello.sha256, 5L,
+            java.util.Collections.singletonList(new SourceSet.Part("lib/lua", web + "Lua/lua", OTHER, lua.sha256))));
+        ServerSources whole = ServerSources.find(vault, recipe, web + "Owner/Server", COMMIT);
+        check(whole.complete() && whole.pieces.size() == 3 && whole.pieces.get(0).repo.equals(web + "Owner/Server") && whole.pieces.get(1).path.equals("modules/mod-hello")
+            && whole.pieces.get(2).path.equals("modules/mod-hello/lib/lua") && whole.revision.equals(recipe.revision(COMMIT)) && !whole.revision.equals(COMMIT),
+            "the module's own submodule stands below it");
+        check(ServerSources.find(vault, recipe, "", module).missing.size() == 1, "a module's archive is not a server");
+    }
+
+    /** The commit's time and the repository's name, from the first bytes of either kind of archive. */
+    private static void anArchiveSaysWhenAndWhat() throws Exception {
+        Path folder = Files.createTempDirectory("source-heads").toRealPath(), zipped = folder.resolve("a.zip"), tarred = folder.resolve("a.tar.gz");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            ZipEntry top = new ZipEntry("Fta_Server_Android-" + COMMIT + "/");
+            top.setLastModifiedTime(java.nio.file.attribute.FileTime.fromMillis(1_797_340_283_000L));
+            zip.putNextEntry(top); zip.closeEntry();
+        }
+        Files.write(zipped, bytes.toByteArray());
+        SourceHead head = SourceHead.read(zipped);
+        check(head.date.equals("2026-12-15 13:11:23 +0000") && head.isOf("https://github.com/Russianranger/fta_server_android")
+            && !head.isOf("azerothcore/azerothcore-wotlk") && !head.isOf("x/fta_server"), "a ZIP: " + head.date + " " + head.folder);
+        Files.write(tarred, tarGz(COMMIT, "azerothcore-wotlk-" + COMMIT + "/", "README.md"));
+        SourceHead tar = SourceHead.read(tarred);
+        check(tar.isOf("azerothcore/azerothcore-wotlk") && tar.folder.endsWith(COMMIT), "a tar.gz: " + tar.date + " " + tar.folder);
+        Files.write(tarred, "nothing".getBytes(StandardCharsets.UTF_8));
+        check(SourceHead.read(tarred).date.isEmpty() && SourceHead.read(tarred).folder.isEmpty(), "something else says nothing");
     }
 
     // Archives shaped like GitHub's.

@@ -27,10 +27,19 @@ final class SourceDownloads {
     static final class NotFound extends IOException { NotFound(String url) { super("GitHub has nothing at " + url); } }
 
     /** An open answer from an allowed host. The caller reads and disconnects it. */
-    static HttpURLConnection open(String url, String accept) throws IOException {
+    static HttpURLConnection open(String url, String accept) throws IOException { return open(url, accept, false); }
+
+    /**
+     * A download a server's source declares, from wherever it says, by the person's word for that address: HTTPS on every
+     * hop. The caller keeps the bytes only when they have the hash the source declares.
+     */
+    static HttpURLConnection openDeclared(String url) throws IOException { return open(url, null, true); }
+
+    private static HttpURLConnection open(String url, String accept, boolean anywhere) throws IOException {
         String current = url;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            if (!GitHubSource.allowedHost(current)) throw new IOException("Refusing a link outside GitHub: " + current);
+            if (anywhere ? !current.startsWith("https://") : !GitHubSource.allowedHost(current))
+                throw new IOException((anywhere ? "Refusing a link that is not HTTPS: " : "Refusing a link outside GitHub: ") + current);
             HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(CONNECT_MS);
@@ -40,7 +49,7 @@ final class SourceDownloads {
             if (accept != null) connection.setRequestProperty("Accept", accept);
             int code;
             try { code = connection.getResponseCode(); }
-            catch (IOException unreachable) { connection.disconnect(); throw new IOException("GitHub could not be reached (" + unreachable.getMessage() + ")", unreachable); }
+            catch (IOException unreachable) { connection.disconnect(); throw new IOException((anywhere ? new URL(current).getHost() : "GitHub") + " could not be reached (" + unreachable.getMessage() + ")", unreachable); }
             if (code >= 300 && code < 400) {
                 String location = connection.getHeaderField("Location");
                 connection.disconnect();
@@ -59,7 +68,7 @@ final class SourceDownloads {
                 throw new IOException("GitHub allows 60 lookups an hour without an account, and they are used up." + when
                     + " Try again then, or choose Offline only.");
             }
-            throw new IOException("GitHub answered " + code + " for " + current);
+            throw new IOException((anywhere ? new URL(current).getHost() : "GitHub") + " answered " + code + " for " + current);
         }
         throw new IOException("Too many redirects from " + url);
     }

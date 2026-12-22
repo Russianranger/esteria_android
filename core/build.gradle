@@ -308,6 +308,15 @@ tasks.register('windowsClientFolderTest', JavaExec) {
 }
 check.dependsOn windowsClientFolderTest
 
+// Imported builds of this app's own client: descriptors, imports that match them, the owner's word and a profile's choice.
+tasks.register('clientPackageTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.clientpackage.ClientPackageTests'
+    maxHeapSize = '64m'
+}
+check.dependsOn clientPackageTest
+
 // The one line Setup shows for a recorded failure, from every record format the app has written.
 tasks.register('recordedFailureTest', JavaExec) {
     dependsOn testClasses

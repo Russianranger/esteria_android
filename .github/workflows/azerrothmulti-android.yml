@@ -2,10 +2,12 @@ name: AzeRRothMulti on Android
 # The packaged app's own paths on Android 13 ARM64 under PRoot, before a release: the debug APK of a package run is
 # installed in an offline Android container and its classes run what the app does on the device.
 #   client: a server's own Windows client, with the stand-in program (runtime/windows-client-probe).
+#   source: a server the app has never seen, from its source and the plain AzerothCore recipe alone: the kit made here,
+#           the whole build under PRoot, playing on it, a newer version of it, going back and going on.
 #   server: installing a recipe's server, database, world data, both servers with the robot player, a server update
 #           behind its undo copy, a backup and a restore; for the server in the APK and for one built here (From the
 #           Ashes: programs the robot player's workflow built from its pinned kit, content from its stored source).
-# No screen, no graphics chip, no compile on Android.
+# No screen and no graphics chip.
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +17,7 @@ on:
       tests:
         description: Which tests to run
         type: choice
-        options: [all, client, server]
+        options: [all, client, server, source]
         default: all
       probe:
         description: Client test only, also run the small console probe
@@ -35,20 +37,25 @@ concurrency:
 env:
   DATA_URL: https://github.com/wowgaming/client-data/releases/download/v20.0/Data.zip
   DATA_SHA256: a3d4df635ae6c2c8f08052c32a79e0f806955150ad36b014a823dd08a32a4610
+  SOURCE: azerothcore/azerothcore-wotlk
+  FIRST: 46f7c899dc7688865030d23a2b308ccfde857d8e
+  SECOND: 9c50e518649bfe29cfed28fa54d033ae1b4fd77a
+  # The toolchain kit this version pins (app/src/main/assets/build-kit/kits/toolchain.kit.json), run 50964989199.
+  TOOLCHAIN_ARTIFACT: 17507598011
 jobs:
   android:
     if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        test: [client, esteria, fta]
+        test: [client, esteria, fta, source]
     env:
       GH_TOKEN: ${{ github.token }}
       PACKAGE_RUN: ${{ inputs.package_run }}
       TEST: ${{ matrix.test }}
-      WANTED: ${{ inputs.tests == '' || inputs.tests == 'all' || (inputs.tests == 'client') == (matrix.test == 'client') }}
+      WANTED: ${{ inputs.tests == '' || inputs.tests == 'all' || inputs.tests == matrix.test || inputs.tests == 'server' && contains('esteria fta', matrix.test) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -81,8 +88,8 @@ jobs:
           unzip -q "$RUNNER_TEMP/tools.zip" -d "$ANDROID_HOME/cmdline-tools"; mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
           (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null)
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
-          if [ "$TEST" = client ]; then observer=WindowsClientOnAndroid; else observer=RecipeServerOnAndroid; fi
-          bash tools/android_app/compile.sh "$RUNNER_TEMP/observer" "$observer"
+          case "$TEST" in client) observer=WindowsClientOnAndroid ;; source) observer=SourceServerOnAndroid ;; *) observer=RecipeServerOnAndroid ;; esac
+          bash tools/android_app/compile.sh "$RUNNER_TEMP/observer" "$observer" $([ "$TEST" = source ] && echo RecipeServerOnAndroid)
           echo "OBSERVER=$observer" >> "$GITHUB_ENV"
       - name: From the Ashes' programs, built from its pinned kit by the robot player's workflow
         if: env.WANTED == 'true' && matrix.test == 'fta'
@@ -117,7 +124,12 @@ jobs:
             cp -r runtime "$input/robot/"
             cp tools/robot_player.py tools/auth_protocol.py tools/server_robot_test.py "$input/robot/tools/"
             cp tools/android_app/robot.py "$input/robot/tools/android_app/"
-            if [ "$TEST" = fta ]; then
+            if [ "$TEST" = source ]; then
+              # Two versions of upstream AzerothCore, as GitHub hands them out, and the build tools as the owner downloads them.
+              for commit in "$FIRST" "$SECOND"; do curl -fsSL --retry 3 -o "$input/$commit.zip" "https://github.com/$SOURCE/archive/$commit.zip"; done
+              gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$TOOLCHAIN_ARTIFACT/zip" > "$input/toolchain.zip"
+              mv "$RUNNER_TEMP/Data.zip" "$input/Data.zip"
+            elif [ "$TEST" = fta ]; then
               revision=$(python3 -c 'import json; print(json.load(open("config/server-recipes/fta.json"))["source"]["commit"])')
               curl -fsSL --retry 3 -o "$input/source.zip" "https://github.com/Russianranger/fta_server_android/archive/$revision.zip"
               mv "$RUNNER_TEMP/in/fta-programs" "$input/programs"
@@ -125,7 +137,7 @@ jobs:
             else
               mv "$RUNNER_TEMP/Data.zip" "$input/Data.zip"
             fi
-            arguments="$TEST /esteria-qa/input" ;;
+            if [ "$TEST" = source ]; then arguments="https://github.com/$SOURCE $FIRST $SECOND /esteria-qa/input"; else arguments="$TEST /esteria-qa/input"; fi ;;
           esac
           chmod -R a+rX "$input"; df -h / | tail -1; free -m | head -2
           cleanup() {

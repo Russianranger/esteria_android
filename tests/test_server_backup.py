@@ -257,6 +257,23 @@ class ServerDatabaseTests(unittest.TestCase):
                 self.assertEqual(self.rows('SELECT name, level, honor FROM acore_characters.characters WHERE guid=1'), ['Thorwynn\t23\t7'])
             self.assertEqual(self.database()['operation'], 'already-prepared')
 
+    def test_a_finished_update_can_be_left_again_until_the_new_servers_ran(self):
+        self.database(); self.play()
+        self.release(NEW, db_world__w1='CREATE TABLE another (id int);')
+        self.guard('begin', 'update', NEW); self.database(); self.guard('finish')
+        self.assertEqual(helper.database_receipt(self.state)['serverRevision'], NEW)
+        with self.assertRaisesRegex(backup.BackupError, 'nothing to undo'):
+            self.guard('rollback')  # what a start does after an interruption never touches a finished update
+        self.assertEqual(self.guard('revert')['operation'], 'update')
+        self.assertEqual((helper.database_receipt(self.state)['serverRevision'], self.guard('status')), (OLD, dict(phase='none')))
+        with self.mysql():
+            self.assertEqual(self.rows("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_NAME='another'"), ['0'])
+            self.assertEqual(self.rows('SELECT name FROM acore_characters.characters WHERE guid=1'), ['Thorwynn'])
+        # Once the new servers ran there is no copy, and nothing to go back to.
+        self.guard('begin', 'update', NEW); self.database(); self.guard('finish'); backup.guard_discard(self.state)
+        with self.assertRaisesRegex(backup.BackupError, 'nothing to undo'):
+            self.guard('revert')
+
     def test_an_interrupted_first_import_starts_over_and_an_interrupted_undo_continues(self):
         good = (self.content / 'data/sql/base/db_world/all.sql').read_text()
         self.write(self.content / 'data/sql/base/db_world/all.sql', good + 'INSERT INTO missing_table VALUES (1);')

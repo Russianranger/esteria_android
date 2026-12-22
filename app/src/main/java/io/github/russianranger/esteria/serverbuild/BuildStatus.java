@@ -30,6 +30,10 @@ public final class BuildStatus {
         startedAt = SystemClock.elapsedRealtime();
         active = true;
     }
+    /** A build whose build files are still being made: the screens show it as running. */
+    public void preparing(String label, String step) { begin(label); step(step); }
+    /** It could not start after all. */
+    public void notStarted(String reason) { failed(reason); end(); }
     void step(String step) { this.step = step; what = ""; finished = total = 0; synchronized (this) { samples.clear(); } line("— " + step); }
     void progress(long finished, long total, String what) {
         if (total != this.total) synchronized (this) { samples.clear(); }   // a new pass counts again

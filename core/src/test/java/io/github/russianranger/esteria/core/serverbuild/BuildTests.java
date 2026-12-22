@@ -44,6 +44,8 @@ public final class BuildTests {
         governorResumesOneLower();
         suggestedMaximum();
         manifestAndStore();
+        kitsMadeHere();
+        theProgramsAProfileRuns();
         slots();
         processes();
         text();
@@ -269,11 +271,145 @@ public final class BuildTests {
             fails(() -> store.exportZip(kit, new ByteArrayOutputStream(), (p, n, d, t) -> { }, () -> false), "changed");
             KitStore third = new KitStore(temporary.resolve("kits-3"));
             fails(() -> third.importZip(good, kit, (p, n, d, t) -> { }, () -> true), "Stopped");
+            // An app update that pins other kits keeps the newest build environment there is, until one of its own is imported.
             store.retainOnly(Collections.emptySet());
-            check(store.installed(kit) == null, "retainOnly removes other kits");
+            check(store.installed(kit) != null && store.complete().size() == 1, "the only build environment stays");
+            Map<String, byte[]> newer = new TreeMap<>(files);
+            newer.put("downloads/lua.tar.gz", "Lua".getBytes(StandardCharsets.UTF_8));
+            byte[] newerRaw = manifest(newer, "env.tar.gz");
+            KitManifest next = KitManifest.parse(newerRaw);
+            Path update = temporary.resolve("newer.zip");
+            zip(update, newer, newerRaw, "");
+            store.importZip(update, next, (p, n, d, t) -> { }, () -> false);
+            store.retainOnly(Collections.singleton(next.kitId));
+            check(store.installed(kit) == null && store.installed(next) != null, "retainOnly removes other kits");
         } finally {
             KitStore.deleteTree(temporary);
         }
+    }
+
+    /** The toolchain kit, and a kit the guest helper made from a stored source: as runtime/source_kit.py writes it. */
+    private static void kitsMadeHere() throws Exception {
+        Map<String, byte[]> shared = new TreeMap<>();
+        shared.put("environment/env.tar.gz", "environment".getBytes(StandardCharsets.UTF_8));
+        shared.put("downloads/lua.tar.gz", "lua".getBytes(StandardCharsets.UTF_8));
+        String whole = new String(manifest(shared, "env.tar.gz"), StandardCharsets.UTF_8);
+        byte[] toolchainRaw = (whole.substring(0, whole.indexOf("\"source\": {")) .replace("azerrothmulti-build-kit\"", "azerrothmulti-toolchain-kit\"")
+            + "\"downloads\": {\"declared\": [], \"provided\": [{\"content\": \"lua52\", \"url\": \"https://www.lua.org/ftp/lua-5.2.4.tar.gz\", \"file\": \"lua.tar.gz\", "
+            + "\"sha256\": \"" + sha(shared.get("downloads/lua.tar.gz")) + "\"}]}}").getBytes(StandardCharsets.UTF_8);
+        KitManifest toolchain = KitManifest.parse(toolchainRaw);
+        check(toolchain.toolchainOnly() && !toolchain.madeHere() && toolchain.serverRevision.isEmpty() && toolchain.outputs.isEmpty() && toolchain.shortCommit().isEmpty(), "a toolchain builds nothing itself");
+        Map<String, byte[]> files = new TreeMap<>(shared);
+        files.put("source/s.tar.gz", "source".getBytes(StandardCharsets.UTF_8));
+        String revision = "0123456789".repeat(4);
+        byte[] madeRaw = new String(manifest(files, "env.tar.gz"), StandardCharsets.UTF_8).replace("\"environment\": {\"packageKey\"",
+            "\"serverRevision\": \"" + revision + "\", \"toolchain\": {\"kitId\": \"" + toolchain.kitId + "\"}, \"environment\": {\"packageKey\"")
+            .replace("\"source\": {\"archive\"", "\"source\": {\"layout\": {\"questLogSlots\": 25, \"containerSlots\": 36}, \"mapFormats\": {\"mmap\": 20, \"vmap\": \"VMAP_4.8\"}, \"recipeSha256\": \"" + "2".repeat(64) + "\", \"archive\"")
+            .replace("\"downloads\": {\"declared\"", "\"downloads\": {\"missing\": [\"lua54\"], \"declared\"").getBytes(StandardCharsets.UTF_8);
+        KitManifest made = KitManifest.parse(madeRaw);
+        check(made.madeHere() && made.serverRevision.equals(revision) && made.shortCommit().equals("ccb64f09+0123") && made.missingDownloads.equals(List.of("lua54"))
+            && made.sourceFacts.get("containerSlots").equals("36") && made.sourceFacts.get("vmap").equals("VMAP_4.8"), "what a kit made here says");
+        Path temporary = Files.createTempDirectory("azm-made-test");
+        try {
+            KitStore store = new KitStore(temporary.resolve("kits"));
+            Path zip = temporary.resolve("toolchain.zip");
+            zip(zip, shared, toolchainRaw, "");
+            check(KitStore.which(zip, List.of(made, toolchain)) == toolchain, "a ZIP is known by its kit.json");
+            fails(() -> KitStore.which(zip, List.of(made)), "another app version");
+            store.importZip(zip, toolchain, (p, n, d, t) -> { }, () -> false);
+            Path making = write(store.making(), files, madeRaw);
+            check(!Files.exists(making.resolve("environment")), "the environment stays with the toolchain");
+            check(store.made().isEmpty() && store.adopt(making, toolchain, () -> false).kitId.equals(made.kitId), "taken in");
+            Path folder = store.installed(made);
+            check(folder != null && store.made().size() == 1 && store.environmentArchive(made).equals(store.installed(toolchain).resolve("environment/env.tar.gz")), "complete with its toolchain");
+            store.verify(made, (p, n, d, t) -> { }, () -> false);
+            fails(() -> store.exportZip(made, new ByteArrayOutputStream(), (p, n, d, t) -> { }, () -> false), "made here");
+            // An app update forgets old pinned kits, never the ones made here nor what they stand on.
+            store.retainOnly(Collections.emptySet());
+            check(store.installed(made) != null && store.installed(toolchain) != null, "kits made here survive an update");
+            check(store.complete().size() == 2 && store.made().size() == 1, "both are listed");
+            Map<String, byte[]> changed = new TreeMap<>(files); changed.put("source/s.tar.gz", "sourcf".getBytes(StandardCharsets.UTF_8));
+            store.remove(made);
+            check(store.installed(made) == null && store.made().isEmpty(), "removed");
+            Path bad = write(store.making(), changed, madeRaw);
+            fails(() -> store.adopt(bad, toolchain, () -> false), "differs from its list");
+            Path extra = write(store.making(), files, madeRaw); Files.write(extra.resolve("more"), new byte[1]);
+            fails(() -> store.adopt(extra, toolchain, () -> false), "does not list");
+            Path orphan = write(store.making(), files, madeRaw);
+            store.remove(toolchain);
+            fails(() -> store.adopt(orphan, toolchain, () -> false), "another toolchain");
+        } finally {
+            KitStore.deleteTree(temporary);
+        }
+        // The kits this version pins, as the APK carries them.
+        Path assets = Path.of("").toAbsolutePath();
+        while (assets != null && !Files.isDirectory(assets.resolve("app/src/main/assets/build-kit/kits"))) assets = assets.getParent();
+        KitManifest pinned = KitManifest.parse(Files.readAllBytes(assets.resolve("app/src/main/assets/build-kit/kits/toolchain.kit.json")));
+        KitManifest esteria = KitManifest.parse(Files.readAllBytes(assets.resolve("app/src/main/assets/build-kit/kits/esteria.kit.json")));
+        check(esteria.sourceDate.equals("2026-12-17 07:11:23 -0600") && pinned.sourceDate.isEmpty(), "a kit says how old its source is");
+        check(pinned.toolchainOnly() && pinned.environment.archiveSha256.equals(esteria.environment.archiveSha256), "the toolchain kit has the Esteria kit's own environment");
+    }
+
+    /** The record of the versions a profile runs and ran: v12's reads, a new version keeps the one before, going back swaps. */
+    private static void theProgramsAProfileRuns() throws Exception {
+        Path root = Files.createTempDirectory("azm-programs-test");
+        String a = "a".repeat(40), b = "b".repeat(40), c = "c".repeat(40), kit = "1".repeat(64), repo = "https://github.com/Someone/Server";
+        try {
+            check(BuiltPrograms.read(root).current == null && BuiltPrograms.read(root).programs(root, a, "bin/worldserver") == null, "nothing built here");
+            Files.createDirectories(root.resolve("state/built-server/100/bin"));
+            Files.write(root.resolve("state/built-server/100/bin/worldserver"), "first".getBytes(StandardCharsets.UTF_8));
+            Files.write(root.resolve(BuiltPrograms.RECORD), ("{\n  \"formatVersion\": 1,\n  \"kitId\": \"" + kit + "\",\n  \"serverCommit\": \"" + a
+                + "\",\n  \"folder\": \"state/built-server/100\",\n  \"deployedAt\": 100,\n  \"files\": {\n    \"bin/worldserver\": {\"bytes\": 5, \"sha256\": \""
+                + "2".repeat(64) + "\"}\n  }\n}\n").getBytes(StandardCharsets.UTF_8));
+            BuiltPrograms.Version first = BuiltPrograms.read(root).current;
+            check(first.revision.equals(a) && first.commit.equals(a) && !first.chosen && first.at == 100 && BuiltPrograms.read(root).previous == null, "v12's record");
+            check(BuiltPrograms.read(root).programs(root, a, "bin/worldserver").endsWith("100"), "its programs");
+            fails(() -> BuiltPrograms.read(root).programs(root, b, "bin/worldserver"), "another version (aaaaaaaa) than this profile names (bbbbbbbb)");
+            fails(() -> BuiltPrograms.read(root).programs(root, a, "bin/authserver"), "unreadable");
+            Files.createDirectories(root.resolve("state/built-server/200/bin"));
+            Files.write(root.resolve("state/built-server/200/bin/worldserver"), "second!".getBytes(StandardCharsets.UTF_8));
+            Files.createDirectories(root.resolve("state/built-server/150.partial"));
+            Map<String, KitManifest.Pin> files = Collections.singletonMap("bin/worldserver", new KitManifest.Pin(7, "3".repeat(64)));
+            BuiltPrograms.Version second = new BuiltPrograms.Version(false, kit, c, b, "2026-12-20 10:00:00 +0100", repo, c, "state/built-server/200", 200, files);
+            BuiltPrograms.use(root, second, first);
+            BuiltPrograms now = BuiltPrograms.read(root);
+            check(now.current.revision.equals(b) && now.current.commit.equals(c) && now.current.repo.equals(repo) && now.current.ref.equals(c) && now.current.chosen
+                && now.previous.revision.equals(a) && !now.previous.chosen && now.previous.files.get("bin/worldserver").bytes == 5, "a new version keeps the one before");
+            check(Files.isDirectory(root.resolve("state/built-server/100")) && !Files.exists(root.resolve("state/built-server/150.partial")), "and its programs");
+            // The same version built again: the version before it stays the one to go back to.
+            Files.createDirectories(root.resolve("state/built-server/300/bin"));
+            Files.write(root.resolve("state/built-server/300/bin/worldserver"), "second!".getBytes(StandardCharsets.UTF_8));
+            BuiltPrograms.use(root, new BuiltPrograms.Version(false, kit, c, b, "", repo, c, "state/built-server/300", 300, files), now.current);
+            check(BuiltPrograms.read(root).previous.revision.equals(a) && !Files.exists(root.resolve("state/built-server/200")), "built again");
+            check(BuiltPrograms.read(root).back(root).revision.equals(a) && BuiltPrograms.read(root).current.revision.equals(a) && BuiltPrograms.read(root).previous == null
+                && !Files.exists(root.resolve("state/built-server/300")), "back to the version before");
+            fails(() -> BuiltPrograms.read(root).back(root), "no earlier version");
+            // From the server the app carries, and back to it.
+            Files.createDirectories(root.resolve("state/built-server/400/bin"));
+            Files.write(root.resolve("state/built-server/400/bin/worldserver"), "second!".getBytes(StandardCharsets.UTF_8));
+            BuiltPrograms.use(root, new BuiltPrograms.Version(false, kit, c, b, "", repo, c, "state/built-server/400", 400, files), BuiltPrograms.Version.bundled(a, "2026-12-17 07:11:23 -0600"));
+            BuiltPrograms.Version before = BuiltPrograms.read(root).previous;
+            check(before.bundled && before.ref.isEmpty() && before.chosen && before.date.equals("2026-12-17 07:11:23 -0600"), "the app's own server came before");
+            check(BuiltPrograms.read(root).back(root).bundled && BuiltPrograms.read(root).current == null && !Files.exists(root.resolve(BuiltPrograms.FOLDER)), "and is back");
+            Files.createDirectories(root.resolve("state/built-server"));
+            Files.write(root.resolve(BuiltPrograms.RECORD), "{\"serverCommit\": \"main\"}".getBytes(StandardCharsets.UTF_8));
+            fails(() -> BuiltPrograms.read(root), "unreadable");
+        } finally {
+            KitStore.deleteTree(root);
+        }
+        check(BuiltPrograms.older("2026-12-17 07:11:23 -0600", "2026-12-17 13:11:24 +0000") && !BuiltPrograms.older("2026-12-17 07:11:23 -0600", "2026-12-17 13:11:23 +0000"),
+            "dates compare across time zones");
+        check(!BuiltPrograms.older("", "2026-12-17 13:11:23 +0000") && !BuiltPrograms.older("2026-12-17 13:11:23 +0000", "soon"), "an unknown date decides nothing");
+    }
+
+    private static Path write(Path folder, Map<String, byte[]> files, byte[] manifest) throws IOException {
+        for (Map.Entry<String, byte[]> file : files.entrySet()) {
+            if (file.getKey().startsWith("environment/")) continue;
+            Files.createDirectories(folder.resolve(file.getKey()).getParent());
+            Files.write(folder.resolve(file.getKey()), file.getValue());
+        }
+        Files.write(folder.resolve("kit.json"), manifest);
+        return folder;
     }
 
     private static void slots() throws Exception {

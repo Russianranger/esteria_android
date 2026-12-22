@@ -56,7 +56,7 @@ public final class RecipeServerOnAndroid {
         ServerPackage server = esteria ? new EsteriaProfileSetup(context, root) : built(context, root, runtime, input);
         server.prepare(RuntimeWork.NONE, GO); InstalledApp.require(server.prepared(), "the server is not prepared"); InstalledApp.say("server installed " + server.serverRevision());
         InstalledApp.say("database " + brief(EsteriaServer.prepareDatabase(context, root, runtime, server, RecipeServerOnAndroid::progress, GO)));
-        world(context, root, runtime, server, input, esteria);
+        world(context, root, runtime, server, input, esteria ? "snapshot" : "folder");
         EsteriaServer.configure(context, root, runtime, server, Collections.emptyMap(), RecipeServerOnAndroid::progress, GO);
         robot(root);
         JSONObject first = play(context, root, runtime, server, !esteria, "--create"), second = play(context, root, runtime, server, false);
@@ -97,25 +97,28 @@ public final class RecipeServerOnAndroid {
         BuildJournal journal = new BuildJournal(); journal.kitId = kit.kitId; journal.label = kit.label;
         for (BuildJournal.StepRecord step : journal.steps.values()) step.status = "done";
         journal.write(folder.resolve("journal.json"));
-        InstalledApp.say(ServerBuild.deploy(context, root, kit, null, recipe.commit, recipe));
-        return new BuiltServerSetup(context, root, template, recipe.commit, runtime, new EsteriaProfileSetup(context, root));
+        ServerBuild.deploy(context, root, kit, null, recipe, address, recipe.commit, null);
+        InstalledApp.say(ServerBuild.programsState(root, false));
+        return new BuiltServerSetup(context, root, template, address, recipe.commit, runtime, new EsteriaProfileSetup(context, root));
     }
 
-    private static void world(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server, Path input, boolean archive) throws Exception {
+    /** World data from the public archive, or for {@code dbc} "folder" from an unpacked data folder outside the app's storage. */
+    static void world(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server, Path input, String dbc) throws Exception {
         Path zip = null;
+        boolean archive = !dbc.equals("folder");
         if (archive) {
             zip = EsteriaServer.terrainImport(root).resolve("Data.zip");
             Files.copy(input.resolve("Data.zip"), zip, StandardCopyOption.REPLACE_EXISTING);
         }
         EsteriaServer.Outcome world = EsteriaServer.composeWorld(context, root, runtime, server, archive ? null : input.resolve("data").toRealPath(), zip, false,
-            archive ? "snapshot" : "folder", RecipeServerOnAndroid::progress, GO);
+            dbc, RecipeServerOnAndroid::progress, GO);
         if (zip != null) Files.deleteIfExists(zip);
         InstalledApp.say("world data " + world.result.optInt("terrainFiles") + " terrain files");
         InstalledApp.require(EsteriaServer.currentWorld(root) != null, "no world data was published");
     }
 
     /** One game session's server side as GameSession runs it: database, both servers, the player, an orderly stop. */
-    private static JSONObject play(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server, boolean standIns, String... options) throws Exception {
+    static JSONObject play(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server, boolean standIns, String... options) throws Exception {
         long began = System.nanoTime();
         ServerDatabaseService.Handle database = ServerDatabaseService.start(context, root, runtime);
         try {
@@ -141,7 +144,7 @@ public final class RecipeServerOnAndroid {
     }
 
     /** The test's own Python files beside the server's work folder, where the guest sees them as /work/azm-robot. */
-    private static void robot(Path root) throws IOException {
+    static void robot(Path root) throws IOException {
         copy(Paths.get("/esteria-qa/input/robot"), EsteriaServer.work(root).resolve("azm-robot"));
     }
 
@@ -159,7 +162,7 @@ public final class RecipeServerOnAndroid {
         return new JSONObject(output.substring(output.lastIndexOf('\n') + 1));
     }
 
-    private static boolean same(JSONObject before, JSONObject after) throws Exception {
+    static boolean same(JSONObject before, JSONObject after) throws Exception {
         JSONObject left = before.getJSONObject("left"), entered = after.getJSONObject("entered");
         return left.getInt("map") == entered.getInt("map") && Math.hypot(left.getDouble("x") - entered.getDouble("x"), left.getDouble("y") - entered.getDouble("y")) < 3;
     }
@@ -185,7 +188,7 @@ public final class RecipeServerOnAndroid {
         return folder;
     }
 
-    private static String brief(EsteriaServer.Outcome outcome) {
+    static String brief(EsteriaServer.Outcome outcome) {
         JSONObject result = outcome.result;
         return "revision=" + result.optString("serverRevision") + " updates=" + result.optJSONObject("appliedUpdates") + " outOfOrder=" + result.optJSONArray("updatesOutOfOrder")
             + " leftOut=" + result.optJSONArray("updatesLeftOut") + " backup=" + result.optString("backup");
@@ -197,7 +200,7 @@ public final class RecipeServerOnAndroid {
         return text.substring(Math.max(0, text.length() - 2500)).replace('\n', '|');
     }
 
-    private static void progress(String name, String path, long done, long total) {
+    static void progress(String name, String path, long done, long total) {
         if (!name.equals(phase)) { phase = name; InstalledApp.say("phase " + name + (path == null || path.isEmpty() ? "" : " " + path)); }
     }
 }

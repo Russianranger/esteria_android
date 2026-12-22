@@ -103,6 +103,13 @@ public final class ProfileStore {
         return registry.get(selection.getProperty("active")).template();
     }
 
+    /** The active profile for the same readers; null while the storage has no named profiles yet. */
+    public synchronized ProfileRegistry.Profile peekProfile() throws IOException {
+        if (exists(root.resolve(JOURNAL))) throw new IOException("A server profile switch is still being finished");
+        Properties selection = selection();
+        return selection == null || "1".equals(selection.getProperty("format")) ? null : registry.get(selection.getProperty("active"));
+    }
+
     /** True when a switch journal is present (an interrupted switch that recover() finishes). */
     public synchronized boolean switchPending() { return exists(root.resolve(JOURNAL)); }
 

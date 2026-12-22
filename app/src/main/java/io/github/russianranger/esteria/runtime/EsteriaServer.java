@@ -42,7 +42,7 @@ public final class EsteriaServer {
             "owned_process_group.py", "esteria_maps.py", "server_data_generation.py", "server_data_preflight.py",
             "shader_generation.py", "extractor_order.py", "world_io.py", "esteria_shaders.py", "stock_content_inspection.py",
             "stock_shader_translate.py", "world_config_overrides.py", "world-config-policy.json", "server_backup.py",
-            "server_recipe.py")));
+            "server_recipe.py", "source_archive.py", "source_kit.py")));
     /** The owner's server settings for one start, beside the configuration the guest renders. */
     static final String WORLD_SETTINGS = "state/" + ServerSettingsStore.DOCUMENT;
     /** Guest mount of the Esteria profile's own map tools (its navigation generator). */
@@ -245,6 +245,25 @@ public final class EsteriaServer {
         List<String> command = new ArrayList<>(Arrays.asList("guard", "--state", "/work/state", "--action", action));
         if (operation != null) command.addAll(Arrays.asList("--operation", operation, "--target", server.serverRevision()));
         return guest(context, root, runtime, server, Collections.emptyList(), command, progress, cancelled, TimeUnit.HOURS.toNanos(1));
+    }
+
+    /**
+     * The server version the database can still go back to: its own while no update ran, the one before an update whose
+     * undo copy is kept (until the new servers ran once), or null when there is none.
+     */
+    public static String revertible(Path root) throws IOException {
+        if (!"complete".equals(undoPhase(root))) return null;
+        JSONObject record = read(work(root).resolve(UNDO));
+        Path before = work(root).resolve(UNDO).resolveSibling("esteria-database.json");
+        if (!"update".equals(record.optString("operation")) || !EsteriaProfileSetup.regular(before)) return null;
+        String revision = read(before).optString("serverRevision", "");
+        return revision.matches("[0-9a-f]{40}") ? revision : null;
+    }
+
+    /** Puts the database back as it was before a finished update the new servers never ran on. It cannot be cancelled. */
+    public static void revert(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server, RuntimeWork.Progress progress) throws IOException {
+        background();
+        guard(context, root, runtime, server, "revert", null, progress, null);
     }
 
     /** Puts the database back after an interrupted or failed step. It cannot be cancelled: half an undo is no state to leave. */
@@ -508,6 +527,7 @@ public final class EsteriaServer {
                 case "restarting-interrupted-import": return "The first import was interrupted; starting it over";
                 case "realm-and-account": return "Checking the realm and your account";
                 case "content": return "Unpacking the server's database files and scripts";
+                case "source": return "Reading the stored source";
                 case "dbc-tables": return "Installing the DBC tables";
                 case "terrain": return "Installing the terrain";
                 default: return phase;
@@ -600,7 +620,7 @@ public final class EsteriaServer {
     }
 
     /** Relays a guest command's progress until it exits; its "done" result, or its failure. */
-    private static Outcome follow(OwnedProcess process, Path session, String name, RuntimeWork.Progress progress,
+    static Outcome follow(OwnedProcess process, Path session, String name, RuntimeWork.Progress progress,
             RuntimeWork.Cancellation cancelled, long timeoutNanos) throws IOException {
         Session reader = new Session(process, session);
         long deadline = System.nanoTime() + timeoutNanos;

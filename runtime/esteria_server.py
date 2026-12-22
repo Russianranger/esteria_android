@@ -128,7 +128,7 @@ def check_programs(selection) -> None:
         commits.add(document['sources']['server']['commit']); slots.add(document['compatibility']['quest_log_slots'])
     if built.is_file():
         document = json.loads(built.read_text())
-        commits.add(document['serverCommit']); slots.add(document.get('questLogSlots', selection.recipe.quest_log_slots))
+        commits.add(document.get('serverRevision', document['serverCommit'])); slots.add(document.get('questLogSlots', selection.recipe.quest_log_slots))
     require(commits == {selection.revision}, 'the server programs are another revision than the profile runs')
     require(slots == {selection.recipe.quest_log_slots}, "the server programs have another quest capacity than the profile's client")
     unpacked = CONTENT / 'metadata/content.json'
@@ -1273,9 +1273,9 @@ def guard_command(state: Path, action: str, operation: str | None, target: str |
         record = backup.guard_begin(state, operation=operation, target=target,
                                     progress=lambda copied, total: emit(event='progress', phase='undo-copy', bytes=copied, total=total))
         return dict(phase=record['phase'], bytes=record['bytes'])
-    if action == 'rollback':
+    if action in ('rollback', 'revert'):
         emit(event='phase', phase='undo')
-        record = backup.guard_rollback(state)
+        record = backup.guard_rollback(state, finished=action == 'revert')
         return dict(phase='undone', operation=record['operation'], target=record['target'])
     if action == 'finish':
         backup.guard_finish(state)
@@ -1301,7 +1301,7 @@ def main() -> int:
     saved.add_argument('--reason', choices=('manual',), default='manual')
     restored = command('restore', 'bring back a backup', mysql=True); restored.add_argument('--backup', required=True)
     guarded = command('guard', 'the undo copy around a risky step (MySQL stopped)', recipe=False)
-    guarded.add_argument('--state', type=Path, required=True); guarded.add_argument('--action', required=True, choices=('begin', 'rollback', 'finish', 'status'))
+    guarded.add_argument('--state', type=Path, required=True); guarded.add_argument('--action', required=True, choices=('begin', 'rollback', 'revert', 'finish', 'status'))
     guarded.add_argument('--operation'); guarded.add_argument('--target')
     world = command('world', 'publish world data'); world.add_argument('--store', type=Path, required=True)
     source = world.add_mutually_exclusive_group(required=True)

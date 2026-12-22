@@ -64,8 +64,24 @@ public final class ProfileRegistry {
         /** The server template the profile was made from; {@link ServerProfile#missing()} when its recipe is gone. */
         public ServerProfile template() { return ServerProfile.stored(family); }
 
-        /** The exact commit the profile's server is built from: its own choice, else the one its recipe pins; "" when neither names one. */
-        public String serverRevision() throws IOException { return ref.isEmpty() ? template().recipe().commit : ref; }
+        /** True when the profile runs the server the app carries: its recipe has one and it names no other source. */
+        public boolean bundledServer() throws IOException { return ref.isEmpty() && template().recipe().bundled(); }
+
+        /** The exact commit of the server's source: the profile's own choice, else the one its recipe pins; "" when neither names one. */
+        public String sourceCommit() throws IOException { return ref.isEmpty() ? template().recipe().commit : ref; }
+
+        /** The version the profile's server is ({@link ServerRecipe#revision}); "" while no commit is named. */
+        public String serverRevision() throws IOException {
+            String commit = sourceCommit();
+            return commit.isEmpty() ? "" : template().recipe().revision(commit);
+        }
+
+        /** Where the server's source comes from: the profile's own choice, else the recipe's; "" when neither says. */
+        public String sourceRepository() throws IOException {
+            if (!repo.isEmpty()) return repo;
+            String recipe = template().recipe().repository;
+            return recipe.isEmpty() ? "" : "https://github.com/" + recipe;
+        }
 
         /** True when the profile plays with its linked folder's own Windows client. */
         public boolean windowsClient() { return ServerRecipe.WINDOWS_CLIENT.equals(client); }
@@ -209,9 +225,10 @@ public final class ProfileRegistry {
     }
 
     /**
-     * A template, a client it plays with and a source that go together. The two built-in templates build
-     * the app's pinned sources, so they name no repository or revision; the others may name the source
-     * their server is built from, always by its exact commit.
+     * A template, a client it plays with and a source that go together. The stock template always runs the
+     * app's pinned server, so it names no source. The Esteria template runs the server the app carries, or
+     * another commit of the same repository built on the device; the others name the source their server is
+     * built from, always by its exact commit.
      */
     public static void validateRecipe(String family, String client, String repo, String ref) throws IOException {
         ServerProfile template;
@@ -220,8 +237,12 @@ public final class ProfileRegistry {
         if (template == ServerProfile.STOCK || template == ServerProfile.ESTERIA) {
             if (!(template.isStock() ? STOCK_CLIENT : ESTERIA_CLIENT).equals(client))
                 throw new IOException("Choose a client the " + template.label + " template supports");
-            if (!(repo == null || repo.isEmpty()) || !(ref == null || ref.isEmpty()))
-                throw new IOException("The " + template.label + " template uses the app's pinned source revision");
+            boolean pinned = (repo == null || repo.isEmpty()) && (ref == null || ref.isEmpty());
+            if (pinned) return;
+            if (template.isStock()) throw new IOException("The " + template.label + " template uses the app's pinned source revision");
+            validateSource(repo, ref);
+            if (!repo.equalsIgnoreCase("https://github.com/" + template.recipe().repository))
+                throw new IOException("The " + template.label + " template builds " + template.recipe().repository + " only");
             return;
         }
         if (!template.recipe().clientKinds.contains(client)) throw new IOException("Choose a client the " + template.label + " template supports");

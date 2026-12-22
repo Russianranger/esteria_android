@@ -28,7 +28,7 @@ public final class ServerRecipe {
     public static final String OWN_CLIENT = "own", WINDOWS_CLIENT = "windows";
 
     private static final List<String> FIELDS = Arrays.asList("formatVersion", "scope", "id", "label", "summary", "engine", "source", "programs",
-        "content", "compatibility", "clients", "world", "database", "configuration", "notes");
+        "content", "compatibility", "clients", "world", "database", "configuration", "notes", "build");
     private static final List<String> DBC = Arrays.asList("snapshot", "client", "folder", "official-v20"),
         TERRAIN = Arrays.asList("client", "folder", "stock-profile", "official-v20"),
         COLLATIONS = Arrays.asList("utf8mb4_general_ci", "utf8mb4_unicode_ci", "utf8mb4_0900_ai_ci"),
@@ -39,11 +39,34 @@ public final class ServerRecipe {
         FILE = Pattern.compile("(authserver|worldserver)\\.conf|modules/[A-Za-z0-9_.-]{1,96}\\.conf"),
         KEY = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.\\-]{0,127}"), VARIABLE = Pattern.compile("AC_[A-Z0-9_]{1,120}"),
         INCLUDE = Pattern.compile("(?:[A-Za-z0-9_.\\-]+|\\*)(?:/(?:[A-Za-z0-9_.\\-]+|\\*)){0,7}"),
+        PLACE_FROM = Pattern.compile("[A-Za-z0-9_.\\-*]+(?:/[A-Za-z0-9_.\\-*]+){0,11}"),
+        PLACE_TO = Pattern.compile("[A-Za-z0-9_.\\-]+(?:/[A-Za-z0-9_.\\-]+){0,11}"),
+        MODULE = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.\\-]{0,63}"),
+        OPTION = Pattern.compile("-D([A-Za-z_][A-Za-z0-9_]{0,63})=(.{0,400})"),
+        PATCH = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.\\-]{0,90}\\.patch"),
+        FOLDER = Pattern.compile("\\.|[A-Za-z0-9_.\\-]+(?:/[A-Za-z0-9_.\\-]+){0,11}"),
         SCHEMA = Pattern.compile("[A-Za-z0-9_]{1,64}"),
         SQL_FILE = Pattern.compile("(?:data/sql|modules/[A-Za-z0-9_.\\-]+)(?:/[A-Za-z0-9_.\\-]+){1,8}\\.sql"),
         PLACEHOLDER = Pattern.compile("\\{([a-z]+)(?::([a-z_0-9]+))?\\}");
 
+    /** What the build steps themselves decide; a recipe's options leave these alone (runtime/server_recipe.py, OWN_OPTIONS). */
+    private static final Set<String> OWN_OPTIONS = new HashSet<>(Arrays.asList("CMAKE_BUILD_TYPE", "CMAKE_INSTALL_PREFIX", "CMAKE_C_COMPILER",
+        "CMAKE_CXX_COMPILER", "CMAKE_TOOLCHAIN_FILE", "CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER", "CMAKE_C_LINKER_LAUNCHER",
+        "CMAKE_CXX_LINKER_LAUNCHER", "GIT_EXECUTABLE", "CONF_DIR", "BUILD_TESTING"));
+
+    /** A module the server's own repository does not hold: a repository of its own, at an exact commit. */
+    public static final class Module {
+        public final String name, repository, commit;
+        Module(String name, String repository, String commit) { this.name = name; this.repository = repository; this.commit = commit; }
+        /** Where it stands below the server's source. */
+        public String path() { return "modules/" + name; }
+    }
+
     public final String id, label, summary, engine, repository, commit;
+    /** Modules from repositories of their own, in the recipe's order. */
+    public final List<Module> modules;
+    /** Names of the patches the recipe carries for its source. */
+    public final List<String> patches;
     /** "bundle" (the APK carries it) or "build" (built on this device from the kit it names, when it names one). */
     public final String programsFrom, kit;
     /** "bundle" or "source" (unpacked from the stored source the programs were built from). */
@@ -62,19 +85,28 @@ public final class ServerRecipe {
         label = text(document, "label", 40, false);
         summary = text(document, "summary", 240, true);
         engine = choice(document, "engine", Arrays.asList(AZEROTHCORE, STOCK_ENGINE));
-        Map<String, Object> source = object(document, "source", "repository", "commit");
+        Map<String, Object> source = object(document, "source", "repository", "commit", "modules?");
         repository = text(source, "repository", 140, true);
         commit = text(source, "commit", 40, true);
         if (!repository.isEmpty() && !REPOSITORY.matcher(repository).matches()) throw invalid("invalid repository");
         if (!commit.isEmpty() && !COMMIT.matcher(commit).matches()) throw invalid("a commit is its 40 hexadecimal digits");
+        modules = modules(source.get("modules"));
+        patches = build(document);
         Map<String, Object> programs = object(document, "programs", "from", "kit?");
         programsFrom = choice(programs, "from", Arrays.asList("bundle", "build"));
         kit = programs.containsKey("kit") ? matching(programs, "kit", ID) : "";
-        Map<String, Object> content = object(document, "content", "from", "include?");
+        Map<String, Object> content = object(document, "content", "from", "include?", "place?");
         contentFrom = choice(content, "from", Arrays.asList("bundle", "source"));
         include = content.containsKey("include") ? strings(content, "include", 64) : Collections.emptyList();
         for (String item : include) if (!INCLUDE.matcher(item).matches() || Arrays.asList(item.split("/")).contains("..")) throw invalid("invalid content paths");
         if ("source".equals(contentFrom) && include.isEmpty()) throw invalid("content from the source names its folders");
+        if (content.containsKey("place")) {
+            Object place = content.get("place");
+            if (!(place instanceof Map) || ((Map<?, ?>) place).size() > 32) throw invalid("invalid placed content");
+            for (Map.Entry<?, ?> row : ((Map<?, ?>) place).entrySet())
+                if (!(row.getValue() instanceof String) || !below((String) row.getValue(), PLACE_FROM) || !below(String.valueOf(row.getKey()), PLACE_TO))
+                    throw invalid("invalid placed content");
+        }
         Map<String, Object> compatibility = object(document, "compatibility", "clientBuild", "questLogSlots", "containerSlots");
         whole(compatibility, "clientBuild", 12340, 12340);
         questLogSlots = whole(compatibility, "questLogSlots", 1, 2048);
@@ -104,6 +136,26 @@ public final class ServerRecipe {
         return new ServerRecipe(json, document);
     }
 
+    /**
+     * What identifies this server's version when its source is at this commit: the commit itself, or with modules of
+     * their own a hash over that and theirs (runtime/server_recipe.py, Recipe.revision).
+     */
+    public String revision(String commit) throws IOException {
+        if (commit == null || !COMMIT.matcher(commit).matches()) throw new IOException("Choose the source " + label + " is built from first (Setup → step 1)");
+        if (modules.isEmpty()) return commit;
+        List<Module> sorted = new ArrayList<>(modules);
+        sorted.sort((a, b) -> a.name.compareTo(b.name));
+        StringBuilder text = new StringBuilder("azerrothmulti-server-revision-v1\n").append(commit).append('\n');
+        for (Module module : sorted)
+            text.append(module.name).append('\t').append(module.repository.toLowerCase(java.util.Locale.ROOT)).append('\t').append(module.commit).append('\n');
+        try {
+            StringBuilder hash = new StringBuilder();
+            for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                hash.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
+            return hash.substring(0, 40);
+        } catch (java.security.NoSuchAlgorithmException impossible) { throw new IOException("SHA-256 unavailable", impossible); }
+    }
+
     public boolean stockEngine() { return STOCK_ENGINE.equals(engine); }
     public boolean bundled() { return "bundle".equals(programsFrom); }
     public boolean ownClient() { return clientKinds.contains(OWN_CLIENT); }
@@ -115,6 +167,54 @@ public final class ServerRecipe {
     public String selection(String serverRevision) throws IOException {
         if (serverRevision == null || !COMMIT.matcher(serverRevision).matches()) throw new IOException("The profile's server revision is unknown");
         return "{\"formatVersion\": 1, \"scope\": \"" + SELECTION_SCOPE + "\", \"serverRevision\": \"" + serverRevision + "\", \"recipe\": " + json.trim() + "}\n";
+    }
+
+    private static boolean below(String path, Pattern pattern) {
+        return pattern.matcher(path).matches() && !Arrays.asList(path.split("/")).contains("..");
+    }
+
+    private static List<Module> modules(Object value) throws IOException {
+        if (value == null) return Collections.emptyList();
+        if (!(value instanceof List) || ((List<?>) value).size() > 64) throw invalid("invalid modules");
+        List<Module> rows = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (Object row : (List<?>) value) {
+            Map<String, Object> module = object(Collections.singletonMap("module", row), "module", "name", "repository", "commit");
+            String name = matching(module, "name", MODULE);
+            if (name.replace(".", "").isEmpty() || !names.add(name.toLowerCase(java.util.Locale.ROOT))) throw invalid("a module is named twice, or badly");
+            rows.add(new Module(name, matching(module, "repository", REPOSITORY), matching(module, "commit", COMMIT)));
+        }
+        return Collections.unmodifiableList(rows);
+    }
+
+    /** The recipe's CMake options and patches, checked; the guest reads them from the document. Returns the patches' names. */
+    private static List<String> build(Map<String, Object> document) throws IOException {
+        if (!document.containsKey("build")) return Collections.emptyList();
+        Map<String, Object> build = object(document, "build", "options?", "patches?");
+        Set<String> options = new HashSet<>();
+        if (build.containsKey("options")) for (String option : strings(build, "options", 64)) {
+            Matcher found = OPTION.matcher(option);
+            if (!found.matches() || !printable(option) || OWN_OPTIONS.contains(found.group(1)) || found.group(1).startsWith("FETCHCONTENT_"))
+                throw invalid("build option not allowed: " + option.substring(0, Math.min(80, option.length())));
+            if (!options.add(found.group(1))) throw invalid("a build option is set twice");
+        }
+        List<String> names = new ArrayList<>();
+        Object patches = build.get("patches");
+        if (patches == null) return names;
+        if (!(patches instanceof List) || ((List<?>) patches).size() > 64) throw invalid("invalid patches");
+        long bytes = 0;
+        for (Object row : (List<?>) patches) {
+            Map<String, Object> patch = object(Collections.singletonMap("patch", row), "patch", "name", "directory", "text");
+            String name = matching(patch, "name", PATCH);
+            Object directory = patch.get("directory"), text = patch.get("text");
+            if (!(directory instanceof String) || !below((String) directory, FOLDER) || !(text instanceof String) || !((String) text).endsWith("\n")
+                    || !printable(((String) text).replace("\n", "").replace("\t", "").replace("\r", "")) || names.contains(name))
+                throw invalid("a patch has a name of its own, a directory and its text");
+            bytes += ((String) text).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (bytes > 128 << 10) throw invalid("the patches are too large");
+            names.add(name);
+        }
+        return Collections.unmodifiableList(names);
     }
 
     /** Database names in the server's SQL that stand for one of the app's four (its author's own database). */

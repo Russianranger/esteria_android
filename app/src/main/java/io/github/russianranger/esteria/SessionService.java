@@ -68,6 +68,7 @@ import io.github.russianranger.esteria.core.companion.CompanionLink;
 import io.github.russianranger.esteria.runtime.EsteriaProfileSetup;
 import io.github.russianranger.esteria.runtime.EsteriaServer;
 import io.github.russianranger.esteria.runtime.BuiltServerSetup;
+import io.github.russianranger.esteria.runtime.ServerVersions;
 import io.github.russianranger.esteria.runtime.CharacterBackups;
 import io.github.russianranger.esteria.runtime.ServerPackage;
 import io.github.russianranger.esteria.runtime.ServerRecipes;
@@ -124,6 +125,16 @@ public final class SessionService extends Service {
     static final String BUILD_DEPLOY = "io.github.russianranger.esteria.BUILD_DEPLOY";
     static final String BUILD_USE_BUNDLED = "io.github.russianranger.esteria.BUILD_USE_BUNDLED";
     static final String BUILD_MEASURE = "io.github.russianranger.esteria.BUILD_MEASURE";
+    /** Back to the version of the server the profile ran before, while its database can still go there. */
+    static final String BUILD_GO_BACK = "io.github.russianranger.esteria.BUILD_GO_BACK";
+    /** BUILD_SERVER without a kit: the version of the active profile's server to build from its stored source. */
+    static final String SOURCE_REPOSITORY = "sourceRepository", SOURCE_COMMIT = "sourceCommit";
+    /** BUILD_SERVER: the active profile uses the build as soon as it is finished. */
+    static final String USE_WHEN_BUILT = "useWhenBuilt";
+    /** The source of a profile that has no server yet (SOURCE_REPOSITORY, SOURCE_COMMIT). */
+    static final String CHOOSE_SOURCE = "io.github.russianranger.esteria.CHOOSE_SOURCE";
+    /** Fetch the downloads a kit's source declares and no imported kit carries (KIT_ID), each checked against the declared hash. */
+    static final String BUILD_DOWNLOADS = "io.github.russianranger.esteria.BUILD_DOWNLOADS";
     /** Options → Server sources (Phase 3): store a chosen source archive in the vault; re-hash every stored source. */
     static final String SOURCE_IMPORT = "io.github.russianranger.esteria.SOURCE_IMPORT";
     static final String SOURCE_VERIFY = "io.github.russianranger.esteria.SOURCE_VERIFY";
@@ -132,6 +143,8 @@ public final class SessionService extends Service {
     static final String SOURCE_PLAN_SAVE = "io.github.russianranger.esteria.SOURCE_PLAN_SAVE";
     static final String SOURCE_PLAN_REMOVE = "io.github.russianranger.esteria.SOURCE_PLAN_REMOVE";
     static final String SOURCE_PLAN = "sourcePlan";
+    /** Several plans at once: a server and the modules its recipe adds from repositories of their own. */
+    static final String SOURCE_PLANS = "sourcePlans";
     /** Accounts and characters (Options → Backups): make, restore, export, import or delete one backup. */
     static final String BACKUP_NOW = "io.github.russianranger.esteria.BACKUP_NOW";
     static final String BACKUP_RESTORE = "io.github.russianranger.esteria.BACKUP_RESTORE";
@@ -148,6 +161,12 @@ public final class SessionService extends Service {
     /** The owner allows the linked folder's own client program; its digest, as shown, comes along. */
     static final String ALLOW_CLIENT = "io.github.russianranger.esteria.ALLOW_CLIENT", CLIENT_DIGEST = "clientDigest";
     static final String CLIENT_KIND = "clientKind";
+    /** Builds of this app's own client that came as a ZIP: store one, play with it (or with the app's own, without an id), remove one. */
+    static final String CLIENT_PACKAGE_IMPORT = "io.github.russianranger.esteria.CLIENT_PACKAGE_IMPORT";
+    static final String CLIENT_PACKAGE_USE = "io.github.russianranger.esteria.CLIENT_PACKAGE_USE";
+    static final String CLIENT_PACKAGE_REMOVE = "io.github.russianranger.esteria.CLIENT_PACKAGE_REMOVE";
+    /** The package's SHA-256, as it was shown when its owner allowed it. */
+    static final String CLIENT_PACKAGE = "clientPackage";
     static final String KIT_ID = "kitId";
     static final String PROFILE_ID = "profileId";
     static final String MAP_SOURCE = "mapSource";
@@ -270,6 +289,7 @@ public final class SessionService extends Service {
             profiles=new io.github.russianranger.esteria.core.profile.ProfileStore(root);
             activeNamed=profiles.activeProfile();
             activeProfile=activeNamed.template();
+            settleServerVersion();
             ContentProfile.select(activeProfile.id);
             Files.createDirectories(root.resolve("state/logs"));
             lastImport = new ImportDiagnostics(root.resolve("state/import-last.properties"));
@@ -518,15 +538,19 @@ public final class SessionService extends Service {
                 else if (ESTERIA_SERVER_TEST.equals(intent.getAction())) testEsteriaServers();
                 else if (BUILD_KIT_IMPORT.equals(intent.getAction())) importBuildKit(intent.getStringExtra(KIT_ID),intent.getData());
                 else if (BUILD_KIT_EXPORT.equals(intent.getAction())) exportBuildKit(intent.getStringExtra(KIT_ID),intent.getData());
-                else if (BUILD_SERVER.equals(intent.getAction())) buildServer(intent.getStringExtra(KIT_ID));
+                else if (BUILD_SERVER.equals(intent.getAction())) buildServer(intent.getStringExtra(KIT_ID),intent.getStringExtra(SOURCE_REPOSITORY),
+                    intent.getStringExtra(SOURCE_COMMIT),intent.getBooleanExtra(USE_WHEN_BUILT,false));
+                else if (BUILD_GO_BACK.equals(intent.getAction())) goBack();
+                else if (BUILD_DOWNLOADS.equals(intent.getAction())) fetchDeclaredDownloads(intent.getStringExtra(KIT_ID));
+                else if (CHOOSE_SOURCE.equals(intent.getAction())) chooseSource(intent.getStringExtra(SOURCE_REPOSITORY),intent.getStringExtra(SOURCE_COMMIT));
                 else if (BUILD_RESET.equals(intent.getAction())) resetBuild(intent.getStringExtra(KIT_ID));
                 else if (BUILD_DEPLOY.equals(intent.getAction())) deployBuild(intent.getStringExtra(KIT_ID));
                 else if (BUILD_USE_BUNDLED.equals(intent.getAction())) useBundledServer();
                 else if (BUILD_MEASURE.equals(intent.getAction())) measureWorkers(intent.getStringExtra(KIT_ID));
                 else if (SOURCE_IMPORT.equals(intent.getAction())) importSource(intent.getData());
                 else if (SOURCE_VERIFY.equals(intent.getAction())) verifySources();
-                else if (SOURCE_GITHUB.equals(intent.getAction())) downloadSource(intent.getStringExtra(SOURCE_PLAN));
-                else if (SOURCE_PLAN_SAVE.equals(intent.getAction())) saveSourcePlan(intent.getStringExtra(SOURCE_PLAN));
+                else if (SOURCE_GITHUB.equals(intent.getAction())) downloadSources(intent);
+                else if (SOURCE_PLAN_SAVE.equals(intent.getAction())) saveSourcePlans(intent.getStringArrayExtra(SOURCE_PLANS));
                 else if (SOURCE_PLAN_REMOVE.equals(intent.getAction())) removeSourcePlan(intent.getStringExtra(SOURCE_PLAN));
                 else if (BACKUP_NOW.equals(intent.getAction())) backUpNow();
                 else if (BACKUP_RESTORE.equals(intent.getAction())) restoreBackup(intent.getStringExtra(BACKUP_ID));
@@ -537,6 +561,9 @@ public final class SessionService extends Service {
                 else if (RECIPE_REMOVE.equals(intent.getAction())) removeRecipe(intent.getStringExtra(RECIPE_ID));
                 else if (CHOOSE_CLIENT.equals(intent.getAction())) chooseClient(intent.getStringExtra(CLIENT_KIND));
                 else if (ALLOW_CLIENT.equals(intent.getAction())) allowClient(intent.getStringExtra(CLIENT_DIGEST));
+                else if (CLIENT_PACKAGE_IMPORT.equals(intent.getAction())) importClientPackage(intent.getData());
+                else if (CLIENT_PACKAGE_USE.equals(intent.getAction())) useClientPackage(intent.getStringExtra(CLIENT_PACKAGE));
+                else if (CLIENT_PACKAGE_REMOVE.equals(intent.getAction())) removeClientPackage(intent.getStringExtra(CLIENT_PACKAGE));
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -1173,7 +1200,7 @@ public final class SessionService extends Service {
             if(game!=null||worldSetup!=null||stockSetup!=null||graphicsProbe!=null||exporting.get())
                 throw new IOException("Stop the game, preparation and support export before switching profiles");
         });
-        activeNamed=target;activeProfile=target.template();ContentProfile.select(activeProfile.id);
+        activeNamed=target;activeProfile=target.template();settleServerVersion();ContentProfile.select(activeProfile.id);
         restoreProfilePreferences();
         Files.createDirectories(root.resolve("state/logs"));
         lastImport=new ImportDiagnostics(root.resolve("state/import-last.properties"));
@@ -1361,6 +1388,11 @@ public final class SessionService extends Service {
             facts.put("server.client",named==null?"unknown":named.client);
             facts.put("client.ownBuild",profile.missing()?"unknown":!ClientRuntimeSetup.packagedFor(profile.recipe())?"none for this server's layout"
                 :profile.recipe().standardLayout()?"standard "+BuildConfig.STANDARD_CLIENT_REVISION:"esteria "+BuildConfig.ESTERIA_CLIENT_REVISION);
+            try {
+                io.github.russianranger.esteria.core.clientpackage.ClientPackage chosen=io.github.russianranger.esteria.core.clientpackage.ClientPackageStore.chosen(root);
+                facts.put("client.package",chosen==null?"none":chosen.id+" "+chosen.label());
+                facts.put("client.packages",String.valueOf(new io.github.russianranger.esteria.core.clientpackage.ClientPackageStore(root).list().size()));
+            } catch(IOException unusable){facts.put("client.package","unusable: "+unusable.getMessage());}
             if(named!=null&&named.windowsClient()) {
                 // The program's digest, never its folder; the prefix is the Wine setup it runs in.
                 SetupReadiness.OwnProgram own=ownProgram();
@@ -1385,23 +1417,19 @@ public final class SessionService extends Service {
             facts.put("server.worldRefreshNeeded",String.valueOf(EsteriaServer.worldRefreshNeeded(root,server)));
         } catch(IOException|RuntimeException unavailable){facts.put("server.problem",String.valueOf(unavailable.getMessage()));}
     }
-    /** A template this build can run: its recipe is installed and the parts every recipe shares are packaged. */
     private static void requireTemplate(io.github.russianranger.esteria.core.profile.ServerProfile template) throws IOException {
-        if(template.isStock())return;
-        template.recipe();
-        if(!EsteriaProfileSetup.packaged())
-            throw new IOException("This build does not include what "+template.label+" profiles need. Install a build that includes it.");
+        ServerVersions.requireTemplate(template);
     }
+    private ServerVersions versions() { return new ServerVersions(this,root,profiles.registry()); }
     /** The server the active profile runs: the bundle in the APK, or a build from this device. */
-    private ServerPackage serverPackage() throws IOException {
-        requireTemplate(activeProfile);
-        io.github.russianranger.esteria.core.profile.ServerRecipe recipe=activeProfile.recipe();
-        if(recipe.bundled()) {
-            if(!"esteria".equals(recipe.kit))throw new IOException(recipe.label+" names a bundled server this app does not have");
-            return new EsteriaProfileSetup(this,root,recipe);
-        }
-        return new BuiltServerSetup(this,root,activeProfile,activeNamed.serverRevision(),new ServerRuntimeSetup(this,root),
-            new EsteriaProfileSetup(this,root));
+    private ServerPackage serverPackage() throws IOException { return versions().server(activeNamed); }
+    /** The active profile names the version its programs are (see {@link ServerVersions#settle}). */
+    private void settleServerVersion() {
+        try {
+            String before=activeNamed.ref;
+            activeNamed=versions().settle(activeNamed);
+            if(!before.equals(activeNamed.ref))log("Profile follows its programs slot="+activeNamed.slot+" source="+(activeNamed.ref.isEmpty()?"the app's":activeNamed.ref));
+        } catch(IOException|RuntimeException unreadable){log("Server version record not settled: "+unreadable.getMessage());}
     }
     /** The server side of a recipe profile: programs and content, the database at this server's version, configuration. */
     private void prepareEsteria(String locale) throws IOException {
@@ -1425,7 +1453,7 @@ public final class SessionService extends Service {
             +leftOut(database.result)+moved;
         // The client side too, once this profile has a client: its runtime, translator and shaders, fully checked.
         String client="";
-        if(!activeNamed.windowsClient()&&!ClientRuntimeSetup.packagedFor(server.recipe())) client="";
+        if(!activeNamed.windowsClient()&&!ClientRuntimeSetup.available(root,server.recipe())) client="";
         else if(new GameDataImporter(root.resolve("game")).resolveCurrent()!=null) {
             String chosen=locale!=null?locale:getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS");
             SetupReadiness.OwnProgram own=ownProgram();
@@ -1729,7 +1757,7 @@ public final class SessionService extends Service {
     }
     /** The active profile's template after the recipes changed (its recipe may be back, or newer). */
     private void reloadProfiles() throws IOException {
-        activeNamed=profiles.activeProfile();activeProfile=activeNamed.template();
+        activeNamed=profiles.activeProfile();activeProfile=activeNamed.template();settleServerVersion();
         refreshReadiness();
     }
     private void chooseClient(String kind) throws IOException {
@@ -1739,11 +1767,64 @@ public final class SessionService extends Service {
         status=activeNamed.windowsClient()?activeNamed.name+" now plays with the Windows client in its linked folder."
             :activeNamed.name+" now plays with this app's own client.";
     }
-    /** Copies the chosen ZIP into app storage, then imports it file by file against the pinned kit. */
+    /** Stores a client build that came as a ZIP; nothing plays with it until its owner allows it for a profile. */
+    private void importClientPackage(android.net.Uri source)throws IOException {
+        if(source==null)throw new IOException("Choose the client package ZIP");
+        Path incoming=io.github.russianranger.esteria.serverbuild.BuildKits.incoming(root).resolve("client.zip");
+        status="Copying the client package into app storage…";
+        try {
+            long copied=0;
+            try(java.io.InputStream input=getContentResolver().openInputStream(source);OutputStream output=Files.newOutputStream(incoming)) {
+                if(input==null)throw new IOException("The chosen file cannot be read");
+                byte[] buffer=new byte[256*1024];
+                for(int count;(count=input.read(buffer))!=-1;) {
+                    if(cancelled.get())throw new RuntimeWork.CancelledException();
+                    if((copied+=count)>1L<<30)throw new IOException("This ZIP is larger than a client package ever is");
+                    output.write(buffer,0,count);
+                }
+            }
+            status="Checking the client package…";
+            io.github.russianranger.esteria.core.clientpackage.ClientPackage added=
+                new io.github.russianranger.esteria.core.clientpackage.ClientPackageStore(root).add(incoming,cancelled::get);
+            log("Client package stored id="+added.id+" profile="+added.profile+" revision="+added.clientRevision+" quests="+added.questLogSlots
+                +" containers="+added.containerSlots+" ownTranslator="+added.ownTranslator);
+            status=added.label()+" is stored. Choose it for a profile under Setup → step 2 → Client build.";
+        } finally { Files.deleteIfExists(incoming); }
+    }
+    /** The active profile plays with a stored client package from now on, by its owner's word for exactly that one; without an id with the app's own. */
+    private void useClientPackage(String id)throws IOException {
+        io.github.russianranger.esteria.core.clientpackage.ClientPackageStore store=new io.github.russianranger.esteria.core.clientpackage.ClientPackageStore(root);
+        io.github.russianranger.esteria.core.clientpackage.ClientPackage chosen=id==null||id.isEmpty()?null:store.get(id);
+        io.github.russianranger.esteria.core.profile.ServerRecipe recipe=activeProfile.recipe();
+        if(chosen!=null) {
+            if(!chosen.fits(recipe.questLogSlots,recipe.containerSlots))throw new IOException(chosen.label()+" does not fit "+recipe.label+" ("+recipe.questLogSlots+" quests, bags of "+recipe.containerSlots+")");
+            store.allow(chosen);
+        }
+        io.github.russianranger.esteria.core.clientpackage.ClientPackageStore.choose(root,chosen);
+        try{ownClient();}
+        catch(IOException unusable){io.github.russianranger.esteria.core.clientpackage.ClientPackageStore.choose(root,null);throw new IOException("This client cannot run in this app version: "+unusable.getMessage(),unusable);}
+        refreshReadiness();
+        log("Client build chosen id="+(chosen==null?"the app's":chosen.id));
+        status=activeNamed.name+" now plays with "+(chosen==null?"the client that comes with the app":chosen.label())+". Prepare (Setup → step 3), or the next start, installs it and prepares its shaders.";
+    }
+    private void removeClientPackage(String id)throws IOException {
+        io.github.russianranger.esteria.core.clientpackage.ClientPackageStore store=new io.github.russianranger.esteria.core.clientpackage.ClientPackageStore(root);
+        io.github.russianranger.esteria.core.clientpackage.ClientPackage chosen=store.get(id);
+        for(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile profile:profiles.registry().list()) {
+            Path state=profile.slot.equals(activeNamed.slot)?root:root.resolve("profiles").resolve(profile.slot);
+            Path choice=state.resolve(io.github.russianranger.esteria.core.clientpackage.ClientPackageStore.CHOICE);
+            if(Files.isRegularFile(choice,java.nio.file.LinkOption.NOFOLLOW_LINKS)&&new String(Files.readAllBytes(choice),java.nio.charset.StandardCharsets.US_ASCII).trim().equals(id))
+                throw new IOException(profile.name+" plays with this client. Choose another client build for it first.");
+        }
+        store.remove(chosen);
+        log("Client package removed id="+id);
+        status=chosen.label()+" was removed.";
+    }
+    /** Copies the chosen ZIP into app storage, then imports it file by file against the pinned kit it is (whichever this version pins). */
     private void importBuildKit(String kitId,android.net.Uri source)throws IOException {
-        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=kitId==null?null:io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
         io.github.russianranger.esteria.core.serverbuild.KitStore store=io.github.russianranger.esteria.serverbuild.BuildKits.store(root);
-        if(store.installed(kit)==null) {
+        if(kit==null||store.installed(kit)==null) {
             if(source==null)throw new IOException("Choose the build kit ZIP");
             Path incoming=io.github.russianranger.esteria.serverbuild.BuildKits.incoming(root).resolve("kit.zip");
             status="Copying the build kit into app storage…";
@@ -1757,16 +1838,25 @@ public final class SessionService extends Service {
                     if((copied&((16<<20)-1))<count)status="Copying the build kit into app storage… "+(copied>>20)+" MB";
                 }
             }
-            log("Build kit copy bytes="+copied+" kit="+kit.kitId);
             try {
+                java.util.List<io.github.russianranger.esteria.core.serverbuild.KitManifest> pinned=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this);
+                // The ZIP says which kit it is; the one the page asked for goes first, so an older layout of it still names what differs.
+                try{kit=io.github.russianranger.esteria.core.serverbuild.KitStore.which(incoming,pinned);}
+                catch(IOException other){if(kit==null)throw other;}
+                log("Build kit copy bytes="+copied+" kit="+kit.kitId);
                 store.importZip(incoming,kit,(phase,name,done,total)->status="Checking the build kit… "+(done>>20)+" of "+(total>>20)+" MB\n"+name,cancelled::get);
             } finally { Files.deleteIfExists(incoming); }
         }
         status="Installing the build environment…";
-        io.github.russianranger.esteria.serverbuild.BuildKits.prepareEnvironment(root,kit,store.installed(kit),
+        io.github.russianranger.esteria.serverbuild.BuildKits.prepareEnvironment(root,kit,
             (phase,path,done,total)->status="Installing the build environment…"+(total>0?" "+(done>>20)+" of "+(total>>20)+" MB":""),cancelled::get);
-        status="Build kit ready: "+kit.label+". Build the server from Setup → step 1 → Build the server on this device.";
-        log("Build kit imported kit="+kit.kitId+" label="+kit.label);
+        // Kits of earlier app versions that nothing uses any more are several hundred MB each.
+        java.util.Set<String> pinned=new java.util.HashSet<>();
+        for(io.github.russianranger.esteria.core.serverbuild.KitManifest each:io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this))pinned.add(each.kitId);
+        store.retainOnly(pinned);
+        status=kit.toolchainOnly()?"Build tools ready. They build any AzerothCore server from its stored source (Setup → step 1 → Build the server on this device)."
+            :"Build kit ready: "+kit.label+". Build the server from Setup → step 1 → Build the server on this device.";
+        log("Build kit imported kit="+kit.kitId+" label="+kit.label+" toolchainOnly="+kit.toolchainOnly());
     }
     /** The source vault (AZERROTHMULTI.md, Phase 3): shared by every profile, never parked with one. */
     private io.github.russianranger.esteria.core.source.SourceVault sourceVault()throws IOException {
@@ -1830,6 +1920,44 @@ public final class SessionService extends Service {
         }
         return done.toString();
     }
+    /** One plan, or the plans of a server and its modules, one after the other; each is complete or waits by itself. */
+    private void downloadSources(Intent intent)throws IOException {
+        String[] plans=intent.getStringArrayExtra(SOURCE_PLANS);
+        if(plans==null){downloadSource(intent.getStringExtra(SOURCE_PLAN));return;}
+        if(plans.length<1||plans.length>65)throw new IOException("No source was chosen");
+        // All of them wait in the vault first, so an interruption loses none.
+        for(String plan:plans)sourceVault().putPlan(io.github.russianranger.esteria.core.source.SourcePlan.read(plan));
+        for(String plan:plans)downloadSource(plan);
+        if(plans.length>1)status="Everything this version needs is stored: "+plans.length+" sources. Build it next.";
+    }
+    /**
+     * The downloads a server's source declares by address and hash, for the ones no imported kit carries: stored in the
+     * vault only when their bytes have the declared hash. The next build of that source takes them from there.
+     */
+    private void fetchDeclaredDownloads(String kitId)throws IOException {
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.find(this,root,kitId);
+        int fetched=0;
+        for(String[] wanted:kit.fetchable()) {
+            if(cancelled.get())throw new RuntimeWork.CancelledException();
+            if(sourceVault().get(wanted[2])!=null)continue;
+            status="Downloading "+wanted[0]+"…";
+            java.net.HttpURLConnection connection=SourceDownloads.openDeclared(wanted[1]);
+            try(java.io.InputStream input=connection.getInputStream()) {
+                sourceVault().add(input,256L<<20,wanted[2],io.github.russianranger.esteria.core.source.SourceVault.Origin.download(wanted[1]),null,cancelled::get);
+            } finally { connection.disconnect(); }
+            fetched++;
+            log("Declared download stored content="+wanted[0]+" sha256="+wanted[2].substring(0,12));
+        }
+        status=fetched==0?"Every download this source declares with a hash is already here.":"Stored "+fetched+(fetched==1?" download":" downloads")
+            +" the source declares. Build it again; the build takes "+(fetched==1?"it":"them")+" from here.";
+    }
+    /** The source a profile without a server is built from. */
+    private void chooseSource(String repo,String commit)throws IOException {
+        activeNamed=versions().chooseSource(activeNamed,repo,commit);
+        refreshReadiness();
+        log("Server source chosen slot="+activeNamed.slot+" repo="+repo+" commit="+commit);
+        status=activeNamed.name+" is built from "+repo.replace("https://github.com/","")+" at "+commit.substring(0,12)+". Next: build it (Setup → step 1).";
+    }
     /** Downloads a plan's archives the vault does not hold yet, then records the set (the plan waits until then). */
     private void downloadSource(String planJson)throws IOException {
         if(planJson==null)throw new IOException("No source was chosen");
@@ -1887,15 +2015,19 @@ public final class SessionService extends Service {
         log("Source downloaded repo="+part.repo+" commit="+part.commit+" path="+(part.path.isEmpty()?"(top)":part.path)
             +" sha256="+entry.sha256.substring(0,12)+" bytes="+entry.bytes+" family="+(entry.family.isEmpty()?"none":entry.family));
     }
-    /** Offline only: the plan waits in the vault until imported archives with its commits arrive. */
-    private void saveSourcePlan(String planJson)throws IOException {
-        if(planJson==null)throw new IOException("No source was chosen");
-        io.github.russianranger.esteria.core.source.SourcePlan plan=io.github.russianranger.esteria.core.source.SourcePlan.read(planJson);
+    /** Offline only: the plans wait in the vault until imported archives with their commits arrive. */
+    private void saveSourcePlans(String[] plans)throws IOException {
+        if(plans==null||plans.length<1||plans.length>65)throw new IOException("No source was chosen");
         io.github.russianranger.esteria.core.source.SourceVault vault=sourceVault();
-        vault.putPlan(plan);
-        log("Source plan kept for offline imports repo="+plan.repo+" commit="+plan.commit+" submodules="+plan.submodules.size());
+        String label="";
+        for(String planJson:plans) {
+            io.github.russianranger.esteria.core.source.SourcePlan plan=io.github.russianranger.esteria.core.source.SourcePlan.read(planJson);
+            vault.putPlan(plan);
+            if(label.isEmpty())label=plan.label();
+            log("Source plan kept for offline imports repo="+plan.repo+" commit="+plan.commit+" submodules="+plan.submodules.size());
+        }
         String completed=completeSourcePlans(vault);
-        status=completed.isEmpty()?plan.label()+" waits for its archives: import each one under Server sources.":completed.trim();
+        status=completed.isEmpty()?label+(plans.length>1?" and "+(plans.length-1)+" more wait for their archives":" waits for its archives")+": import each one under Server sources.":completed.trim();
     }
     private void removeSourcePlan(String planJson)throws IOException {
         if(planJson==null)throw new IOException("No source was chosen");
@@ -1933,45 +2065,70 @@ public final class SessionService extends Service {
         status="Build kit saved: "+kit.label+". Import that ZIP to restore it without a download.";
         log("Build kit exported kit="+kit.kitId);
     }
-    private void buildServer(String kitId)throws IOException {
-        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+    /** Builds a kit's server; without a kit, the active profile's server at a commit, from a kit made of its stored source. */
+    private void buildServer(String kitId,String repo,String commit,boolean use)throws IOException {
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit;
+        if(commit!=null) {
+            io.github.russianranger.esteria.serverbuild.BuildStatus build=io.github.russianranger.esteria.serverbuild.BuildStatus.CURRENT;
+            build.preparing(activeProfile.label+" "+commit.substring(0,8),"Making the build files from the stored source");
+            try {
+                prepareServerRuntime(false);
+                status="Making the build files from the stored source…";
+                kit=versions().makeKit(activeNamed,repo,commit,this::preparationProgress,cancelled::get);
+            } catch(IOException|RuntimeException failed){build.notStarted(failed.getMessage());throw failed;}
+            log("Build kit made kit="+kit.kitId+" revision="+kit.serverRevision+" repositories="+kit.repositories.size()+" layout="+kit.sourceFacts
+                +" missingDownloads="+kit.missingDownloads);
+        } else kit=io.github.russianranger.esteria.serverbuild.BuildKits.find(this,root,kitId);
+        io.github.russianranger.esteria.serverbuild.BuildKits.remember(this,kit.kitId);
         log("Server build began kit="+kit.kitId+" label="+kit.label+" maxWorkers="+io.github.russianranger.esteria.serverbuild.ServerBuild.maxWorkers(this)
             +" cores="+io.github.russianranger.esteria.serverbuild.ServerBuild.cores());
         io.github.russianranger.esteria.serverbuild.ServerBuild.Result result=io.github.russianranger.esteria.serverbuild.ServerBuild.run(this,root,kit,
             (phase,line,done,total)->status="Building "+kit.label+"…\n"+line,cancelled::get);
         status=result.summary;
         log("Server build finished kit="+kit.kitId+" receipt="+result.receipt.getFileName()+" summary="+result.summary);
+        if(use) {
+            String built=result.summary;
+            try{deployBuild(kit.kitId);status=built+". "+status;}
+            catch(IOException refused){status=built+". It is not used yet: "+refused.getMessage();log("Build not used: "+refused.getMessage());}
+        }
     }
     private void resetBuild(String kitId)throws IOException {
-        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.find(this,root,kitId);
         status="Removing the build folder…";
         io.github.russianranger.esteria.serverbuild.ServerBuild.startOver(root,kit);
         status="The next build of "+kit.label+" starts from the pristine source.";
         log("Server build folder removed kit="+kit.kitId);
     }
-    /** The Esteria profile's server programs from the build on this device; the bundled ones stay installed. */
+    /** The active profile runs the finished build from now on; the version it ran until now stays beside it. */
     private void deployBuild(String kitId)throws IOException {
-        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
-        io.github.russianranger.esteria.core.profile.ServerRecipe recipe=activeProfile.isStock()?null:activeProfile.recipe();
-        if(recipe==null||!kit.profile.equals(recipe.id)&&!kit.kit.equals(recipe.kit))
-            throw new IOException("This build is "+kit.label+": switch to a profile made from its template first (Profiles → Add a profile).");
-        ServerPackage server=serverPackage();
-        Path bundled=null;
-        if(recipe.bundled()) {
-            bundled=((EsteriaProfileSetup)server).current(EsteriaProfileSetup.Component.PROGRAMS);
-            if(bundled==null)throw new IOException("Prepare the "+recipe.label+" server first (Setup → Prepare)");
-        }
-        status=io.github.russianranger.esteria.serverbuild.ServerBuild.deploy(this,root,kit,bundled,server.serverRevision(),recipe);
-        log("Server build deployed kit="+kit.kitId+" commit="+kit.serverCommit+" recipe="+recipe.id);
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.find(this,root,kitId);
+        String database=EsteriaServer.databaseServerRevision(root);
+        activeNamed=versions().use(activeNamed,kit);
+        refreshReadiness();
+        boolean moves=database!=null&&!database.equals(kit.serverRevision);
+        status=activeNamed.name+" now runs the server built on this device ("+kit.shortCommit()+")."
+            +(moves?" The next start updates its database from "+database.substring(0,8)+"; your characters are backed up first. Until the new servers have run once you can go back to the version before."
+                :activeNamed.bundledServer()?" The bundled server stays installed; Use the bundled server goes back.":"");
+        log("Server build deployed kit="+kit.kitId+" commit="+kit.serverCommit+" revision="+kit.serverRevision+" recipe="+activeProfile.id+" databaseRevision="+database);
     }
     private void useBundledServer()throws IOException {
-        io.github.russianranger.esteria.serverbuild.ServerBuild.useBundled(root);
-        status=(activeNamed==null?"This profile":activeNamed.name)+" runs the bundled server again.";
+        activeNamed=versions().useBundled(activeNamed);
+        refreshReadiness();
+        status=activeNamed.name+" runs the bundled server again.";
         log("Server build override removed");
+    }
+    private void goBack()throws IOException {
+        io.github.russianranger.esteria.core.serverbuild.BuiltPrograms.Version before=ServerVersions.backTo(root);
+        if(before!=null&&EsteriaServer.databasePrepared(root))prepareServerRuntime(false);
+        status="Going back to the version before…";
+        activeNamed=versions().goBack(activeNamed,this::preparationProgress);
+        refreshReadiness();
+        status=activeNamed.name+" is back on "+(before==null?"the version before":(before.bundled?"the bundled server ":"")+before.shortRevision())+", with the database it had then.";
+        log("Server version gone back slot="+activeNamed.slot+" source="+(activeNamed.ref.isEmpty()?"the app's":activeNamed.ref));
     }
     /** The same sample of objects at 1, 2, 3 and 4 workers (or as many as there are cores): time and memory. */
     private void measureWorkers(String kitId)throws IOException {
-        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.pinned(this,kitId);
+        io.github.russianranger.esteria.core.serverbuild.KitManifest kit=io.github.russianranger.esteria.serverbuild.BuildKits.find(this,root,kitId);
         int most=Math.min(4,io.github.russianranger.esteria.serverbuild.ServerBuild.cores());
         int[] counts=new int[most];for(int i=0;i<most;i++)counts[i]=i+1;
         log("Worker measurement began kit="+kit.kitId+" counts="+most);

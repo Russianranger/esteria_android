@@ -1,9 +1,10 @@
 package io.github.russianranger.esteria.runtime;
 
 import android.content.Context;
-import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
 import io.github.russianranger.esteria.BuildConfig;
+import io.github.russianranger.esteria.core.clientpackage.ClientPackage;
+import io.github.russianranger.esteria.core.clientpackage.ClientPackageStore;
 import io.github.russianranger.esteria.core.runtime.install.EmbeddedArchiveCache;
 import io.github.russianranger.esteria.core.runtime.install.ClientLaunchView;
 import io.github.russianranger.esteria.core.runtime.install.LocalAccountHandoff;
@@ -32,7 +33,8 @@ import java.util.TreeMap;
  * The stock client, or a build of the newer client pinned by its bundle descriptor: the Esteria
  * profile's with the 1000-slot quest protocol (profiles/esteria-custom/), or the one for servers that
  * keep the ordinary 3.3.5a layout (profiles/standard-client/), which uses the Esteria build's shader
- * translator. All use runtimes/client-arm64, which the profile store keeps with each profile. */
+ * translator; or an imported client package of either kind, which the profile chose and its owner allowed.
+ * All use runtimes/client-arm64, which the profile store keeps with each profile. */
 public final class ClientRuntimeSetup {
     /** A packaged client build: where it lies, its cache, and the protocol the server must speak. */
     private enum Build {
@@ -44,23 +46,38 @@ public final class ClientRuntimeSetup {
         }
     }
     private static final String ARCHIVE = "client-runtime/client-arm64.archive";
-    private final AssetManager assets;
+    private final ClientFiles source;
     private final Path store, cache;
     private final RuntimePackagePlan plan;
-    private final String revision, buildId, wineArchive, prefix;
+    private final String revision, buildId, wineArchive;
+    private final boolean newer;
     private final RendererCompatibility compatibility;
     private final long freshFreeBytes;
     private final boolean localAccountHandoff;
 
-    public ClientRuntimeSetup(Context context, Path privateRoot) throws IOException { this(context, privateRoot, Build.STOCK); }
+    public ClientRuntimeSetup(Context context, Path privateRoot) throws IOException { this(context, privateRoot, Build.STOCK, null); }
 
-    /** This app's client for a recipe's server; an exception says why there is none. */
+    /** This app's client for the active profile's recipe: the package it chose, else the one that comes with the app; an exception says why there is none. */
     public static ClientRuntimeSetup forRecipe(Context context, Path privateRoot, io.github.russianranger.esteria.core.profile.ServerRecipe recipe) throws IOException {
+        ClientPackage chosen = ClientPackageStore.chosen(privateRoot);
+        if (chosen != null) {
+            if (!chosen.fits(recipe.questLogSlots, recipe.containerSlots))
+                throw new IOException("The chosen client package speaks another server's layout: " + chosen.label() + ". Choose another client build in Setup → step 2.");
+            return new ClientRuntimeSetup(context, privateRoot, null, chosen);
+        }
         Build build = build(recipe);
         if (build == null) throw new IOException("This app's own client does not speak " + recipe.label + "'s layout ("
                 + recipe.questLogSlots + " quest slots, " + recipe.containerSlots + " container slots). Choose the Windows client in Setup → Client.");
         if (!packaged(build)) throw new IOException("This build does not include the client " + recipe.label + " needs. Install a build that includes it.");
-        return new ClientRuntimeSetup(context, privateRoot, build);
+        return new ClientRuntimeSetup(context, privateRoot, build, null);
+    }
+    /** Whether the active profile can play its recipe's server with this app's client: a packaged build, or the package it chose. */
+    public static boolean available(Path privateRoot, io.github.russianranger.esteria.core.profile.ServerRecipe recipe) {
+        try {
+            ClientPackage chosen = ClientPackageStore.chosen(privateRoot);
+            if (chosen != null) return chosen.fits(recipe.questLogSlots, recipe.containerSlots);
+        } catch (IOException unusable) { return true; /* Preparing says what is wrong with the chosen one. */ }
+        return packagedFor(recipe);
     }
     /** Whether this installation carries a client of its own for the recipe's server. */
     public static boolean packagedFor(io.github.russianranger.esteria.core.profile.ServerRecipe recipe) {
@@ -76,10 +93,13 @@ public final class ClientRuntimeSetup {
         return BuildConfig.ESTERIA_CLIENT_PACKAGED && (build == Build.ESTERIA || build == Build.STANDARD && BuildConfig.STANDARD_CLIENT_PACKAGED);
     }
 
-    private ClientRuntimeSetup(Context context, Path privateRoot, Build build) throws IOException {
-        prefix = build.assets;
-        assets = context.getApplicationContext().getAssets();
-        byte[] raw = asset(prefix + "client-runtime/provider.json");
+    /** {@code build}: a packaged one, or null for the imported package {@code chosen}. */
+    private ClientRuntimeSetup(Context context, Path privateRoot, Build build, ClientPackage chosen) throws IOException {
+        AssetManager assets = context.getApplicationContext().getAssets();
+        newer = build != Build.STOCK;
+        source = chosen != null ? ClientFiles.folder(new ClientPackageStore(privateRoot).folder(chosen)) : ClientFiles.packaged(assets, build.assets);
+        int quests = chosen != null ? chosen.questLogSlots : build.quests, containers = chosen != null ? chosen.containerSlots : build.containers;
+        byte[] raw = source.small("client-runtime/provider.json", 128 * 1024);
         try {
             JSONObject proof = new JSONObject(new String(raw, StandardCharsets.UTF_8));
             if (proof.getInt("formatVersion") != 1 || !"android-reconstructed-client-install-only".equals(proof.getString("scope")) ||
@@ -89,32 +109,33 @@ public final class ClientRuntimeSetup {
                 throw new IOException("Unexpected reconstructed client provider scope");
             revision = proof.getString("sourceRevision"); buildId = proof.getString("buildId");
             if (!buildId.matches("[A-Za-z0-9._-]{1,96}")) throw new IOException("Invalid client build identity");
-            if (build != Build.STOCK) {
-                // The descriptor this build compiled in pins the provider; its revision and source lock are the client's.
-                byte[] bundle = asset(prefix + "client-bundle.json");
-                String pinned = build == Build.ESTERIA ? BuildConfig.ESTERIA_CLIENT_BUNDLE_SHA256 : BuildConfig.STANDARD_CLIENT_BUNDLE_SHA256;
+            if (newer) {
+                // The descriptor this app compiled in, or the one its owner allowed, pins the provider; its revision and source lock are the client's.
+                byte[] bundle = source.small(ClientPackage.DESCRIPTOR, ClientPackage.MAX_DESCRIPTOR);
+                String pinned = chosen != null ? chosen.id : build == Build.ESTERIA ? BuildConfig.ESTERIA_CLIENT_BUNDLE_SHA256 : BuildConfig.STANDARD_CLIENT_BUNDLE_SHA256;
                 if (pinned.isEmpty() || !hash(bundle).equals(pinned))
                     throw new IOException("Client bundle descriptor differs from this build");
                 JSONObject descriptor = new JSONObject(new String(bundle, StandardCharsets.UTF_8));
-                if (descriptor.getInt("formatVersion") != 1 || !"esteria-client-bundle".equals(descriptor.getString("scope")) ||
-                        !(build == Build.ESTERIA ? "esteria-custom" : "standard-client").equals(descriptor.getString("profile")) ||
+                boolean ownTranslator = chosen != null ? chosen.ownTranslator : build == Build.ESTERIA;
+                if (descriptor.getInt("formatVersion") != 1 || !ClientPackage.SCOPE.equals(descriptor.getString("scope")) ||
+                        chosen == null && !(build == Build.ESTERIA ? "esteria-custom" : "standard-client").equals(descriptor.getString("profile")) ||
                         !hash(raw).equals(descriptor.getJSONObject("files").getJSONObject("client-runtime/provider.json").getString("sha256")))
                     throw new IOException("Client provider differs from its bundle descriptor");
-                compatibility = build == Build.ESTERIA
+                compatibility = ownTranslator
                     ? RendererCompatibility.select(descriptor.getString("clientRevision"), descriptor.getString("sourceLockSha256"),
                         io.github.russianranger.esteria.core.content.ContentProfile.CUSTOM_ID, proof, "", null, null)
                     : RendererCompatibility.paired(descriptor, proof, BuildConfig.ESTERIA_SHADER_TOOLS_REVISION, BuildConfig.ESTERIA_SHADER_TOOLS_PIN);
             } else {
                 String approved = BuildConfig.RENDERER_COMPATIBILITY_SHA256;
                 boolean hasDescriptor = Arrays.asList(assets.list("client-runtime")).contains("renderer-compatibility.json");
-                byte[] compatibilityBytes = hasDescriptor ? asset("client-runtime/renderer-compatibility.json") : null;
-                JSONObject shaderTools = approved.isEmpty() ? null : new JSONObject(new String(asset("shader-tools/provider.json"), StandardCharsets.UTF_8));
-                compatibility = RendererCompatibility.select(BuildConfig.CLIENT_REVISION, hash(asset("sources.lock.json")),
+                byte[] compatibilityBytes = hasDescriptor ? source.small("client-runtime/renderer-compatibility.json", 128 * 1024) : null;
+                JSONObject shaderTools = approved.isEmpty() ? null : new JSONObject(new String(source.small("shader-tools/provider.json", 128 * 1024), StandardCharsets.UTF_8));
+                compatibility = RendererCompatibility.select(BuildConfig.CLIENT_REVISION, hash(source.small("sources.lock.json", 128 * 1024)),
                         BuildConfig.CONTENT_PROFILE, proof, approved, compatibilityBytes, shaderTools);
             }
             JSONObject protocol = proof.getJSONObject("protocol");
-            if (protocol.length() != 4 || protocol.getInt("build") != 12340 || protocol.getInt("container_slots") != build.containers ||
-                    protocol.getInt("quest_slots") != build.quests || protocol.getInt("max_class_id") != 32)
+            if (protocol.length() != 4 || protocol.getInt("build") != 12340 || protocol.getInt("container_slots") != containers ||
+                    protocol.getInt("quest_slots") != quests || protocol.getInt("max_class_id") != 32)
                 throw new IOException("Reconstructed client protocol does not match the selected server");
             localAccountHandoff = proof.has("capabilities");
             if (localAccountHandoff) requireLocalLoginCapability(proof.getJSONObject("capabilities"));
@@ -148,10 +169,8 @@ public final class ClientRuntimeSetup {
                     freshFreeBytes != plan.archiveBytes + plan.expectedFileBytes + limits.maxMetadataBytes + (64L << 20))
                 throw new IOException("Invalid client inventory or storage reserve");
             store = privateRoot.resolve("runtimes/client-arm64");
-            cache = privateRoot.resolve("runtime-embedded-cache/" + build.cache);
-            try (AssetFileDescriptor descriptor = assets.openFd(prefix + ARCHIVE)) {
-                if (descriptor.getLength() != plan.archiveBytes) throw new IOException("Bundled client archive size differs");
-            }
+            cache = privateRoot.resolve("runtime-embedded-cache/" + (chosen != null ? "package-client-arm64" : build.cache));
+            if (source.length(ARCHIVE) != plan.archiveBytes) throw new IOException("Bundled client archive size differs");
         } catch (JSONException | IllegalArgumentException error) { throw new IOException("Invalid reconstructed client provider", error); }
     }
 
@@ -160,7 +179,7 @@ public final class ClientRuntimeSetup {
         if (installer.resolveCurrent(plan) != null)
             return installer.install(cache.resolve("unused-completed-generation"), plan, progress, cancelled);
         Path archive = new EmbeddedArchiveCache(cache).obtain(plan.archiveName, plan.archiveBytes, plan.archiveSha256,
-                this::openArchive, progress, cancelled);
+                offset -> source.open(ARCHIVE, offset), progress, cancelled);
         if (!Files.exists(store.resolve("staging").resolve(plan.generation), LinkOption.NOFOLLOW_LINKS) &&
                 !Files.exists(store.resolve("generations").resolve(plan.generation), LinkOption.NOFOLLOW_LINKS) &&
                 store.toFile().getUsableSpace() < freshFreeBytes - plan.archiveBytes)
@@ -178,8 +197,8 @@ public final class ClientRuntimeSetup {
         compatibility.requirePreparedShaders(shaders.clientRevision, shaders.toolManifestSha256);
     }
     public String buildId() { return buildId; }
-    /** One of the newer client's builds (Esteria's or the standard one), not the stock profile's. */
-    public boolean esteria() { return !prefix.isEmpty(); }
+    /** One of the newer client's builds (Esteria's, the standard one or an imported package), not the stock profile's. */
+    public boolean esteria() { return newer; }
 
     /** The live session owner must establish the owned account and both local services first. */
     public LocalAccountHandoff prepareLocalLogin(ClientLaunchView.Plan viewPlan, ClientLaunchView.Result view, char[] username, char[] password) throws IOException {
@@ -225,36 +244,6 @@ public final class ClientRuntimeSetup {
     }
     public void requireWineArchive(String actual) throws IOException {
         if (!wineArchive.equals(actual)) throw new IOException("Reconstructed client requires a different pinned Wine runtime");
-    }
-    private InputStream openArchive(long offset) throws IOException {
-        AssetFileDescriptor descriptor = assets.openFd(prefix + ARCHIVE);
-        InputStream input = null;
-        try {
-            if (offset < 0 || offset > plan.archiveBytes || descriptor.getLength() != plan.archiveBytes)
-                throw new IOException("Invalid reconstructed client archive offset");
-            input = descriptor.createInputStream();
-            long remaining = offset;
-            while (remaining > 0) {
-                long skipped = input.skip(remaining);
-                if (skipped > 0) remaining -= skipped;
-                else if (input.read() < 0) throw new IOException("Client archive ended before resume offset");
-                else remaining--;
-            }
-            return input;
-        } catch (IOException | RuntimeException error) {
-            if (input != null) input.close(); else descriptor.close();
-            throw error;
-        }
-    }
-    private byte[] asset(String name) throws IOException {
-        try (InputStream input = assets.open(name); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096];
-            for (int count; (count = input.read(buffer)) != -1;) {
-                if (output.size() + count > 128 * 1024) throw new IOException("Client metadata exceeds limit");
-                output.write(buffer, 0, count);
-            }
-            return output.toByteArray();
-        }
     }
     static String hash(byte[] bytes) throws IOException {
         try {

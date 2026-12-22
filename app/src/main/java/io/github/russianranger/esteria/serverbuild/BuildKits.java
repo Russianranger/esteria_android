@@ -22,8 +22,10 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * The build kits this app version can build (their kit.json ships in the APK under
- * build-kit/kits), where imported kits live, and the build environment each kit installs.
+ * The build kits: the ones this app version pins (their kit.json ships in the APK under build-kit/kits),
+ * among them the toolchain kit, which has the build environment and no server; the ones made on this
+ * device from stored sources, which use an imported kit's environment; where all of them live, and the
+ * build environment each installs.
  */
 public final class BuildKits {
     private BuildKits() { }
@@ -54,38 +56,70 @@ public final class BuildKits {
         throw new IOException("This app version has no build kit " + kitId);
     }
 
+    /** The pinned kits that build a server themselves. */
+    public static List<KitManifest> servers(Context context) throws IOException {
+        List<KitManifest> kits = new ArrayList<>();
+        for (KitManifest kit : pinned(context)) if (!kit.toolchainOnly()) kits.add(kit);
+        return kits;
+    }
+
+    /** The build tools this version pins for servers from stored sources, or null. */
+    public static KitManifest pinnedToolchain(Context context) throws IOException {
+        for (KitManifest kit : pinned(context)) if (kit.toolchainOnly()) return kit;
+        return null;
+    }
+
+    /** A kit that builds a server: pinned in this version, or made on this device. */
+    public static KitManifest find(Context context, Path root, String kitId) throws IOException {
+        for (KitManifest kit : pinned(context)) if (kit.kitId.equals(kitId)) return kit;
+        for (KitManifest kit : store(root).made()) if (kit.kitId.equals(kitId)) return kit;
+        throw new IOException("The build kit " + kitId.substring(0, Math.min(12, kitId.length())) + " is not on this device");
+    }
+
+    /**
+     * The kit whose build environment servers from stored sources are built with, or null when none is imported: the
+     * toolchain kit, else a server's kit, the one whose environment is installed first. An environment of an earlier
+     * app version serves as well.
+     */
+    public static KitManifest toolchain(Path root) throws IOException {
+        KitManifest installed = null, any = null;
+        for (KitManifest kit : store(root).complete()) {
+            if (kit.madeHere()) continue;
+            if (kit.toolchainOnly()) return kit;
+            if (installed == null && currentEnvironment(root, kit) != null) installed = kit;
+            if (any == null) any = kit;
+        }
+        return installed != null ? installed : any;
+    }
+
+    /** The newest kit made here for one version of a recipe's server, or null. */
+    public static KitManifest made(Path root, String recipe, String revision) throws IOException {
+        for (KitManifest kit : store(root).made()) if (kit.profile.equals(recipe) && kit.serverRevision.equals(revision)) return kit;
+        return null;
+    }
+
     public static KitStore store(Path root) throws IOException { return new KitStore(root.resolve("build-kits")); }
 
     private static final String CHOICE = "build-kit-choice";
 
-    /**
-     * The kit a Server builds page shows: the one asked for, else the one chosen last (a build in progress
-     * keeps its page when the notification opens it), else the first this version pins.
-     */
-    public static KitManifest chosen(Context context, List<KitManifest> kits, String asked) {
-        if (kits.isEmpty()) return null;
-        String wanted = asked != null ? asked
-            : context.getSharedPreferences(CHOICE, Context.MODE_PRIVATE).getString("kitId", null);
-        for (KitManifest kit : kits) if (kit.kitId.equals(wanted)) return kit;
-        return kits.get(0);
-    }
+    /** The id of the kit chosen or built last, or null: a build in progress keeps its page when the notification opens it. */
+    public static String remembered(Context context) { return context.getSharedPreferences(CHOICE, Context.MODE_PRIVATE).getString("kitId", null); }
 
-    /** Remembers the kit last chosen or built, for {@link #chosen}. */
+    /** Remembers the kit last chosen or built, for {@link #remembered}. */
     public static void remember(Context context, String kitId) {
         context.getSharedPreferences(CHOICE, Context.MODE_PRIVATE).edit().putString("kitId", kitId).apply();
-    }
-
-    /** The kit this version pins for a profile template (its kit.json "profile"), or null. */
-    public static KitManifest forTemplate(Context context, String template) throws IOException {
-        for (KitManifest kit : pinned(context)) if (kit.profile.equals(template)) return kit;
-        return null;
     }
 
     /** The kit this version pins for a server recipe: the one it names, else the one made for it; null when there is none. */
     public static KitManifest forRecipe(Context context, io.github.russianranger.esteria.core.profile.ServerRecipe recipe) throws IOException {
         if (recipe.stockEngine()) return null;
-        for (KitManifest kit : pinned(context)) if (kit.kit.equals(recipe.kit) || kit.profile.equals(recipe.id)) return kit;
+        for (KitManifest kit : servers(context)) if (builds(kit, recipe)) return kit;
         return null;
+    }
+
+    /** True when a kit builds this recipe's server. */
+    public static boolean builds(KitManifest kit, io.github.russianranger.esteria.core.profile.ServerRecipe recipe) {
+        return kit.profile.equals(recipe.id) || !kit.madeHere() && kit.kit.equals(recipe.kit);
     }
 
     /** A ZIP being imported is copied here first, so it can be read by its central directory. */
@@ -115,8 +149,8 @@ public final class BuildKits {
         }
     }
 
-    /** The installed build environment root for this kit, installing it from the kit when needed. */
-    public static Path prepareEnvironment(Path root, KitManifest kit, Path kitFolder, RuntimeWork.Progress progress,
+    /** The installed build environment root for this kit, installing it from the kit (or its toolchain's) when needed. */
+    public static Path prepareEnvironment(Path root, KitManifest kit, RuntimeWork.Progress progress,
             RuntimeWork.Cancellation cancelled) throws IOException {
         RuntimePackagePlan plan = environmentPlan(kit);
         RuntimeInstaller installer = environmentInstaller(root);
@@ -126,8 +160,7 @@ public final class BuildKits {
         if (free < kit.environment.freshSetupFreeBytes - kit.environment.archiveBytes)
             throw new IOException("Not enough free storage to install the build environment ("
                 + (kit.environment.freshSetupFreeBytes >> 20) + " MB needed)");
-        Path archive = kitFolder.resolve(KitManifest.ENVIRONMENT_PREFIX + kit.environment.archiveFile);
-        return installer.install(archive, plan, progress, cancelled).rootfs;
+        return installer.install(store(root).environmentArchive(kit), plan, progress, cancelled).rootfs;
     }
 
     public static Path currentEnvironment(Path root, KitManifest kit) {

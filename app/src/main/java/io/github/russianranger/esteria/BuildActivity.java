@@ -32,6 +32,11 @@ import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
 import io.github.russianranger.esteria.core.serverbuild.BuildText;
 import io.github.russianranger.esteria.core.serverbuild.KitManifest;
 import io.github.russianranger.esteria.core.serverbuild.WorkerGovernor;
+import io.github.russianranger.esteria.core.profile.ProfileRegistry;
+import io.github.russianranger.esteria.core.serverbuild.BuiltPrograms;
+import io.github.russianranger.esteria.runtime.EsteriaServer;
+import io.github.russianranger.esteria.runtime.ServerVersions;
+import io.github.russianranger.esteria.serverbuild.BuildChoices;
 import io.github.russianranger.esteria.serverbuild.BuildKits;
 import io.github.russianranger.esteria.serverbuild.BuildStatus;
 import io.github.russianranger.esteria.serverbuild.ServerBuild;
@@ -46,8 +51,10 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Setup → step 1 → Build the server on this device: import a build kit, choose Max allowed workers,
- * measure them, and compile the kit's server here (AzeRRothMulti Phase 1). Starting asks the
+ * Setup → step 1 → Build the server on this device: choose a version of the active profile's server (a
+ * build kit of this app version, or any version whose source is stored here), import the build tools
+ * once, choose Max allowed workers, measure them, and compile the server here. A finished build is used
+ * for the profile by choice, and the version before it stays to go back to. Starting asks the
  * pre-build check first (charging, battery, storage, memory, temperature, the bottom-screen monitor
  * and screen pinning). A failure shows one card with what happened and what to do; a build Android
  * stopped offers to resume one worker lower. Measurements are charted and past builds listed.
@@ -60,12 +67,23 @@ public final class BuildActivity extends Activity {
     private final List<Button> actions = new ArrayList<>();
     private SessionService service;
     private boolean bound;
+    /** The kit of the version this page shows; null while a stored source has none yet, or nothing can be built. */
     private KitManifest kit;
+    private BuildChoices.Choice choice;
+    private volatile List<BuildChoices.Choice> choices = Collections.emptyList();
+    /** The active profile as the page last read it; null for the stock setup before named profiles. */
+    private volatile ProfileRegistry.Profile profile;
+    /** The kit whose build tools versions from stored sources use, or null; the version the profile can go back to, or null. */
+    private volatile KitManifest toolchain;
+    private volatile BuiltPrograms.Version backTo;
+    private volatile String databaseRevision;
+    private String wanted, choicesShown = "";
+    private volatile String choicesError = "";
     private Path root;
     private Typeface display;
-    private TextView banner, kitState, workers, live, serviceStatus, programs, comebackText, failureTitle, failureText, measureNote, historyText;
-    private LinearLayout comebackCard, failureCard, failureActions;
-    private Button importKit, exportKit, build, stop, startOver, fewer, more, deploy, bundled, measure, monitorToggle, unpin, comebackResume;
+    private TextView banner, choicesIntro, kitDetails, kitState, workers, live, serviceStatus, programs, comebackText, failureTitle, failureText, measureNote, historyText;
+    private LinearLayout comebackCard, failureCard, failureActions, choiceList;
+    private Button otherVersion, getSource, goBack, declared, importKit, whereKit, exportKit, build, stop, startOver, fewer, more, deploy, bundled, measure, monitorToggle, unpin, comebackResume;
     private MeasurementChart chart;
     private ControllerNavigation navigation;
     /** Disk state, read off the UI thread every few seconds (checking the environment hashes its tools). */
@@ -104,7 +122,7 @@ public final class BuildActivity extends Activity {
         TextView title = text("Build the server on this device", 24, RealmLauncher.GOLD);
         title.setTypeface(display, Typeface.BOLD);
         page.addView(title);
-        page.addView(text("Compile the server here from a build kit, with no network. The bundled server stays ready the whole time.",
+        page.addView(text("Compile a server here, with no network. What the profile runs now stays ready the whole time.",
             14, RealmLauncher.PAPER));
         button(page, "Guide · building on this device", () -> GuideActivity.open(this, GuideActivity.BUILD), false);
 
@@ -132,41 +150,26 @@ public final class BuildActivity extends Activity {
         failureActions.setOrientation(LinearLayout.VERTICAL);
         failureCard.addView(failureActions);
 
-        List<KitManifest> kits = java.util.Collections.emptyList();
-        try {
-            kits = BuildKits.pinned(this);
-            kit = BuildKits.chosen(this, kits, getIntent().getStringExtra(SessionService.KIT_ID));
-        } catch (IOException invalid) {
-            page.addView(text("This app version's build kit manifest is invalid: " + invalid.getMessage(), 14, Ui.WARN));
-        }
-        page.addView(heading("Build kit"));
-        if (kits.size() > 1) {
-            // One page per kit: each keeps its own build folder, history and measurements (builds/<kitId>).
-            page.addView(text("This version pins " + kits.size() + " build kits. Each builds its own server and keeps its own "
-                + "build folder; choose one.", 13, Ui.MUTED));
-            for (KitManifest choice : kits) {
-                boolean shown = kit != null && choice.kitId.equals(kit.kitId);
-                button(page, (shown ? "✓  " : "") + choice.label, () -> {
-                    if (kit != null && choice.kitId.equals(kit.kitId)) return;
-                    BuildKits.remember(this, choice.kitId);
-                    startActivity(new Intent(this, BuildActivity.class).putExtra(SessionService.KIT_ID, choice.kitId));
-                    finish();
-                }, shown);
-            }
-        }
-        if (kit == null) {
-            page.addView(text("This app version pins no build kit yet. A later version adds one; nothing can be built until then.", 14, Ui.MUTED));
-        } else {
-            page.addView(text(kit.label, 16, RealmLauncher.PAPER));
-            page.addView(text(String.format(Locale.ROOT, "%s · kit %s · build environment: Ubuntu 24.04 snapshot %s",
-                kit.serverUrl.replace("https://github.com/", "").replace(".git", "") + " " + kit.shortCommit(),
-                BuildText.gib(kit.totalBytes), kit.environment.snapshot), 13, Ui.MUTED));
+        wanted = getIntent().getStringExtra(SessionService.SOURCE_COMMIT) != null ? getIntent().getStringExtra(SessionService.SOURCE_COMMIT)
+            : getIntent().getStringExtra(SessionService.KIT_ID);
+        page.addView(heading("Version to build"));
+        choicesIntro = text("", 14, RealmLauncher.PAPER);
+        page.addView(choicesIntro);
+        choiceList = new LinearLayout(this);
+        choiceList.setOrientation(LinearLayout.VERTICAL);
+        page.addView(choiceList);
+        otherVersion = button(page, "Get another version…", this::getVersion, false);
+        {
+            page.addView(heading("Build tools"));
+            kitDetails = text("", 13, Ui.MUTED);
+            page.addView(kitDetails);
             kitState = text("", 14, RealmLauncher.GOLD);
             page.addView(kitState);
-            importKit = button(page, "Import build kit (ZIP)…", this::chooseImport, false);
-            button(page, "Where to get the build kit", this::explainKit, false);
+            getSource = button(page, "Get this version's source", this::getSource, false);
+            importKit = button(page, "Import the build tools or a kit (ZIP)…", this::chooseImport, false);
+            whereKit = button(page, "Where to get the ZIP", this::explainKit, false);
             exportKit = button(page, "Export build kit…", this::chooseExport, false);
-            button(page, "Downloads the source declares", this::explainDownloads, false);
+            declared = button(page, "Downloads the source declares", this::explainDownloads, false);
 
             page.addView(heading("Max allowed workers"));
             workers = text("", 16, RealmLauncher.PAPER);
@@ -215,13 +218,14 @@ public final class BuildActivity extends Activity {
             programs = text("", 14, RealmLauncher.PAPER);
             page.addView(programs);
             deploy = button(page, "Use this build for the active profile", this::confirmDeploy, false);
+            goBack = button(page, "Go back to the version before", this::confirmGoBack, false);
             bundled = button(page, "Use the bundled server", () -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_USE_BUNDLED)), false);
-            Ui.about(this, page, "Using the build swaps only the server programs (authserver, worldserver, dbimport and their "
-                + "configuration templates) of the active profile, which must be made from this server's template. Each profile "
-                + "keeps its own choice. Its settings and maps stay as they are; when the build is another version of the server, the "
-                + "next start updates the database after backing up your characters. Where the app also carries the server, its "
-                + "bundled programs stay installed, so going back is instant.");
+            Ui.about(this, page, "Using the build swaps the server programs of the active profile, which must be made from this server's "
+                + "template; another version also brings its own database files and scripts. Each profile keeps its own choice. Settings and "
+                + "maps stay as they are; when the build is another version of the server, the next start updates the database after backing up "
+                + "your characters. The version before stays on the device, and until the new servers have run once you can go back to it with "
+                + "the database as it was. After that the database only goes forward.");
         }
         button(page, "Server sources · stored source archives", () -> startActivity(new Intent(this, SourcesActivity.class)), false);
         serviceStatus = text("", 13, Ui.MUTED);
@@ -235,7 +239,7 @@ public final class BuildActivity extends Activity {
         bound = bindService(new Intent(this, SessionService.class), connection, Context.BIND_AUTO_CREATE);
         update();
         // The controller starts on the build button.
-        if (build != null) ui.post(() -> { if (build.isEnabled()) build.requestFocus(); });
+        ui.post(() -> { if (build.isEnabled()) build.requestFocus(); });
     }
 
     @Override protected void onResume() { super.onResume(); ui.post(refresh); }
@@ -276,7 +280,6 @@ public final class BuildActivity extends Activity {
         }
         boolean pinned = pinned();
         if (pinnedByBuild && !building && !busy && pinned) unpinNow();
-        if (kit == null) { comebackCard.setVisibility(View.GONE); failureCard.setVisibility(View.GONE); return; }
         unpin.setVisibility(pinned ? View.VISIBLE : View.GONE);
         monitorToggle.setVisibility(BuildMonitor.twoScreens(this) ? View.VISIBLE : View.GONE);
         setText(monitorToggle, "Bottom-screen monitor · " + BuildMonitor.label(this));
@@ -286,10 +289,27 @@ public final class BuildActivity extends Activity {
             wasBusy = busy;
             readState(building);
         }
-        boolean imported = this.imported;
+        showChoices();
+        boolean imported = this.imported, source = choice != null && choice.fromSource(), noSource = choice != null && choice.needsSource;
         BuildJournal journal = this.journal;
-        setText(kitState, !imported ? "Not imported on this device" : environmentReady ? "Imported · build environment installed"
-            : "Imported · the build environment installs when you build");
+        KitManifest tools = toolchain;
+        setText(kitDetails, choice == null ? "Choose or get a version first." : source
+            ? "Built from its stored source with the build tools, one import that serves every server." + (kit == null ? "" : String.format(Locale.ROOT,
+                " Its build files: %s, %d source%s.", BuildText.gib(kit.totalBytes - kit.environment.archiveBytes), kit.repositories.size(), kit.repositories.size() == 1 ? "" : "s"))
+            : String.format(Locale.ROOT, "%s · kit %s · build environment: Ubuntu 24.04 snapshot %s",
+                kit.serverUrl.replace("https://github.com/", "").replace(".git", "") + " " + kit.shortCommit(), BuildText.gib(kit.totalBytes), kit.environment.snapshot));
+        setText(kitState, choice == null ? "" : (source ? (noSource ? "Source: not stored yet\n" : "Source: stored\n") + (tools == null ? "Build tools: not imported on this device"
+                : "Build tools: imported" + (environmentReady ? ", ready" : "; they install when you build"))
+            : !imported ? "Not imported on this device" : environmentReady ? "Imported · build environment installed"
+                : "Imported · the build environment installs when you build"));
+        getSource.setVisibility(noSource ? View.VISIBLE : View.GONE);
+        getSource.setEnabled(!busy);
+        exportKit.setVisibility(source ? View.GONE : View.VISIBLE);
+        declared.setVisibility(kit == null ? View.GONE : View.VISIBLE);
+        importKit.setVisibility(source && tools != null && tools.toolchainOnly() ? View.GONE : View.VISIBLE);
+        whereKit.setVisibility(importKit.getVisibility());
+        otherVersion.setVisibility(choice == null || choice.forProfile || forProfile() ? View.VISIBLE : View.GONE);
+        otherVersion.setEnabled(!busy);
         int max = ServerBuild.maxWorkers(this), cores = ServerBuild.cores(), suggested = ServerBuild.suggestedMax(this);
         setText(workers, String.format(Locale.ROOT, "%d of %d cores · suggested for this device: %d", max, cores, suggested)
             + (max > WorkerGovernor.PROCESS_BUDGET_WORKERS ? "\nAbove " + WorkerGovernor.PROCESS_BUDGET_WORKERS
@@ -299,15 +319,20 @@ public final class BuildActivity extends Activity {
         boolean complete = journal.started() && journal.next() == null;
         boolean stoppedByAndroid = !building && "stopped by Android".equals(journal.result);
         setText(build, journal.started() && !complete ? "Resume build" : complete ? "Build again" : "Build the server on this device");
-        build.setEnabled(!busy && imported);
+        build.setEnabled(!busy && imported && !noSource);
         importKit.setEnabled(!busy);
         exportKit.setEnabled(!busy && imported);
         startOver.setEnabled(!busy && journal.started());
         stop.setVisibility(building ? View.VISIBLE : View.GONE);
         stop.setEnabled(building);
         setText(programs, programsState);
-        deploy.setEnabled(!busy && complete);
-        measure.setEnabled(!busy && imported);
+        BuiltPrograms.Version before = backTo;
+        deploy.setEnabled(!busy && complete && choice != null && choice.forProfile);
+        goBack.setVisibility(before == null ? View.GONE : View.VISIBLE);
+        if (before != null) setText(goBack, "Go back to " + (before.bundled ? "the bundled server " : "") + before.shortRevision());
+        goBack.setEnabled(!busy);
+        bundled.setVisibility(bundledServer() ? View.VISIBLE : View.GONE);
+        measure.setEnabled(!busy && imported && kit != null);
         bundled.setEnabled(!busy && overridden);
         // Android stopped it: the comeback card; any other unfinished build: the failure card.
         comebackCard.setVisibility(stoppedByAndroid && imported ? View.VISIBLE : View.GONE);
@@ -331,7 +356,7 @@ public final class BuildActivity extends Activity {
                 if (journal.interruptions > 0) text.append("Stopped by Android ").append(journal.interruptions).append(" time(s).\n");
             } else if (imported) {
                 text.append("Ready to build. The first build unpacks the source, configures and compiles everything; on a phone "
-                    + "that takes hours, so keep the device charging.");
+                    + "that takes hours, so keep the device charging. Later versions use what is compiled already where the code is the same.");
             }
             if (receiptPresent) text.append("\nEach build's receipt is in the build history below and in the support bundle.");
             setText(live, text.toString().trim());
@@ -395,13 +420,91 @@ public final class BuildActivity extends Activity {
         for (Object[] option : options) button(failureActions, (String) option[0], (Runnable) option[1], false);
     }
 
-    /** True when the APK carries this kit's server too, so there is a bundled one to go back to. */
+    /** True when the active profile's server is one the app also carries, so there is a bundled one to use. */
     private boolean bundledServer() {
-        if (kit == null) return false;
-        for (io.github.russianranger.esteria.core.profile.ServerProfile template : io.github.russianranger.esteria.core.profile.ServerProfile.all()) {
-            try { if (kit.profile.equals(template.id)) return template.recipe().bundled(); } catch (IOException missing) { return false; }
+        ProfileRegistry.Profile named = profile;
+        if (named == null || named.template().missing()) return false;
+        try { return named.template().recipe().bundled() && !named.template().isStock(); } catch (IOException missing) { return false; }
+    }
+
+    /** True when the active profile runs a server built from a recipe, whose versions this page offers. */
+    private boolean forProfile() {
+        ProfileRegistry.Profile named = profile;
+        return named != null && !named.template().missing() && !named.template().isStock();
+    }
+
+    /** The versions as buttons, made again only when they change; the chosen one keeps its place while its kit is made. */
+    private void showChoices() {
+        List<BuildChoices.Choice> all = choices;
+        ProfileRegistry.Profile named = profile;
+        BuildChoices.Choice shown = null;
+        for (BuildChoices.Choice each : all)
+            if (shown == null && (choice != null && wanted == null ? each.key().equals(choice.key())
+                    : wanted != null && (wanted.equals(each.commit) || each.kit != null && (wanted.equals(each.kit.kitId) || wanted.equals(each.kit.serverCommit))))) shown = each;
+        if (shown != null) wanted = null;
+        if (shown == null && !all.isEmpty() && (choice == null || !all.contains(choice))) shown = remembered(all);
+        if (shown != null && shown != choice) { choice = shown; kit = shown.kit; stateReadAt = 0; }
+        StringBuilder key = new StringBuilder(choice == null ? "" : choice.key()).append('|').append(named == null ? "" : named.name).append('|').append(databaseRevision);
+        for (BuildChoices.Choice each : all) key.append('|').append(each.key()).append(each.title()).append(each.needsKit).append(each.needsSource);
+        if (key.toString().equals(choicesShown)) return;
+        choicesShown = key.toString();
+        setText(choicesIntro, forProfile() ? "For " + named.name + " (" + named.template().label + "):" : all.isEmpty() ? "Nothing here can be built yet."
+            : "This version of the app has kits for these servers. A profile made from the server's template can use the build.");
+        choiceList.removeAllViews();
+        boolean others = false;
+        String runs = "";
+        try { if (forProfile()) runs = ServerVersions.revision(named); } catch (IOException unknown) { runs = ""; }
+        for (BuildChoices.Choice each : all) {
+            if (!each.forProfile && !others && forProfile()) {
+                others = true;
+                choiceList.addView(text("Kits for other servers:", 13, Ui.MUTED));
+            }
+            boolean on = choice != null && each.key().equals(choice.key());
+            button(choiceList, (on ? "✓  " : "") + each.title() + (each.forProfile && each.revision.equals(runs) ? databaseRevision == null ? " · this profile's" : " · in use" : "")
+                + (each.needsKit ? " · kit not imported" : each.needsSource ? " · source not stored" : ""), () -> {
+                    choice = each; kit = each.kit; stateReadAt = 0; choicesShown = "";
+                    journal = new BuildJournal(); measurementRuns = Collections.emptyList(); history = Collections.emptyList(); receiptPresent = false;
+                    if (each.kit != null) BuildKits.remember(this, each.kit.kitId);
+                    update();
+                }, on);
         }
-        return false;
+        setText(otherVersion, forProfile() && !all.isEmpty() && all.get(0).forProfile ? "Look for a newer version…" : "Choose the server's source…");
+    }
+
+    /** The version whose kit was built or chosen last (a running build keeps its page), else the first one. */
+    private BuildChoices.Choice remembered(List<BuildChoices.Choice> all) {
+        String last = BuildKits.remembered(this);
+        boolean building = service != null && service.building();
+        for (BuildChoices.Choice each : all) if (each.kit != null && each.kit.kitId.equals(last) && (each.forProfile || building || !all.get(0).forProfile)) return each;
+        return all.get(0);
+    }
+
+    /** Another version of the profile's server, or its first source: the sources page looks it up and stores it. */
+    private void getVersion() {
+        Intent intent = new Intent(this, SourcesActivity.class);
+        ProfileRegistry.Profile named = profile;
+        try {
+            if (forProfile() && !named.sourceRepository().isEmpty())
+                intent.putExtra(SourcesActivity.REPOSITORY, named.sourceRepository()).putExtra(SourcesActivity.COMMIT, SourcesActivity.NEWEST);
+        } catch (IOException unknown) { /* The page opens without a suggestion. */ }
+        startActivity(intent);
+    }
+
+    /** This version's own source and what belongs to it, at its exact commit. */
+    private void getSource() {
+        if (choice == null || choice.repository.isEmpty()) { getVersion(); return; }
+        startActivity(new Intent(this, SourcesActivity.class).putExtra(SourcesActivity.REPOSITORY, choice.repository).putExtra(SourcesActivity.COMMIT, choice.commit));
+    }
+
+    private void confirmGoBack() {
+        BuiltPrograms.Version before = backTo;
+        if (before == null) return;
+        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Go back to " + before.shortRevision() + "?")
+            .setMessage("The active profile runs " + (before.bundled ? "the server that comes with the app" : "the server it ran before") + " again, with the database as it was "
+                + "then. Nobody has played on the newer version yet, so nothing is lost. The newer version's programs are removed from the profile; its build stays "
+                + "until another one is built.")
+            .setPositiveButton("Go back", (dialog, which) -> operation(new Intent(this, SessionService.class).setAction(SessionService.BUILD_GO_BACK)))
+            .setNegativeButton("Stay", null).show();
     }
 
     private static String firstLines(String text, int count) {
@@ -417,24 +520,42 @@ public final class BuildActivity extends Activity {
     }
 
     private void readState(boolean building) {
-        if (root == null || kit == null) return;
+        if (root == null) return;
+        BuildChoices.Choice shown = choice;
+        KitManifest kit = this.kit;
         try {
             reader.execute(() -> {
-                boolean present;
-                try { present = BuildKits.store(root).installed(kit) != null; } catch (IOException unreadable) { present = false; }
-                boolean ready = present && BuildKits.currentEnvironment(root, kit) != null;
-                BuildJournal read = ServerBuild.journal(root, kit, building);
-                lastProgress = "stopped by Android".equals(read.result) ? ServerBuild.lastProgress(root, kit) : "";
-                boolean receipt = ServerBuild.latestReceipt(root, kit) != null;
-                String state = ServerBuild.programsState(root, bundledServer());
-                measurementRuns = runs(ServerBuild.latestMeasurement(root, kit));
-                history = ServerBuild.history(root, kit, 10);
+                ProfileRegistry.Profile named = null;
+                try {
+                    named = new io.github.russianranger.esteria.core.profile.ProfileStore(root).peekProfile();
+                    choices = BuildChoices.of(this, root, named);
+                    choicesError = "";
+                } catch (IOException | RuntimeException unreadable) { choicesError = String.valueOf(unreadable.getMessage()); }
+                profile = named;
+                KitManifest tools = null;
+                try { tools = BuildKits.toolchain(root); } catch (IOException unreadable) { tools = null; }
+                toolchain = tools;
+                backTo = ServerVersions.backTo(root);
+                try { databaseRevision = EsteriaServer.databaseServerRevision(root); } catch (IOException | RuntimeException none) { databaseRevision = null; }
+                programsState = ServerBuild.programsState(root, bundledServer());
                 overridden = java.nio.file.Files.exists(root.resolve(ServerBuild.PROGRAMS_POINTER));
-                programsState = state;
-                imported = present;
-                environmentReady = ready;
-                journal = read;
-                receiptPresent = receipt;
+                boolean present = false, ready;
+                if (kit == null) {
+                    // A stored source without a kit: its build needs the tools, and has no journal yet.
+                    imported = shown != null && tools != null;
+                    environmentReady = tools != null && BuildKits.currentEnvironment(root, tools) != null;
+                    journal = new BuildJournal(); lastProgress = ""; receiptPresent = false;
+                    return;
+                }
+                try { present = BuildKits.store(root).installed(kit) != null; } catch (IOException unreadable) { present = false; }
+                ready = present && BuildKits.currentEnvironment(root, kit) != null;
+                BuildJournal read = ServerBuild.journal(root, kit, building);
+                String progress = "stopped by Android".equals(read.result) ? ServerBuild.lastProgress(root, kit) : "";
+                boolean receipt = ServerBuild.latestReceipt(root, kit) != null;
+                List<MeasurementChart.Run> runs = runs(ServerBuild.latestMeasurement(root, kit));
+                List<ServerBuild.Record> records = ServerBuild.history(root, kit, 10);
+                if (kit != this.kit) return; // another version was chosen meanwhile
+                lastProgress = progress; measurementRuns = runs; history = records; imported = present; environmentReady = ready; journal = read; receiptPresent = receipt;
             });
         } catch (java.util.concurrent.RejectedExecutionException closing) {
             // The screen is closing.
@@ -495,7 +616,7 @@ public final class BuildActivity extends Activity {
      * the bottom-screen monitor and of screen pinning. Too little storage keeps Start disabled.
      */
     private void preflight(boolean measurement) {
-        if (kit == null) return;
+        if (choice == null || measurement && kit == null) return;
         BuildJournal current = journal;
         boolean again = !measurement && current.started() && current.next() == null;
         boolean resume = !measurement && current.started() && !again;
@@ -549,16 +670,33 @@ public final class BuildActivity extends Activity {
         more.setOnClickListener(view -> GuideActivity.open(this, GuideActivity.PINNING));
         list.addView(more);
         final CheckBox chosenMonitor = monitor;
+        // A profile without a server has nothing to lose; one with characters is asked.
+        ProfileRegistry.Profile named = profile;
+        CheckBox useIt = null;
+        if (!measurement && choice.forProfile && named != null) {
+            boolean moves = databaseRevision != null && !databaseRevision.equals(choice.revision);
+            useIt = choice(list, "Use it for " + named.name + " when it is built", databaseRevision == null,
+                moves ? "The next start then updates the database from " + databaseRevision.substring(0, 8) + " to this version; your characters are backed up first, and "
+                    + "until the new servers have run once you can go back." : "Otherwise choose Use this build on this page later.");
+        }
+        final CheckBox use = useIt;
+        BuildChoices.Choice chosen = choice;
+        KitManifest kit = this.kit;
         String start = measurement ? "Measure" : again ? "Build again" : resume ? "Resume the build" : "Start the build";
         AlertDialog dialog = new AlertDialog.Builder(this, R.style.RealmDialog)
             .setTitle(measurement ? "Before measuring" : "Before building").setView(holder)
             .setPositiveButton(start, (which, button) -> {
                 if (chosenMonitor != null) BuildMonitor.setEnabled(this, chosenMonitor.isChecked());
                 getPreferences(MODE_PRIVATE).edit().putBoolean(PIN_PREFERENCE, pin.isChecked()).apply();
-                SetupReadiness.acknowledge(this, current.interruptions);
-                BuildKits.remember(this, kit.kitId);
-                operation(new Intent(this, SessionService.class).setAction(measurement ? SessionService.BUILD_MEASURE : SessionService.BUILD_SERVER)
-                    .putExtra(SessionService.KIT_ID, kit.kitId));
+                if (kit != null) SetupReadiness.acknowledge(this, kit.kitId, current.interruptions);
+                if (kit != null) BuildKits.remember(this, kit.kitId);
+                Intent start2 = new Intent(this, SessionService.class).setAction(measurement ? SessionService.BUILD_MEASURE : SessionService.BUILD_SERVER)
+                    .putExtra(SessionService.USE_WHEN_BUILT, use != null && use.isChecked());
+                // A stored source's build files are made again each time (a minute): the same ones for the same source, recipe and tools.
+                boolean remake = !measurement && chosen.fromSource() && !chosen.needsSource && !(kit != null && current.started() && current.next() != null);
+                if (kit == null || remake) start2.putExtra(SessionService.SOURCE_REPOSITORY, chosen.repository).putExtra(SessionService.SOURCE_COMMIT, chosen.commit);
+                else start2.putExtra(SessionService.KIT_ID, kit.kitId);
+                operation(start2);
                 SessionService bound = service;
                 BuildMonitor.show(this, line -> { if (bound != null) bound.note(line); });
                 if (pin.isChecked()) ui.postDelayed(this::pinNow, 1500);
@@ -634,10 +772,14 @@ public final class BuildActivity extends Activity {
 
     private void confirmDeploy() {
         if (kit == null) return;
+        String database = databaseRevision;
+        boolean moves = database != null && !database.equals(kit.serverRevision);
         new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Use this build?")
             .setMessage("The active profile (made from this server's template) will run the authserver, worldserver and dbimport built "
                 + "on this device from server commit " + kit.shortCommit() + ". Settings and maps are not changed."
-                + (bundledServer() ? " You can go back to the bundled server at any time." : ""))
+                + (moves ? "\n\nIts database is at " + database.substring(0, 8) + ". The next start updates it, after backing up your characters, and undoes the update if "
+                    + "it fails. Until the new servers have run once you can go back to the version before; after that the database only goes forward."
+                    : bundledServer() ? " You can go back to the bundled server at any time." : ""))
             .setPositiveButton("Use this build", (dialog, which) -> operation(new Intent(this, SessionService.class)
                 .setAction(SessionService.BUILD_DEPLOY).putExtra(SessionService.KIT_ID, kit.kitId)))
             .setNegativeButton("Not now", null).show();
@@ -676,34 +818,51 @@ public final class BuildActivity extends Activity {
         if (request == SUPPORT) {
             operation(new Intent(this, SessionService.class).setAction(SessionService.EXPORT).setData(uri)
                 .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+        } else if (request == IMPORT) {
+            // The ZIP says itself which kit it is.
+            operation(new Intent(this, SessionService.class).setAction(SessionService.BUILD_KIT_IMPORT)
+                .setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } else if (kit == null) {
             return;
-        } else if (request == IMPORT) {
-            operation(new Intent(this, SessionService.class).setAction(SessionService.BUILD_KIT_IMPORT)
-                .putExtra(SessionService.KIT_ID, kit.kitId).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } else if (request == EXPORT) {
             operation(new Intent(this, SessionService.class).setAction(SessionService.BUILD_KIT_EXPORT)
                 .putExtra(SessionService.KIT_ID, kit.kitId).setData(uri).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
         }
     }
 
-    /** Revision 9: say where the kit comes from; offline, the person downloads it and imports the ZIP. */
+    /**
+     * Revision 9: say where the ZIP comes from; offline, the person downloads it and imports it. One ZIP of build tools
+     * serves every server; a version this app pins also has a kit of its own.
+     */
     private void explainKit() {
-        if (kit == null) return;
-        String run = kit.provenanceRun();
-        String link = run.isEmpty() ? "https://github.com/Russianranger/esteria_android/actions/workflows/azerrothmulti-build-kit.yml"
-            : "https://github.com/Russianranger/esteria_android/actions/runs/" + run;
-        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Where to get the build kit")
-            .setMessage("The kit is built by the repository's CI and kept there as a download (signed in to GitHub):\n\n" + link
-                + "\n\nOpen the link in a browser, download the artifact named azerrothmulti-build-kit-" + kit.kit + "-…, then choose Import "
-                + "build kit and pick that ZIP. " + BuildConfig.APP_NAME + " checks every file against the kit this version pins ("
-                + BuildText.gib(kit.totalBytes) + "). It does not download anything itself.\n\nAfter importing, Export build kit "
-                + "saves a copy you can import again later without GitHub.")
+        KitManifest tools = null;
+        try { tools = BuildKits.pinnedToolchain(this); } catch (IOException invalid) { tools = null; }
+        KitManifest own = choice != null && choice.needsKit ? choice.kit : null, offered = tools != null ? tools : own;
+        if (offered == null) return;
+        String link = kitLink(offered);
+        StringBuilder text = new StringBuilder("The repository's CI makes these ZIPs and keeps them as downloads (signed in to GitHub). ")
+            .append(BuildConfig.APP_NAME).append(" checks every file against the list this version pins and downloads nothing itself.");
+        if (tools != null) text.append("\n\nBuild tools, one ZIP for every server (").append(BuildText.gib(tools.totalBytes)).append("), the artifact named azerrothmulti-toolchain-kit-…:\n")
+            .append(kitLink(tools)).append("\nWith it, any version whose source is stored here can be built.");
+        if (own != null) text.append("\n\nOr the kit of ").append(own.label).append(" (").append(BuildText.gib(own.totalBytes)).append("), the artifact named azerrothmulti-build-kit-")
+            .append(own.kit).append("-…:\n").append(kitLink(own));
+        text.append("\n\nOpen the link in a browser, download the artifact, then choose Import the build tools or a kit and pick that ZIP.");
+        TextView body = text(text.toString(), 14, RealmLauncher.PAPER);
+        body.setPadding(dp(20), dp(8), dp(20), 0);
+        body.setTextIsSelectable(true);
+        ScrollView holder = new ScrollView(this);
+        holder.addView(body);
+        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Where to get the ZIP").setView(holder)
             .setPositiveButton("Open the link", (dialog, which) -> {
                 try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link))); }
                 catch (android.content.ActivityNotFoundException none) { setText(serviceStatus, link); }
             })
             .setNegativeButton("Close", null).show();
+    }
+
+    private static String kitLink(KitManifest kit) {
+        String run = kit.provenanceRun();
+        return "https://github.com/Russianranger/esteria_android/actions/" + (run.isEmpty() ? "workflows/azerrothmulti-" + (kit.toolchainOnly() ? "toolchain" : "build") + "-kit.yml" : "runs/" + run);
     }
 
     private void explainDownloads() {
@@ -717,8 +876,22 @@ public final class BuildActivity extends Activity {
             for (String[] item : kit.providedDownloads) if (item[0].equals(declared[0])) provided = true;
             if (!provided) text.append("\n• ").append(declared[0].isEmpty() ? "(file)" : declared[0]).append(" — ").append(declared[1]);
         }
-        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Downloads the source declares").setMessage(text.toString())
-            .setPositiveButton("Close", null).show();
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Downloads the source declares").setMessage(text.toString())
+            .setPositiveButton("Close", null);
+        if (kit.madeHere() && !kit.fetchable().isEmpty()) dialog.setNeutralButton("Get the missing ones…", (view, which) -> confirmDownloads());
+        dialog.show();
+    }
+
+    /** Only by the person's word, with every address shown; each file counts only with the hash the source declares for it. */
+    private void confirmDownloads() {
+        KitManifest shown = kit;
+        if (shown == null) return;
+        StringBuilder links = new StringBuilder("The build tools do not carry these downloads the source declares. Most servers build without them; get them only when a build "
+            + "says one is missing. Each is kept only if it has the hash the source declares.\n");
+        for (String[] item : shown.fetchable()) links.append("\n• ").append(item[0]).append("\n  ").append(item[1]);
+        new AlertDialog.Builder(this, R.style.RealmDialog).setTitle("Allow these downloads?").setMessage(links)
+            .setPositiveButton("Allow download", (dialog, which) -> operation(new Intent(this, SessionService.class).setAction(SessionService.BUILD_DOWNLOADS)
+                .putExtra(SessionService.KIT_ID, shown.kitId))).setNegativeButton("Not now", null).show();
     }
 
     private void operation(Intent intent) { startForegroundService(intent); }

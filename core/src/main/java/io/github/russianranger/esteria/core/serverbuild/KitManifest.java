@@ -16,10 +16,15 @@ import java.util.TreeMap;
  * A build kit's kit.json (tools/build_kit.py): every file with its size and SHA-256, the build
  * environment's install plan, the source pins and the recipe. The app ships the kit.json of each
  * kit it can build; an imported kit must match it file for file.
+ *
+ * <p>Two more kinds share the format. The toolchain kit (tools/toolchain_kit.py) has the environment and the
+ * downloads modules declare, and no source: {@link #toolchainOnly()}. A kit made on the device from a stored source
+ * (runtime/source_kit.py) names the kit whose environment it uses, which stays there: {@link #toolchainKitId}.
  */
 public final class KitManifest {
     public static final int MAX_BYTES = 512 * 1024;
     public static final String ENVIRONMENT_PREFIX = "environment/";
+    public static final String SCOPE = "azerrothmulti-build-kit", TOOLCHAIN_SCOPE = "azerrothmulti-toolchain-kit";
 
     /** Size and SHA-256 of one file. */
     public static final class Pin {
@@ -93,17 +98,28 @@ public final class KitManifest {
     public final long totalBytes;
     /** The CI run that built the kit (where to download it), or "". */
     public final String provenanceRun;
+    /** The kit whose build environment this one uses, for a kit made on the device; "" when it brings its own. */
+    public final String toolchainKitId;
+    /** What identifies the server's version (its commit; with modules of their own a hash over all of them); "" for a toolchain. */
+    public final String serverRevision;
+    /** For a kit made on the device: the recipe it was made with, the client layout and map formats of its source, and the declared downloads it lacks. */
+    public final String recipeSha256;
+    /** When the server's commit was made ("2026-12-17 07:11:23 -0600"), or "". */
+    public final String sourceDate;
+    public final Map<String, String> sourceFacts;
+    public final List<String> missingDownloads;
 
     private KitManifest(byte[] raw, Map<String, Object> root) throws IOException {
         this.raw = raw.clone();
         rawSha256 = sha256(raw);
-        require(whole(root, "formatVersion") == 1 && "azerrothmulti-build-kit".equals(text(root, "scope")), "Not an AzeRRothMulti build kit");
+        boolean toolchain = TOOLCHAIN_SCOPE.equals(text(root, "scope"));
+        require(whole(root, "formatVersion") == 1 && (toolchain || SCOPE.equals(text(root, "scope"))), "Not an AzeRRothMulti build kit");
         require(Boolean.FALSE.equals(root.get("networkDuringBuilds")), "A build kit must build without network");
         kit = text(root, "kit");
         require(kit.matches("[a-z0-9][a-z0-9-]{0,31}"), "Invalid kit name");
         kitId = hashText(text(root, "kitId"));
         label = text(root, "label");
-        profile = text(root, "profile");
+        profile = toolchain ? "" : text(root, "profile");
         family = text(root, "family");
         Map<String, Pin> pins = new TreeMap<>();
         long total = 0;
@@ -123,26 +139,40 @@ public final class KitManifest {
         Pin archive = files.get(ENVIRONMENT_PREFIX + environment.archiveFile);
         require(archive != null && archive.bytes == environment.archiveBytes && archive.sha256.equals(environment.archiveSha256),
             "Build environment archive differs from its plan");
-        Map<String, Object> source = object(root, "source");
-        sourceArchive = text(source, "archive");
-        require(files.containsKey("source/" + sourceArchive), "Build kit source archive is missing");
+        toolchainKitId = root.containsKey("toolchain") ? hashText(text(object(root, "toolchain"), "kitId")) : "";
+        require(!toolchain || toolchainKitId.isEmpty(), "A toolchain brings its own environment");
+        Map<String, Object> source = toolchain ? Collections.<String, Object>emptyMap() : object(root, "source");
+        sourceArchive = toolchain ? "" : text(source, "archive");
+        require(toolchain || files.containsKey("source/" + sourceArchive), "Build kit source archive is missing");
         List<String[]> repos = new ArrayList<>();
         String commit = "", url = "";
-        for (Map<String, Object> repo : objects(source, "repositories")) {
+        for (Map<String, Object> repo : toolchain ? Collections.<Map<String, Object>>emptyList() : objects(source, "repositories")) {
             String path = text(repo, "path"), repoUrl = text(repo, "url"), repoCommit = text(repo, "commit");
             require(repoCommit.matches("[0-9a-f]{40}"), "Build kit sources must be exact commits");
             repos.add(new String[]{path, repoUrl, repoCommit});
             if (".".equals(path)) { commit = repoCommit; url = repoUrl; }
         }
-        require(!commit.isEmpty(), "Build kit names its server commit");
+        require(toolchain || !commit.isEmpty(), "Build kit names its server commit");
         repositories = Collections.unmodifiableList(repos);
         serverCommit = commit;
         serverUrl = url;
+        serverRevision = root.containsKey("serverRevision") ? text(root, "serverRevision") : commit;
+        require(toolchain ? serverRevision.isEmpty() : serverRevision.matches("[0-9a-f]{40}"), "Build kit names its server version");
+        Map<String, String> facts = new TreeMap<>();
+        for (String group : new String[]{"layout", "mapFormats"}) if (source.get(group) instanceof Map)
+            for (Map.Entry<String, Object> fact : object(source, group).entrySet())
+                facts.put(fact.getKey(), fact.getValue() instanceof Double ? Long.toString(Math.round((Double) fact.getValue())) : String.valueOf(fact.getValue()));
+        sourceFacts = Collections.unmodifiableMap(facts);
+        recipeSha256 = source.containsKey("recipeSha256") ? hash(source, "recipeSha256") : "";
+        sourceDate = source.get("revision") instanceof Map ? io.github.russianranger.esteria.core.companion.CompanionJson.string(object(source, "revision"), "date") : "";
         List<Output> out = new ArrayList<>();
-        Object recipe = root.get("recipe");
-        require(recipe instanceof Map, "Build kit recipe is missing");
-        @SuppressWarnings("unchecked") Object rows = ((Map<String, Object>) recipe).get("outputs");
-        require(rows instanceof List, "Build kit recipe lists its outputs");
+        Object rows = Collections.emptyList();
+        if (!toolchain) {
+            Object recipe = root.get("recipe");
+            require(recipe instanceof Map, "Build kit recipe is missing");
+            rows = castMap(recipe).get("outputs");
+            require(rows instanceof List, "Build kit recipe lists its outputs");
+        }
         for (Object row : (List<?>) rows) {
             require(row instanceof List && ((List<?>) row).size() == 3, "Invalid build kit output");
             List<?> cells = (List<?>) row;
@@ -150,7 +180,7 @@ public final class KitManifest {
             require(("program".equals(kind) || "file".equals(kind)) && memberPath(path).equals(path), "Invalid build kit output");
             out.add(new Output(path, kind, option));
         }
-        require(!out.isEmpty(), "Build kit recipe lists its outputs");
+        require(toolchain || !out.isEmpty(), "Build kit recipe lists its outputs");
         outputs = Collections.unmodifiableList(out);
         Map<String, Object> downloads = object(root, "downloads");
         List<String[]> declared = new ArrayList<>(), provided = new ArrayList<>();
@@ -158,8 +188,10 @@ public final class KitManifest {
             Object urls = item.get("urls");
             String where = urls instanceof List && !((List<?>) urls).isEmpty() ? String.valueOf(((List<?>) urls).get(0))
                 : CompanionJson.string(item, "gitRepository");
+            // The fourth is the SHA-256 the source declares for it, or "".
+            String hash = CompanionJson.string(item, "urlHash").replaceFirst("^SHA256=", "").toLowerCase(java.util.Locale.ROOT);
             declared.add(new String[]{CompanionJson.string(item, "content"), where,
-                CompanionJson.string(item, "declaredIn") + ":" + (long) CompanionJson.number(item, "line")});
+                CompanionJson.string(item, "declaredIn") + ":" + (long) CompanionJson.number(item, "line"), hash.matches("[0-9a-f]{64}") ? hash : ""});
         }
         for (Map<String, Object> item : objects(downloads, "provided")) {
             String file = "downloads/" + text(item, "file");
@@ -167,6 +199,9 @@ public final class KitManifest {
             require(pin != null && pin.sha256.equals(hash(item, "sha256")), "A provided download is not pinned in the kit");
             provided.add(new String[]{text(item, "content"), text(item, "url"), file});
         }
+        List<String> missing = new ArrayList<>();
+        if (downloads.get("missing") instanceof List) for (Object item : (List<?>) downloads.get("missing")) missing.add(String.valueOf(item));
+        missingDownloads = Collections.unmodifiableList(missing);
         declaredDownloads = Collections.unmodifiableList(declared);
         providedDownloads = Collections.unmodifiableList(provided);
         Object provenance = root.get("provenance");
@@ -178,6 +213,19 @@ public final class KitManifest {
     private static Map<String, Object> castMap(Object value) { return (Map<String, Object>) value; }
 
     public String provenanceRun() { return provenanceRun; }
+    /** The declared downloads this kit lacks that can be fetched and checked: {name, address, SHA-256}. */
+    public List<String[]> fetchable() {
+        List<String[]> rows = new ArrayList<>();
+        for (String[] item : declaredDownloads)
+            if (missingDownloads.contains(item[0]) && item[1].startsWith("https://") && !item[3].isEmpty()) rows.add(new String[]{item[0], item[1], item[3]});
+        return rows;
+    }
+    /** The build environment on its own: servers from stored sources are built with it, and it builds none itself. */
+    public boolean toolchainOnly() { return serverCommit.isEmpty(); }
+    /** Made on this device from a stored source; its environment archive stays in the kit it names. */
+    public boolean madeHere() { return !toolchainKitId.isEmpty(); }
+    /** True for a file that lies in the toolchain's folder instead of this kit's. */
+    boolean elsewhere(String name) { return madeHere() && name.startsWith(ENVIRONMENT_PREFIX); }
 
     public static KitManifest parse(byte[] raw) throws IOException {
         require(raw != null && raw.length > 0 && raw.length <= MAX_BYTES, "Build kit manifest out of bounds");
@@ -195,7 +243,10 @@ public final class KitManifest {
         return sha256(text.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    public String shortCommit() { return serverCommit.substring(0, 8); }
+    /** The version as screens show it: the server's commit, with a mark when modules of their own belong to it. */
+    public String shortCommit() {
+        return toolchainOnly() ? "" : serverCommit.substring(0, 8) + (serverRevision.equals(serverCommit) ? "" : "+" + serverRevision.substring(0, 4));
+    }
 
     /** Relative kit paths: no absolute, empty, dot or backslash parts. */
     public static String memberPath(String value) throws IOException {

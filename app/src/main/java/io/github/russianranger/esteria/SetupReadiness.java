@@ -8,6 +8,7 @@ import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
 import io.github.russianranger.esteria.core.serverbuild.KitManifest;
 import io.github.russianranger.esteria.runtime.BuiltServerSetup;
 import io.github.russianranger.esteria.runtime.EsteriaServer;
+import io.github.russianranger.esteria.runtime.ServerVersions;
 import io.github.russianranger.esteria.serverbuild.BuildKits;
 import io.github.russianranger.esteria.serverbuild.BuildStatus;
 import io.github.russianranger.esteria.serverbuild.ServerBuild;
@@ -52,12 +53,17 @@ final class SetupReadiness {
     final boolean clientMisfit, esteriaClient;
     /** Step 1 needs the server's source (its database files come from it), and the vault does not hold it. */
     final boolean sourceMissing;
+    /** Step 1 waits for the owner to choose which source this server is built from. */
+    final boolean sourceUnchosen;
+    /** The build of the app's own client this profile plays with ("" while it plays with the folder's Windows client, or none fits). */
+    final String clientBuild;
     /** Step 2 waits for the owner's word that the linked folder's own client program may run. */
     final boolean clientNeedsWord;
 
     private SetupReadiness(Step[] steps, boolean stopped, long interruptions, String progress, String kitId, int resume, boolean deviceBuild,
-            boolean misfit, boolean esteria, boolean noSource, boolean needsWord) {
-        clientMisfit = misfit; esteriaClient = esteria; sourceMissing = noSource; clientNeedsWord = needsWord;
+            boolean misfit, boolean esteria, boolean noSource, boolean unchosen, boolean needsWord, String clientBuild) {
+        this.clientBuild = clientBuild;
+        clientMisfit = misfit; esteriaClient = esteria; sourceMissing = noSource; sourceUnchosen = unchosen; clientNeedsWord = needsWord;
         this.steps = steps;
         int highlight = READY;
         for (int index : new int[]{SERVER, CLIENT, WORLD}) if (!steps[index].done()) { highlight = index; break; }
@@ -96,16 +102,19 @@ final class SetupReadiness {
         // 1. Server: the bundled one unless the profile uses a build from this device; some recipes only have builds.
         KitManifest kit = null;
         ServerRecipe recipe = null;
-        String revision = "", problem = "";
+        String revision = "", problem = "", repository = "", commit = "";
+        boolean bundled = false, noSource = false;
         try {
             recipe = profile.recipe();
-            revision = profile.isStock() ? BuildConfig.SERVER_REVISION : recipe.bundled() ? BuildConfig.ESTERIA_SERVER_REVISION
-                : named == null ? recipe.commit : named.serverRevision();
-            kit = BuildKits.forRecipe(context, recipe);
+            bundled = named == null ? recipe.bundled() : named.bundledServer();
+            if (named != null) { repository = named.sourceRepository(); commit = named.sourceCommit(); }
+            revision = profile.isStock() ? BuildConfig.SERVER_REVISION : named == null ? recipe.commit : ServerVersions.revision(named);
         } catch (IOException missing) { problem = missing.getMessage(); }
-        // A profile without a kit of its own still hears about a build of another one that Android stopped.
-        if (kit == null) try { kit = BuildKits.chosen(context, BuildKits.pinned(context), null); } catch (IOException invalid) { kit = null; }
-        boolean bundled = recipe != null && recipe.bundled(), noSource = false;
+        // The build that was started or chosen last, whichever server it builds: Android may have stopped it.
+        if (root != null) try {
+            String last = BuildKits.remembered(context);
+            kit = last == null ? recipe == null ? null : BuildKits.forRecipe(context, recipe) : BuildKits.find(context, root, last);
+        } catch (IOException gone) { kit = null; }
         boolean packaged = profile.isStock() ? BuildConfig.SERVER_PROGRAMS_PACKAGED : BuildConfig.ESTERIA_PROFILE_PACKAGED;
         if (!profile.isStock() && recipe != null) {
             try { deviceBuild = root != null && ServerBuild.programsOverride(root, revision) != null; }
@@ -122,16 +131,20 @@ final class SetupReadiness {
             server = new Step(State.ATTENTION, "This build does not include what " + profile.label + " profiles need");
         } else if (deviceBuild) {
             boolean content = bundled || BuiltServerSetup.contentReady(root, recipe, revision);
-            if (!content) try { noSource = BuiltServerSetup.storedSource(root, revision) == null; } catch (IOException unreadable) { noSource = true; }
+            if (!content) noSource = !sourceStored(root, recipe, repository, commit);
             server = noSource ? new Step(State.TODO, "Built on this device (" + shortRevision(revision) + "). Its database files come from its source: get the source below.")
                 : new Step(State.DONE, "Uses the server built on this device (" + shortRevision(revision) + ")");
         } else if (bundled) {
             server = new Step(State.DONE, "Uses the bundled server (" + shortRevision(revision) + ", built by CI)");
         } else if (!problem.isEmpty()) {
             server = new Step(State.ATTENTION, problem);
+        } else if (commit.isEmpty()) {
+            noSource = true;
+            server = new Step(State.TODO, "Choose the source of this server first: its GitHub address, or an archive of it (below)");
         } else {
-            server = new Step(State.TODO, "Not built yet: build " + recipe.label + (revision.isEmpty() ? "" : " (" + shortRevision(revision) + ")")
-                + " on this device, then use that build here");
+            noSource = !sourceStored(root, recipe, repository, commit);
+            server = new Step(State.TODO, noSource ? "Not built yet: get the source of " + recipe.label + " (" + shortRevision(commit) + ") first, then build it on this device"
+                : "Not built yet: its source is stored. Build " + recipe.label + " (" + shortRevision(commit) + ") on this device");
         }
         if (kit != null && root != null) {
             kitId = kit.kitId;
@@ -139,7 +152,7 @@ final class SetupReadiness {
             BuildJournal journal = ServerBuild.peekJournal(root, kit);
             boolean endedUnseen = journal.running && !building;
             interruptions = journal.interruptions + (endedUnseen ? 1 : 0);
-            long acknowledged = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getLong(ACKNOWLEDGED, 0);
+            long acknowledged = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getLong(ACKNOWLEDGED + "." + kitId.substring(0, 16), 0);
             stopped = !building && (endedUnseen || "stopped by Android".equals(journal.result)) && interruptions > acknowledged;
             if (stopped) {
                 progress = ServerBuild.lastProgress(root, kit);
@@ -165,6 +178,18 @@ final class SetupReadiness {
             if (!own.problem.isEmpty()) client = new Step(State.ATTENTION, own.problem);
             else if (!own.allowed) { ask = true; client = new Step(State.TODO, "Linked folder with its own " + own.name + ". Check and allow that program below; it then runs in the app"); }
             else client = new Step(State.DONE, "Linked folder; plays with its own " + own.name);
+        }
+        // The app's own client: the build that comes with the app, or a client package this profile chose.
+        String clientBuild = "";
+        if (recipe != null && !profile.isStock() && own == null && root != null && recipe.ownClient()) {
+            try {
+                io.github.russianranger.esteria.core.clientpackage.ClientPackage chosen = io.github.russianranger.esteria.core.clientpackage.ClientPackageStore.chosen(root);
+                clientBuild = chosen != null ? chosen.label() : io.github.russianranger.esteria.runtime.ClientRuntimeSetup.packagedFor(recipe)
+                    ? "the app's own, " + shortRevision(recipe.standardLayout() ? BuildConfig.STANDARD_CLIENT_REVISION : BuildConfig.ESTERIA_CLIENT_REVISION) : "none here fits this server";
+            } catch (IOException unusable) {
+                clientBuild = "the chosen package cannot be used";
+                if (client.done()) client = new Step(State.ATTENTION, unusable.getMessage());
+            }
         }
         // 3. World: the last preparation's recorded result; Esteria also needs its map pack.
         String result = "", action = "", failure = "";
@@ -260,12 +285,17 @@ final class SetupReadiness {
         if (building && all) all = false;
         ready = new Step(all ? State.DONE : State.TODO, all ? "Ready to play" : building ? "Waiting for the server build to finish" : missing);
         return new SetupReadiness(new Step[]{server, client, world, extras, ready}, stopped, interruptions, progress, kitId, resume, deviceBuild,
-            misfit, esteria, noSource, ask);
+            misfit, esteria, noSource, noSource && commit.isEmpty(), ask, clientBuild);
     }
 
     /** The person answered the "Android stopped the build" prompt for this stop. */
-    static void acknowledge(Context context, long interruptions) {
-        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putLong(ACKNOWLEDGED, interruptions).apply();
+    static void acknowledge(Context context, String kitId, long interruptions) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putLong(ACKNOWLEDGED + "." + kitId.substring(0, 16), interruptions).apply();
+    }
+
+    private static boolean sourceStored(Path root, ServerRecipe recipe, String repository, String commit) {
+        try { return root != null && !commit.isEmpty() && BuiltServerSetup.storedSource(root, recipe, repository, commit) != null; }
+        catch (IOException unreadable) { return false; }
     }
 
     static void markExtrasReviewed(Context context, boolean reviewed) {

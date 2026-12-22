@@ -10,6 +10,7 @@ import android.system.OsConstants;
 import io.github.russianranger.esteria.core.serverbuild.BuildJournal;
 import io.github.russianranger.esteria.core.serverbuild.BuildSlots;
 import io.github.russianranger.esteria.core.serverbuild.BuildText;
+import io.github.russianranger.esteria.core.serverbuild.BuiltPrograms;
 import io.github.russianranger.esteria.core.serverbuild.KitManifest;
 import io.github.russianranger.esteria.core.serverbuild.ProcessTree;
 import io.github.russianranger.esteria.core.serverbuild.WorkerGovernor;
@@ -42,7 +43,8 @@ import java.util.TreeMap;
  * kit mounted read-only in practice at /azm-kit, and the app's guest script running each step in
  * /work. Every step is resumable; during the compile the "Max allowed workers" governor samples
  * memory every second and moves the worker count (see {@link WorkerGovernor}). The build never
- * uses the network: the kit carries the source and every download the recipe needs.
+ * uses the network: the kit carries the source and every download the recipe needs. Compiled objects
+ * are also kept in one cache for all builds, so the next version of a server compiles what changed.
  */
 public final class ServerBuild {
     public static final String PREFERENCES = "server-builds", MAX_WORKERS = "maxWorkers";
@@ -79,6 +81,45 @@ public final class ServerBuild {
 
     public static Path folder(Path root, KitManifest kit) { return root.resolve("builds").resolve(kit.kitId); }
 
+    /** Compiled objects of every build on this device, shared by all of them (ccache; at most 3 GB, 1 GB where storage is short). */
+    static final String CACHE = "builds/ccache", CACHE_MOUNT = "/azm-ccache";
+    private static final long CACHE_COMFORT_BYTES = 12L << 30;
+
+    /**
+     * Before a version is built from a stored source, the build folders and kits of the recipe's other versions go:
+     * a build a profile uses was copied, and what they compiled is still in the cache. Receipts stay.
+     */
+    private static void makeRoom(Path root, KitManifest kit) throws IOException {
+        if (!kit.madeHere()) return;
+        for (KitManifest other : BuildKits.store(root).made()) {
+            if (other.kitId.equals(kit.kitId) || !other.profile.equals(kit.profile)) continue;
+            startOver(root, other);
+            BuildKits.store(root).remove(other);
+        }
+    }
+
+    /** What the last compile took from earlier builds: {reused, compiled} objects; zeros when nothing says. */
+    static long[] reused(Path work) {
+        long hits = 0, misses = 0;
+        for (String line : tail(work.resolve(".azm/state/ccache"), 200)) {
+            String[] parts = line.split("\\s+");
+            if (parts.length != 2 || !parts[1].matches("[0-9]{1,12}")) continue;
+            if (parts[0].equals("direct_cache_hit") || parts[0].equals("preprocessed_cache_hit")) hits += Long.parseLong(parts[1]);
+            else if (parts[0].equals("cache_miss")) misses += Long.parseLong(parts[1]);
+        }
+        return new long[]{hits, misses};
+    }
+
+    /** The recipe's patches this version of the source did not take, each with why. */
+    static List<String[]> patchesLeftOut(Path work) {
+        List<String[]> rows = new ArrayList<>();
+        for (String line : tail(work.resolve(".azm/state/patches.left-out"), 64)) {
+            String[] parts = line.split("\t", 2);
+            if (parts.length == 2) rows.add(parts);
+        }
+        return rows;
+    }
+
     /** The kit's build journal, with a build Android stopped marked as such. */
     public static BuildJournal journal(Path root, KitManifest kit, boolean buildActiveHere) {
         try {
@@ -107,7 +148,8 @@ public final class ServerBuild {
         status.begin(kit.label);
         try {
             status.step("Preparing the build environment");
-            BuildKits.prepareEnvironment(root, kit, kitFolder, (phase, path, done, total) -> {
+            makeRoom(root, kit);
+            BuildKits.prepareEnvironment(root, kit, (phase, path, done, total) -> {
                 String line = "Installing the build environment…" + (total > 0 ? " " + (done >> 20) + " of " + (total >> 20) + " MB" : "");
                 status.detail(line);
                 if (progress != null) progress.update("server-build-environment", line, done, total);
@@ -147,7 +189,11 @@ public final class ServerBuild {
             Path receipt = receipt(context, kit, folder, work, journal, measured);
             journal.result = "built in " + BuildText.duration(journal.totalMillis());
             journal.write(journalFile);
+            long[] reused = reused(work);
+            List<String[]> leftOut = patchesLeftOut(work);
             String summary = kit.label + " built on this device in " + BuildText.duration(journal.totalMillis())
+                + (reused[0] > 0 ? " · " + reused[0] + " of " + (reused[0] + reused[1]) + " objects from earlier builds" : "")
+                + (leftOut.isEmpty() ? "" : " · " + leftOut.size() + (leftOut.size() == 1 ? " patch" : " patches") + " of the recipe not needed or not fitting")
                 + (measured.minAvailable < Long.MAX_VALUE ? " · lowest free memory " + BuildText.gib(measured.minAvailable) : "")
                 + (measured.requeues > 0 ? " · " + measured.requeues + " job(s) requeued" : "");
             status.done(summary);
@@ -192,7 +238,11 @@ public final class ServerBuild {
         run.session = newSession(folder, command);
         Map<String, String> environment = new TreeMap<>(extra);
         environment.put("AZM_KIT", BuildKits.KIT_MOUNT);
-        List<ProotLaunch.Mount> mounts = Collections.singletonList(new ProotLaunch.Mount(kitFolder, BuildKits.KIT_MOUNT));
+        environment.put("AZM_CCACHE", CACHE_MOUNT);
+        environment.put("AZM_CCACHE_SIZE", freeStorage(folder) < CACHE_COMFORT_BYTES ? "1G" : "3G");
+        Path cache = Files.createDirectories(root.resolve(CACHE));
+        List<ProotLaunch.Mount> mounts = java.util.Arrays.asList(new ProotLaunch.Mount(kitFolder, BuildKits.KIT_MOUNT),
+            new ProotLaunch.Mount(cache.toRealPath(), CACHE_MOUNT));
         BuildSlots slots = new BuildSlots(work.resolve(".azm/slots"));
         long began = SystemClock.elapsedRealtime();
         OwnedProcess process = ProotProcess.start(context, BuildKits.environmentInstaller(root), BuildKits.environmentPlan(kit),
@@ -330,7 +380,7 @@ public final class ServerBuild {
         status.begin(kit.label + " · measuring workers");
         try {
             status.step("Preparing the build environment");
-            BuildKits.prepareEnvironment(root, kit, kitFolder, (phase, path, done, total) -> status.detail(
+            BuildKits.prepareEnvironment(root, kit, (phase, path, done, total) -> status.detail(
                 "Installing the build environment…" + (total > 0 ? " " + (done >> 20) + " of " + (total >> 20) + " MB" : "")), cancelled);
             Path folder = Files.createDirectories(folder(root, kit));
             Path work = Files.createDirectories(folder.resolve("work"));
@@ -669,7 +719,9 @@ public final class ServerBuild {
         for (String row : measured.timeline) timeline.append(timeline.length() == 0 ? "" : ",\n    ").append(BuildText.json(row));
         String text = "{\n  \"formatVersion\": 1,\n  \"scope\": \"azerrothmulti-on-device-server-build\",\n"
             + "  \"kitId\": \"" + kit.kitId + "\",\n  \"label\": " + BuildText.json(kit.label) + ",\n"
-            + "  \"serverCommit\": \"" + kit.serverCommit + "\",\n"
+            + "  \"serverCommit\": \"" + kit.serverCommit + "\",\n  \"serverRevision\": \"" + kit.serverRevision + "\",\n"
+            + "  \"madeOnDevice\": " + kit.madeHere() + ",\n  \"objectsReused\": " + reused(work)[0] + ",\n  \"objectsCompiled\": " + reused(work)[1] + ",\n"
+            + "  \"patchesLeftOut\": [" + patchRows(work) + "],\n"
             + "  \"environmentArchiveSha256\": \"" + kit.environment.archiveSha256 + "\",\n"
             + "  \"device\": {\"model\": " + BuildText.json(Build.MANUFACTURER + " " + Build.MODEL) + ", \"cores\": " + cores()
             + ", \"memTotalBytes\": " + measured.memTotal + ", \"sdk\": " + Build.VERSION.SDK_INT + "},\n"
@@ -691,6 +743,13 @@ public final class ServerBuild {
         Path receipt = receipts.resolve(System.currentTimeMillis() + ".json");
         Files.write(receipt, text.getBytes(StandardCharsets.UTF_8));
         return receipt;
+    }
+
+    private static String patchRows(Path work) {
+        StringBuilder rows = new StringBuilder();
+        for (String[] row : patchesLeftOut(work))
+            rows.append(rows.length() == 0 ? "" : ", ").append("{\"patch\": ").append(BuildText.json(row[0])).append(", \"reason\": ").append(BuildText.json(row[1])).append('}');
+        return rows.toString();
     }
 
     /**
@@ -829,140 +888,105 @@ public final class ServerBuild {
     // ---------------------------------------------------------------------------------------------
     // Using a build: the profile's server programs from this device, with a way back where there is one.
 
-    /**
-     * Where the active profile keeps the server programs built on this device that it runs, and the
-     * pointer to them (absent: the bundled ones). Both are in the profile's own state, so each named
-     * profile has its own choice and its copy parks and returns with it when profiles switch.
-     */
-    public static final String BUILT_SERVER = "state/built-server", PROGRAMS_POINTER = BUILT_SERVER + "/programs.json";
+    /** Where the active profile keeps the server programs built on this device that it runs, and the record of them ({@link BuiltPrograms}). */
+    public static final String BUILT_SERVER = BuiltPrograms.FOLDER, PROGRAMS_POINTER = BuiltPrograms.RECORD;
     static final String[] SERVER_PROGRAMS = {"bin/authserver", "bin/worldserver", "bin/dbimport"};
     static final String[] SERVER_CONFIGURATIONS = {"etc/authserver.conf.dist", "etc/worldserver.conf.dist", "etc/dbimport.conf.dist"};
 
+    /** True when the kit's build is finished and can be used. */
+    public static boolean finished(Path root, KitManifest kit) {
+        BuildJournal journal = peekJournal(root, kit);
+        return kit.kitId.equals(journal.kitId) && journal.started() && journal.next() == null;
+    }
+
     /**
-     * Copies the finished build's server programs and their configuration templates into a folder the
-     * profile mounts (with the source commit they were built from), and points the profile at it. A
-     * recipe whose server the APK carries keeps its bundled programs installed ({@code bundledPrograms},
-     * which also give the build the bundle's own source pin): {@link #useBundled} goes back to them.
+     * Copies the finished build's server programs and their configuration templates into a folder the profile mounts
+     * (with the source they were built from), and records that the profile runs them. {@code before} is what it ran until
+     * now, or null: that version's programs stay, so the profile can go back while its database has not moved on for good.
+     * {@code bundledPrograms}: the app's own programs of the same version, whose source pin the copy then carries; else null.
+     * {@code repo} and {@code ref}: what the profile names as its source from now on.
      */
-    public static String deploy(Context context, Path root, KitManifest kit, Path bundledPrograms, String profileRevision,
-            io.github.russianranger.esteria.core.profile.ServerRecipe recipe) throws IOException {
-        if (!kit.profile.equals(recipe.id) && !kit.kit.equals(recipe.kit)) throw new IOException("This kit builds another profile's server");
-        if (!kit.serverCommit.equals(profileRevision))
-            throw new IOException("This build is server commit " + kit.shortCommit() + "; this profile runs "
-                + profileRevision.substring(0, Math.min(8, profileRevision.length())));
-        Path folder = folder(root, kit);
-        BuildJournal journal = BuildJournal.read(folder.resolve("journal.json"));
-        if (!kit.kitId.equals(journal.kitId) || journal.next() != null) throw new IOException("Finish the build first");
-        Path stage = folder.resolve("work/stage");
+    public static BuiltPrograms deploy(Context context, Path root, KitManifest kit, Path bundledPrograms,
+            io.github.russianranger.esteria.core.profile.ServerRecipe recipe, String repo, String ref, BuiltPrograms.Version before) throws IOException {
+        if (!BuildKits.builds(kit, recipe)) throw new IOException("This kit builds another profile's server");
+        if (!finished(root, kit)) throw new IOException("Finish the build first");
+        Path stage = folder(root, kit).resolve("work/stage");
         Path lock = bundledPrograms == null ? null : bundledPrograms.resolve("provenance/sources.lock.json");
         if (lock != null && !Files.isRegularFile(lock, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Prepare the server first");
         requireStorage(root);
         Path deployed = Files.createDirectories(root.resolve(BUILT_SERVER));
-        String id = Long.toString(System.currentTimeMillis());
-        Path partial = deployed.resolve(id + ".partial"), target = deployed.resolve(id);
+        long now = System.currentTimeMillis();
+        Path partial = deployed.resolve(now + ".partial"), target = deployed.resolve(Long.toString(now));
         delete(partial);
-        StringBuilder files = new StringBuilder();
-        for (String name : SERVER_PROGRAMS) files.append(copyInto(stage, partial, name, true, files.length() == 0));
-        for (String name : SERVER_CONFIGURATIONS) files.append(copyInto(stage, partial, name, false, false));
+        Map<String, KitManifest.Pin> files = new TreeMap<>();
+        for (String name : SERVER_PROGRAMS) files.put(name, copyInto(stage, partial, name, true));
+        for (String name : SERVER_CONFIGURATIONS) copyInto(stage, partial, name, false);
         Path modules = stage.resolve("etc/modules");
         if (Files.isDirectory(modules, LinkOption.NOFOLLOW_LINKS)) {
-            List<Path> confs = new ArrayList<>();
-            try (DirectoryStream<Path> entries = Files.newDirectoryStream(modules)) { for (Path entry : entries) confs.add(entry); }
-            Collections.sort(confs);
-            for (Path conf : confs)
-                if (Files.isRegularFile(conf, LinkOption.NOFOLLOW_LINKS)) files.append(copyInto(stage, partial, "etc/modules/" + conf.getFileName(), false, false));
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(modules)) {
+                for (Path conf : entries) if (Files.isRegularFile(conf, LinkOption.NOFOLLOW_LINKS)) copyInto(stage, partial, "etc/modules/" + conf.getFileName(), false);
+            }
         }
         Files.createDirectories(partial.resolve("provenance"));
         if (lock != null) Files.copy(lock, partial.resolve("provenance/sources.lock.json"));
         Files.write(partial.resolve("provenance/server.json"), ("{\"formatVersion\": 1, \"serverCommit\": \"" + kit.serverCommit
-            + "\", \"questLogSlots\": " + recipe.questLogSlots + ", \"kitId\": \"" + kit.kitId + "\"}\n").getBytes(StandardCharsets.UTF_8));
+            + "\", \"serverRevision\": \"" + kit.serverRevision + "\", \"questLogSlots\": " + recipe.questLogSlots + ", \"kitId\": \"" + kit.kitId + "\"}\n")
+            .getBytes(StandardCharsets.UTF_8));
         Files.move(partial, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-        String pointer = "{\n  \"formatVersion\": 1,\n  \"kitId\": \"" + kit.kitId + "\",\n  \"serverCommit\": \"" + kit.serverCommit
-            + "\",\n  \"folder\": " + BuildText.json(root.relativize(target).toString()) + ",\n  \"deployedAt\": "
-            + System.currentTimeMillis() + ",\n  \"files\": {" + files + "\n  }\n}\n";
-        Path file = root.resolve(PROGRAMS_POINTER);
-        Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.createDirectories(file.getParent());
-        Files.write(temporary, pointer.getBytes(StandardCharsets.UTF_8));
-        Files.move(temporary, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(deployed)) {
-            for (Path entry : entries) if (!entry.equals(target) && !entry.equals(file)) delete(entry);
-        }
-        return "This profile now runs the server built on this device (" + kit.shortCommit()
-            + ")." + (lock == null ? "" : " The bundled server stays installed; Use the bundled server goes back.");
+        return BuiltPrograms.use(root, new BuiltPrograms.Version(false, kit.kitId, kit.serverCommit, kit.serverRevision, kit.sourceDate, repo, ref,
+            BUILT_SERVER + "/" + now, now, files), before);
     }
 
-    /** Back to the bundled (CI-built) server programs; the profile's copy of the build is removed. */
-    public static void useBundled(Path root) throws IOException {
-        Files.deleteIfExists(root.resolve(PROGRAMS_POINTER));
-        delete(root.resolve(BUILT_SERVER));
+    /** Back to the bundled (CI-built) server programs; the profile's copies of builds are removed. */
+    public static void useBundled(Path root) throws IOException { BuiltPrograms.clear(root); }
+
+    /**
+     * The folder of server programs built on this device that the profile should mount, or null when it uses none (a
+     * recipe with a bundled server then runs that). It must be the version the profile names, complete and unchanged.
+     */
+    public static Path programsOverride(Path root, String serverRevision) throws IOException {
+        return BuiltPrograms.read(root).programs(root, serverRevision, SERVER_PROGRAMS);
     }
 
     /**
-     * The folder of server programs built on this device that the profile should mount, or null when it
-     * uses none (a recipe with a bundled server then runs that). The pointer must name this revision and every program must still be
-     * there with its recorded size.
+     * When the source of a server version was committed, from whatever here knows that version: the profile's record of
+     * the versions it runs and ran, or a kit. "" when nothing does.
      */
-    public static Path programsOverride(Path root, String serverRevision) throws IOException {
-        Path file = root.resolve(PROGRAMS_POINTER);
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null;
-        Object value = io.github.russianranger.esteria.core.companion.CompanionJson.parse(
-            new String(Files.readAllBytes(file), StandardCharsets.UTF_8), 64 * 1024, "Server programs pointer");
-        if (!(value instanceof Map)) throw new IOException("The record of the server built on this device is unreadable");
-        @SuppressWarnings("unchecked") Map<String, Object> pointer = (Map<String, Object>) value;
-        String commit = io.github.russianranger.esteria.core.companion.CompanionJson.string(pointer, "serverCommit");
-        if (!commit.equals(serverRevision))
-            throw new IOException("The server built on this device is another commit than this profile runs; use a build of " + serverRevision.substring(0, 8)
-                + " (or the bundled server)");
-        Path folder = root.resolve(io.github.russianranger.esteria.core.companion.CompanionJson.string(pointer, "folder")).normalize();
-        if (!folder.startsWith(root.resolve(BUILT_SERVER)) || folder.equals(root.resolve(BUILT_SERVER))
-                || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS))
-            throw new IOException("The server built on this device is missing; use the bundled server or deploy the build again");
-        Object files = pointer.get("files");
-        if (!(files instanceof Map)) throw new IOException("The record of the server built on this device is unreadable");
-        for (String name : SERVER_PROGRAMS) {
-            Object pin = ((Map<?, ?>) files).get(name);
-            if (!(pin instanceof Map)) throw new IOException("The record of the server built on this device is unreadable");
-            @SuppressWarnings("unchecked") long bytes = io.github.russianranger.esteria.core.companion.CompanionJson.whole((Map<String, Object>) pin, "bytes");
-            Path program = folder.resolve(name);
-            if (!Files.isRegularFile(program, LinkOption.NOFOLLOW_LINKS) || Files.size(program) != bytes)
-                throw new IOException("The server built on this device changed (" + name + "); use the bundled server or deploy the build again");
-        }
-        return folder;
+    public static String dateOf(Context context, Path root, String revision) throws IOException {
+        BuiltPrograms programs = BuiltPrograms.read(root);
+        for (BuiltPrograms.Version version : new BuiltPrograms.Version[]{programs.current, programs.previous})
+            if (version != null && version.revision.equals(revision) && !version.date.isEmpty()) return version.date;
+        for (KitManifest kit : BuildKits.servers(context)) if (kit.serverRevision.equals(revision)) return kit.sourceDate;
+        for (KitManifest kit : BuildKits.store(root).made()) if (kit.serverRevision.equals(revision)) return kit.sourceDate;
+        return "";
     }
 
     /** One line for the build screen: which server programs the profile runs. */
     public static String programsState(Path root, boolean bundled) {
-        Path file = root.resolve(PROGRAMS_POINTER);
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return bundled ? "This profile runs the bundled server (built by CI)." : "This profile has no server yet.";
         try {
-            Object value = io.github.russianranger.esteria.core.companion.CompanionJson.parse(
-                new String(Files.readAllBytes(file), StandardCharsets.UTF_8), 64 * 1024, "Server programs pointer");
-            @SuppressWarnings("unchecked") Map<String, Object> pointer = (Map<String, Object>) value;
-            long at = io.github.russianranger.esteria.core.companion.CompanionJson.whole(pointer, "deployedAt");
-            return "This profile runs the server built on this device ("
-                + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(new java.util.Date(at)) + ").";
+            BuiltPrograms programs = BuiltPrograms.read(root);
+            if (programs.current == null) return bundled ? "This profile runs the bundled server (built by CI)." : "This profile has no server yet.";
+            return "This profile runs the server built on this device: " + programs.current.shortRevision() + ", used since "
+                + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(new java.util.Date(programs.current.at)) + "."
+                + (programs.previous == null ? "" : " Before that: " + (programs.previous.bundled ? "the bundled server " : "") + programs.previous.shortRevision() + ".");
         } catch (IOException | RuntimeException unreadable) {
-            return "The record of the server built on this device is unreadable; use the bundled server, or the build again.";
+            return "The record of the server built on this device is unreadable; use the build again.";
         }
     }
 
-    private static String copyInto(Path stage, Path target, String name, boolean executable, boolean first) throws IOException {
+    private static KitManifest.Pin copyInto(Path stage, Path target, String name, boolean executable) throws IOException {
         Path source = stage.resolve(name);
         if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) throw new IOException("The build has no " + name + "; build again");
         Path destination = target.resolve(name);
         Files.createDirectories(destination.getParent());
         Files.copy(source, destination);
         Files.setPosixFilePermissions(destination, PosixFilePermissions.fromString(executable ? "rwx------" : "rw-------"));
-        if (!executable) return "";
-        String digest;
-        try { digest = io.github.russianranger.esteria.core.serverbuild.KitStore.sha256(destination); }
+        try { return new KitManifest.Pin(Files.size(destination), io.github.russianranger.esteria.core.serverbuild.KitStore.sha256(destination)); }
         catch (IOException unreadable) { throw new IOException("Could not read " + name, unreadable); }
-        return (first ? "\n    " : ",\n    ") + BuildText.json(name) + ": {\"bytes\": " + Files.size(destination) + ", \"sha256\": \"" + digest + "\"}";
     }
 
     /**
-     * Build evidence for the support bundle, bounded: each pinned kit's state, journal, newest receipt,
+     * Build evidence for the support bundle, bounded: each kit's state, journal, newest receipt,
      * worker timeline and the tails of the newest step's logs. Paths inside the app only.
      */
     public static void supportFacts(Context context, Path root, Map<String, String> facts) {
@@ -971,8 +995,21 @@ public final class ServerBuild {
             facts.put("build.maxWorkers", Integer.toString(maxWorkers(context)));
             facts.put("build.suggestedMaxWorkers", Integer.toString(suggestedMax(context)));
             facts.put("build.esteriaPrograms", programsState(root, true));
-            for (KitManifest kit : BuildKits.pinned(context)) {
-                String prefix = "build." + kit.kit + ".";
+            facts.put("build.programs", bounded(root.resolve(PROGRAMS_POINTER), 4000));
+            KitManifest toolchain = BuildKits.toolchain(root);
+            facts.put("build.toolchain", toolchain == null ? "none" : toolchain.kitId + " " + toolchain.label);
+            facts.put("build.objectCacheBytes", Long.toString(treeBytes(root.resolve(CACHE))));
+            List<KitManifest> kits = new ArrayList<>(BuildKits.servers(context));
+            for (KitManifest made : BuildKits.store(root).made()) if (kits.size() < 6) kits.add(made);
+            for (KitManifest kit : kits) {
+                String prefix = "build." + (kit.madeHere() ? kit.profile + "-" + kit.serverRevision.substring(0, 8) : kit.kit) + ".";
+                if (kit.madeHere()) {
+                    facts.put(prefix + "sources", kit.repositories.size() + " · layout " + kit.sourceFacts + " · date " + kit.sourceDate);
+                    facts.put(prefix + "downloadsMissing", String.join(", ", kit.missingDownloads));
+                }
+                StringBuilder leftOut = new StringBuilder();
+                for (String[] row : patchesLeftOut(folder(root, kit).resolve("work"))) leftOut.append(leftOut.length() == 0 ? "" : "; ").append(row[0]).append(": ").append(row[1]);
+                if (leftOut.length() > 0) facts.put(prefix + "patchesLeftOut", leftOut.substring(0, Math.min(2000, leftOut.length())));
                 facts.put(prefix + "kitId", kit.kitId);
                 facts.put(prefix + "label", kit.label);
                 facts.put(prefix + "imported", Boolean.toString(BuildKits.store(root).installed(kit) != null));
