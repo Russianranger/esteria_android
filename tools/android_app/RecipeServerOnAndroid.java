@@ -39,6 +39,7 @@ import org.json.JSONObject;
  *
  * <p>{@code esteria INPUT}: the server the APK carries, with the public Data.zip. {@code fta INPUT}: From the
  * Ashes from its stored source and a finished build, with an unpacked data folder outside the app's storage.
+ * {@code fta INPUT ready} stops after the first visit and leaves the app a server to play on (play.py).
  */
 public final class RecipeServerOnAndroid {
     private static final RuntimeWork.Cancellation GO = RuntimeWork.NEVER_CANCELLED;
@@ -47,10 +48,10 @@ public final class RecipeServerOnAndroid {
     private static int sessions;
 
     public static void main(String[] args) throws Exception {
-        InstalledApp.main("recipe-server", (context, root) -> run(context, root, args[0], Paths.get(args[1])));
+        InstalledApp.main("recipe-server", (context, root) -> run(context, root, args[0], Paths.get(args[1]), args.length > 2 && args[2].equals("ready")));
     }
 
-    private static void run(Context context, Path root, String which, Path input) throws Exception {
+    private static void run(Context context, Path root, String which, Path input, boolean only) throws Exception {
         ServerRecipes.register(context);
         ServerRuntimeSetup runtime = new ServerRuntimeSetup(context, root);
         runtime.prepare(RuntimeWork.NONE, GO); InstalledApp.say("server runtime installed");
@@ -61,7 +62,9 @@ public final class RecipeServerOnAndroid {
         world(context, root, runtime, server, input, esteria ? "snapshot" : "folder");
         EsteriaServer.configure(context, root, runtime, server, Collections.emptyMap(), RecipeServerOnAndroid::progress, GO);
         robot(root);
-        JSONObject first = play(context, root, runtime, server, !esteria, "--create"), second = play(context, root, runtime, server, false);
+        JSONObject first = play(context, root, runtime, server, !esteria, "--create");
+        if (only) { InstalledApp.wineArchive(new RuntimeSetup(context, root), root, input); return; }
+        JSONObject second = play(context, root, runtime, server, false);
         InstalledApp.require(same(first, second), "the character stands somewhere else after a restart");
 
         // The next start after an app update: the database belongs to an older version of the server.

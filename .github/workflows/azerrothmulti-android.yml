@@ -4,6 +4,8 @@ name: AzeRRothMulti on Android
 #   client: a server's own Windows client, with the stand-in program (runtime/windows-client-probe).
 #   screens: the app as its owner uses it: every page, a profile set up through the buttons, servers ended while they run,
 #           a never-seen server's source and build, and the support bundle; pictures of it all in the log.
+#   play:   an evening on From the Ashes with the stand-in as the folder's own Windows client, through the buttons: link, allow,
+#           prepare, start, log in, stop, a crash, and what the support bundle says about it.
 #   package: builds of the app's own client that come as a ZIP: imported, allowed, chosen per profile, installed and left again.
 #   source: a server the app has never seen, from its source and the plain AzerothCore recipe alone: the kit made here,
 #           the whole build under PRoot, playing on it, a newer version of it, going back and going on.
@@ -20,7 +22,7 @@ on:
       tests:
         description: Which tests to run
         type: choice
-        options: [all, screens, client, package, server, source]
+        options: [all, screens, play, client, package, server, source]
         default: all
       probe:
         description: Client test only, also run the small console probe
@@ -51,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [screens, client, package, esteria, fta, source]
+        test: [screens, play, client, package, esteria, fta, source]
     env:
       GH_TOKEN: ${{ github.token }}
       PACKAGE_RUN: ${{ inputs.package_run }}
@@ -89,12 +91,13 @@ jobs:
           unzip -q "$RUNNER_TEMP/tools.zip" -d "$ANDROID_HOME/cmdline-tools"; mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
           (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null)
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
-          if [ "$TEST" = screens ]; then python3 -m pip install --break-system-packages --quiet pillow; exit 0; fi
+          case "$TEST" in screens|play) python3 -m pip install --break-system-packages --quiet pillow ;; esac
+          [ "$TEST" != screens ] || exit 0
           case "$TEST" in client) observer=WindowsClientOnAndroid ;; package) observer=ClientPackageOnAndroid ;; source) observer=SourceServerOnAndroid ;; *) observer=RecipeServerOnAndroid ;; esac
           bash tools/android_app/compile.sh "$RUNNER_TEMP/observer" "$observer" $([ "$TEST" = source ] && echo RecipeServerOnAndroid)
           echo "OBSERVER=$observer" >> "$GITHUB_ENV"
       - name: From the Ashes' programs, built from its pinned kit by the robot player's workflow
-        if: env.WANTED == 'true' && matrix.test == 'fta'
+        if: env.WANTED == 'true' && (matrix.test == 'fta' || matrix.test == 'play')
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/in/fta-programs
@@ -111,6 +114,13 @@ jobs:
           mkdir -p "$input" evidence
           cp "$(find "$RUNNER_TEMP/package" -name app-debug.apk)" "$input/app.apk"; rm -rf "$RUNNER_TEMP/package"
           [ "$TEST" = screens ] || cp "$RUNNER_TEMP/observer/observer.jar" "$input/"
+          windows_client() {
+            bash tools/windows_client_standin.sh "$input/standin" "$input/probe.exe" > evidence/standin.txt
+            # The Wine runtime the app downloads on its first setup; the container has no network.
+            read -r wine_url wine_sha < <(python3 -c 'import json; a=json.load(open("runtime/runtime-sources.lock.json"))["packages"]["wine-arm64"]["archive"]; print(a["url"], a["sha256"])')
+            curl -fsSL --retry 3 -o "$input/wine-arm64.tar.gz" "$wine_url"
+            echo "$wine_sha  $input/wine-arm64.tar.gz" | sha256sum -c -
+          }
           case "$TEST" in
           screens)
             curl -fsSL --retry 3 -o "$input/Data.zip" "$DATA_URL"
@@ -118,12 +128,7 @@ jobs:
             curl -fsSL --retry 3 -o "$input/source.zip" "https://github.com/$SOURCE/archive/$FIRST.zip"
             gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$TOOLCHAIN_ARTIFACT/zip" > "$input/toolchain.zip" ;;
           client)
-            bash tools/windows_client_standin.sh "$input/standin" "$input/probe.exe" > evidence/standin.txt
-            # The Wine runtime the app downloads on its first setup; the container has no network.
-            read -r wine_url wine_sha < <(python3 -c 'import json; a=json.load(open("runtime/runtime-sources.lock.json"))["packages"]["wine-arm64"]["archive"]; print(a["url"], a["sha256"])')
-            curl -fsSL --retry 3 -o "$input/wine-arm64.tar.gz" "$wine_url"
-            echo "$wine_sha  $input/wine-arm64.tar.gz" | sha256sum -c -
-            arguments="/esteria-qa/input/standin $PROBE" ;;
+            windows_client; arguments="/esteria-qa/input/standin $PROBE" ;;
           package)
             gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$ESTERIA_CLIENT_ARTIFACT/zip" > "$input/esteria.zip"
             gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$STANDARD_CLIENT_ARTIFACT/zip" > "$input/standard.zip"
@@ -140,11 +145,12 @@ jobs:
               for commit in "$FIRST" "$SECOND"; do curl -fsSL --retry 3 -o "$input/$commit.zip" "https://github.com/$SOURCE/archive/$commit.zip"; done
               gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$TOOLCHAIN_ARTIFACT/zip" > "$input/toolchain.zip"
               mv "$RUNNER_TEMP/Data.zip" "$input/Data.zip"
-            elif [ "$TEST" = fta ]; then
+            elif [ "$TEST" = fta ] || [ "$TEST" = play ]; then
               revision=$(python3 -c 'import json; print(json.load(open("config/server-recipes/fta.json"))["source"]["commit"])')
               curl -fsSL --retry 3 -o "$input/source.zip" "https://github.com/Russianranger/fta_server_android/archive/$revision.zip"
               mv "$RUNNER_TEMP/in/fta-programs" "$input/programs"
               mkdir "$input/data"; unzip -q "$RUNNER_TEMP/Data.zip" -d "$input/data"; rm "$RUNNER_TEMP/Data.zip"; ls "$input/data"
+              [ "$TEST" = fta ] || windows_client
             else
               mv "$RUNNER_TEMP/Data.zip" "$input/Data.zip"
             fi
@@ -170,8 +176,10 @@ jobs:
           docker exec "$redroid_name" chmod 644 /data/local/tmp/app.apk
           docker exec "$redroid_name" pm install -t --user 0 /data/local/tmp/app.apk | grep -Fx Success
           docker exec "$redroid_name" rm /data/local/tmp/app.apk
-          if [ "$TEST" = screens ]; then python3 tools/android_app/screens.py evidence/screens
-          else python3 tools/android_app/device.py evidence/observer.txt "$OBSERVER" $arguments; fi
+          case "$TEST" in
+          screens|play) python3 "tools/android_app/$TEST.py" "evidence/$TEST" ;;
+          *) python3 tools/android_app/device.py evidence/observer.txt "$OBSERVER" $arguments ;;
+          esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && env.WANTED == 'true'
         with:

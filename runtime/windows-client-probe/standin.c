@@ -82,10 +82,10 @@ int WINAPI WinMain(HINSTANCE self, HINSTANCE previous, LPSTR line, int show) {
     (void)previous; (void)line; (void)show;
     library = LoadLibraryA("StandinExtras.dll");
     library_ok = library && GetProcAddress(library, "standin_extras") && ((library_answer)(void*)GetProcAddress(library, "standin_extras"))() == 335;
-    read_file("Data\\common.MPQ", text, sizeof text); archive_ok = strcmp(text, "stand-in archive") == 0;
+    read_file("Data\\common.MPQ", text, sizeof text); archive_ok = memcmp(text, "MPQ\x1a", 4) == 0;
     read_file("Data\\enUS\\realmlist.wtf", text, sizeof text);
     if (sscanf(text, "set realmlist %63s", realm) != 1) realm[0] = 0;
-    read_file("Data\\enUS\\locale-enUS.MPQ", text, sizeof text); locale_ok = strcmp(text, "stand-in language") == 0;
+    read_file("Data\\enUS\\locale-enUS.MPQ", text, sizeof text); locale_ok = memcmp(text, "MPQ\x1a", 4) == 0;
     read_file("WTF\\Config.wtf", settings, sizeof settings);
     setting(settings, "accountName", account, sizeof account); setting(settings, "gxResolution", resolution, sizeof resolution); setting(settings, "maxFPS", frame_cap, sizeof frame_cap);
     sscanf(resolution, "%dx%d", &width, &height);

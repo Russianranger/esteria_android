@@ -24,6 +24,16 @@ final class InstalledApp {
     /** Files.readString is newer than this Android. */
     static String text(Path file, Charset charset) throws IOException { return new String(Files.readAllBytes(file), charset); }
 
+    /** The container is offline: the Wine runtime's pinned archive, which the app downloads once, is handed to its own cache. */
+    static void wineArchive(RuntimeSetup wine, Path root, Path folder) throws IOException {
+        io.github.russianranger.esteria.core.runtime.install.RuntimePackagePlan plan = wine.packagePlan();
+        new io.github.russianranger.esteria.core.runtime.install.DownloadCache(root.resolve("runtime-downloads")).obtain(
+            java.net.URI.create("https://github.com/" + plan.archiveName), plan.archiveName, plan.archiveBytes, plan.archiveSha256,
+            io.github.russianranger.esteria.core.runtime.install.RuntimeWork.NONE, io.github.russianranger.esteria.core.runtime.install.RuntimeWork.NEVER_CANCELLED,
+            (url, offset) -> new io.github.russianranger.esteria.core.runtime.install.DownloadCache.Response(200, plan.archiveBytes, null,
+                Files.newInputStream(folder.resolve(plan.archiveName))));
+    }
+
     static void main(String name, Work work) throws Exception {
         if (Looper.myLooper() == null) Looper.prepareMainLooper();
         Class<?> thread = Class.forName("android.app.ActivityThread"), loaded = Class.forName("android.app.LoadedApk"), implementation = Class.forName("android.app.ContextImpl");

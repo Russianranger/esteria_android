@@ -23,6 +23,7 @@ CODE = 'io.github.russianranger.esteria'
 SERVICE, INPUT = f'{PACKAGE}/{CODE}.SessionService', 'file:///esteria-qa/input/'
 FILES = f'/data/data/{PACKAGE}/files'
 PROFILE = 'Zaphod'  # a name that must not reach a support bundle
+found = {}  # what the last support bundle held, by name
 began, evidence, shots = time.monotonic(), Path(sys.argv[1]), []
 
 
@@ -39,7 +40,8 @@ def require(condition, reason):
 
 class Node:
     def __init__(self, element):
-        self.text, self.enabled, self.scrolls = element.get('text') or '', element.get('enabled') == 'true', element.get('scrollable') == 'true'
+        self.text, self.about = element.get('text') or '', element.get('content-desc') or ''
+        self.enabled, self.scrolls = element.get('enabled') == 'true', element.get('scrollable') == 'true'
         left, top, right, bottom = map(int, re.findall(r'-?\d+', element.get('bounds')))
         self.box = (left, top, right, bottom)
 
@@ -367,9 +369,11 @@ def support_bundle(pid):
     require(any('server.load' in text for text in texts.values()), 'the bundle does not say the server load')
     for name, text in texts.items():
         require(PROFILE not in text and 'Marvin' not in text, f'{name} holds a profile name')
+    found.clear(); found.update(texts)
 
 
-def main():
+def run(name, *steps):
+    """Opens the app and takes every step with its process, which a step may replace by another; what shows when one fails."""
     evidence.mkdir(parents=True, exist_ok=True)
     shell('pm', 'grant', PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     shell('sh', '-c', f'appops set --uid {PACKAGE} MANAGE_EXTERNAL_STORAGE allow || true')
@@ -379,11 +383,9 @@ def main():
     shell('settings', 'put', 'system', 'screen_off_timeout', '86400000')
     pid = open_app(); say('app started')
     try:
-        every_page(pid)
-        pid = esteria(pid)
-        never_seen(pid)
-        support_bundle(pid)
-        alive(pid)
+        for step in steps:
+            pid = step(pid) or pid
+            alive(pid)
     except BaseException as failed:
         say('FAILED', str(failed)[:3000].replace('\n', ' | '))
         for wanted in (lambda: shot('failed'), lambda: say('log', ' || '.join(line[14:400] for line in log_since(0)[-25:])),
@@ -393,8 +395,8 @@ def main():
             except Exception as also:  # noqa: BLE001 - the first failure is the one to report
                 say('also', also)
         raise SystemExit(1)
-    print('AZM_RESULT screens success', flush=True)
+    print(f'AZM_RESULT {name} success', flush=True)
 
 
 if __name__ == '__main__':
-    main()
+    run('screens', every_page, esteria, never_seen, support_bundle)
