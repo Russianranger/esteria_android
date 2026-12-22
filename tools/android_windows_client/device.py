@@ -14,7 +14,7 @@ assert re.fullmatch(r'/data/app/[A-Za-z0-9_./=+~-]+/base\.apk', apk)
 command = ['docker', 'exec', '--user', f'{uid}:{uid}', CONTAINER, '/system/bin/env', '-i', *platform_environment(),
            'CLASSPATH=/esteria-qa/input/observer.jar:' + apk, '/system/bin/app_process64',
            '-Djava.library.path=' + apk.rsplit('/', 1)[0] + '/lib/arm64:/system/lib64', '/system/bin',
-           'io.github.russianranger.esteria.runtime.WindowsClientOnAndroid', '/esteria-qa/input/standin']
+           'io.github.russianranger.esteria.runtime.WindowsClientOnAndroid', '/esteria-qa/input/standin', *sys.argv[2:]]
 with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process, Path(sys.argv[1]).open('w') as evidence:
     passed = False
     for line in process.stdout:

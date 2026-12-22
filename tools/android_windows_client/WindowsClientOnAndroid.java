@@ -50,7 +50,7 @@ public final class WindowsClientOnAndroid {
         System.load(installed.getApplicationInfo().nativeLibraryDir + "/libesteria_process.so");
         // The main thread keeps its message loop, as in the app; the work runs beside it.
         new Thread(() -> {
-            try { run(context, Paths.get(args[0])); }
+            try { run(context, Paths.get(args[0]), args.length > 1 ? Paths.get(args[1]) : null); }
             catch (Throwable failure) {
                 for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
                     System.out.println("AZM_ERROR " + cause);
@@ -65,7 +65,7 @@ public final class WindowsClientOnAndroid {
         Looper.loop();
     }
 
-    private static void run(Context context, Path folder) throws Exception {
+    private static void run(Context context, Path folder, Path probe) throws Exception {
         Path root = context.getFilesDir().getCanonicalFile().toPath();
         RuntimeSetup wine = new RuntimeSetup(context, root);
         GuestBridgeSetup bridges = new GuestBridgeSetup(context, root);
@@ -94,7 +94,43 @@ public final class WindowsClientOnAndroid {
         GameSession.prepareWindowsClient(context, root, launch, null, (phase, path, completed, total) -> say("phase " + phase), RuntimeWork.NEVER_CANCELLED);
         say("prefix prepared");
         GameSession.prepareWindowsClient(context, root, launch, null, (phase, path, completed, total) -> { throw new IllegalStateException("prepared again"); }, RuntimeWork.NEVER_CANCELLED);
+        if (probe != null) probes(context, root, wine, probe);
         for (int number = 1; number <= 2; number++) session(context, root, launch, addOns != null, number);
+    }
+
+    /** A small 32-bit console program in the prepared prefix, to tell the translator's own trouble from a client's. */
+    private static void probes(Context context, Path root, RuntimeSetup wine, Path program) throws Exception {
+        String[][] variants = {
+            {"as the app runs it", "WINEDEBUG=+seh"},
+            {"PE files mapped", "WINEDEBUG=+seh", "WINE_ANDROID_PRIVATE_PE_COPY=0"},
+            {"PRoot tracing every call", "WINEDEBUG=+seh"},
+        };
+        android.content.SharedPreferences settings = context.getSharedPreferences(ProotProcess.RUNTIME_SETTINGS, Context.MODE_PRIVATE);
+        try (ClientLaunchSetup.Lease lease = ClientLaunchSetup.claim(root)) {
+            Path place = lease.work.resolve("azm-probe");
+            if (!Files.isDirectory(place)) Files.createDirectory(place, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            Files.copy(program, place.resolve("probe.exe"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            for (int index = 0; index < variants.length; index++) {
+                settings.edit().putBoolean(ProotProcess.SECCOMP_ACCELERATION, index != 2).commit();
+                java.util.Map<String, String> environment = new java.util.TreeMap<>(wine.wineEnvironment(new java.util.TreeMap<>(java.util.Map.of(
+                    "WINEPREFIX", "/work/windows-client/prefix", "WINEARCH", "win64", "FEX_X87REDUCEDPRECISION", "1", "FEX_DISABLETELEMETRY", "1",
+                    "WINEDLLOVERRIDES", "winemenubuilder,mshtml,mscoree=;winepulse.drv=", "WINEESYNC", "0", "WINEFSYNC", "0"))));
+                for (int item = 1; item < variants[index].length; item++) { String[] pair = variants[index][item].split("=", 2); environment.put(pair[0], pair[1]); }
+                Path session = Files.createDirectory(root.resolve("probe-session-" + index), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+                long began = System.nanoTime();
+                OwnedProcess process = ProotProcess.start(context, wine.installer(), wine.packagePlan(), lease.work, session,
+                    List.of("/opt/wine/bin/wine", "Z:\\work\\azm-probe\\probe.exe"), environment, List.of(), null);
+                while (process.isAlive() && System.nanoTime() - began < TimeUnit.SECONDS.toNanos(90)) Thread.sleep(200);
+                boolean finished = !process.isAlive();
+                if (!finished) try { process.stop(Duration.ZERO); } catch (IOException forced) { /* It is over either way. */ }
+                say("probe " + variants[index][0] + ": " + (finished ? "exit " + process.exitCode() : "still running after 90 s") + " in "
+                    + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began) + " ms " + text(session.resolve("logs/stdout.log"), StandardCharsets.ISO_8859_1).replace('\n', '|'));
+                String[] lines = text(session.resolve("logs/stderr.log"), StandardCharsets.ISO_8859_1).split("\n");
+                for (int line = 0; line < lines.length; line++)
+                    if (line < 60 || line >= lines.length - 60) say("probe " + index + " " + line + "/" + lines.length + " " + lines[line]);
+            }
+        }
+        settings.edit().remove(ProotProcess.SECCOMP_ACCELERATION).commit();
     }
 
     /** One game session without servers: the same presentation owner and client process a game start uses. */

@@ -8,6 +8,10 @@ on:
       package_run:
         description: Package run to test (default is the newest successful one of this branch)
         default: ''
+      probe:
+        description: Also run the small console probe with Wine's exception trace
+        type: boolean
+        default: false
   push:
     branches: [azerrothmulti]
     paths:
@@ -27,6 +31,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       PACKAGE_RUN: ${{ inputs.package_run }}
+      PROBE: ${{ inputs.probe && '/esteria-qa/input/probe.exe' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -64,7 +69,7 @@ jobs:
           source previous-qa/tools/android_stock_shader/redroid.sh
           work=$(mktemp -d "$RUNNER_TEMP/android-client.XXXXXXXX")
           mkdir -p "$work/input" evidence
-          bash tools/windows_client_standin.sh "$work/input/standin" > evidence/standin.txt
+          bash tools/windows_client_standin.sh "$work/input/standin" "$work/input/probe.exe" > evidence/standin.txt
           cp "$(find "$RUNNER_TEMP/package" -name app-debug.apk)" "$work/input/app.apk"
           cp "$RUNNER_TEMP/observer/observer.jar" "$work/input/"
           # The Wine runtime the app downloads on its first setup; the container has no network.
@@ -81,7 +86,7 @@ jobs:
           docker exec "$redroid_name" cp /esteria-qa/input/app.apk /data/local/tmp/app.apk
           docker exec "$redroid_name" chmod 644 /data/local/tmp/app.apk
           docker exec "$redroid_name" pm install -t --user 0 /data/local/tmp/app.apk | grep -Fx Success
-          python3 tools/android_windows_client/device.py evidence/observer.txt
+          python3 tools/android_windows_client/device.py evidence/observer.txt $PROBE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

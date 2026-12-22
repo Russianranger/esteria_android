@@ -49,7 +49,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out "$RUNNER_TEMP/work"
-          docker run --rm --init --network none --shm-size 512m -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/Stand-in client:/client-folder:ro" \
+          # WINE_ANDROID_PRIVATE_PE_COPY: as the app starts Wine (runtime/runtime-sources.lock.json, wineEnvironment).
+          docker run --rm --init --network none --shm-size 512m -e WINE_ANDROID_PRIVATE_PE_COPY=1 -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/Stand-in client:/client-folder:ro" \
             -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/layers:/layers:ro" -v "$RUNNER_TEMP/addons:/addons:ro" -v "$PWD/out:/out" azm-wine \
             /usr/bin/python3 -B /app/tools/windows_client_drive.py standin --client /client-folder --work /work/windows-client --layers /layers \
             --addons /addons --output /out | tee out/standin.log
