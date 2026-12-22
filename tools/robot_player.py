@@ -242,8 +242,9 @@ def leave(world: World) -> None:
     world.wait(SMSG_LOGOUT_COMPLETE, timeout=40)
 
 
-def play(intent: dict, name: str, *, create: bool, creatures=(68, 1423), walk: bool = True, race: int = 1, character_class: int = 1) -> dict:
-    """One complete visit; returns what the server said and where the character stood."""
+def play(intent: dict, name: str, *, create: bool, creatures=(68, 1423), walk: bool = True, race: int = 1, character_class: int = 1, stay: float = 0) -> dict:
+    """One complete visit; returns what the server said and where the character stood. A server that throws the
+    player out while it stays ends the visit with an error."""
     with socket.create_connection(('127.0.0.1', 3724), timeout=30) as logon:
         realms, key = auth.login(logon, intent)
     require(any(row['id'] == 1 and row['address'] == '127.0.0.1:8085' for row in realms), 'the realm list has no local realm 1')
@@ -253,6 +254,7 @@ def play(intent: dict, name: str, *, create: bool, creatures=(68, 1423), walk: b
         place = enter(world, guid)
         info = server_info(world)
         named = {str(entry): creature_name(world, entry) for entry in creatures}
+        if stay: world.wait(timeout=stay)
         last = move(world, guid, place) if walk else place
         leave(world)
         objects = world.counts[SMSG_UPDATE_OBJECT] + world.counts[SMSG_COMPRESSED_UPDATE_OBJECT]

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,7 @@ WORLD = Path('/esteria-world')
 HELPERS = ROOT / 'runtime'
 PYTHON = ['/usr/bin/python3', '-B', '-s', '-E']
 NAME = 'Robotest'
+WARDEN_PATIENCE = 20
 
 
 def say(**fields):
@@ -68,6 +70,11 @@ class Release:
 class Device:
     def __init__(self, recipe: str, version: str, arguments):
         self.recipe = recipes.Recipe.load(Path(recipe)) if recipe.endswith('.json') else recipes.repository_recipe(recipe)
+        # A server that asks a client to prove itself (Warden) waits ten minutes for the answer; in this test WARDEN_PATIENCE
+        # seconds, so that the first visit shows whether the app's servers let a client without an answer stay.
+        document = copy.deepcopy(self.recipe.document); document['configuration'].setdefault('environment', {}).setdefault(
+            'AC_WARDEN_CLIENT_RESPONSE_DELAY', str(WARDEN_PATIENCE))
+        self.recipe = recipes.Recipe(document)
         self.version, self.arguments = version, arguments
         self.release, self.report = None, dict(recipe=self.recipe.id, releases=[])
         for folder in ('mysql-sessions', 'setup-results', 'state'):
@@ -135,7 +142,7 @@ class Device:
         with self.mysql():
             return add_stand_ins(self.query)
 
-    def visit(self, *, create: bool, minimum_level: int = 1) -> dict:
+    def visit(self, *, create: bool, stay: float = 0) -> dict:
         """One game session: database, servers, the player, and everything stopped as the app stops it."""
         generation = (WORLD / 'current').resolve(); link('/esteria-data', generation)
         with self.mysql():
@@ -153,7 +160,7 @@ class Device:
                 require(ready is not None, 'the servers stopped before they were ready')
                 say(servers='ready', seconds=ready, phases=phases)
                 intent = json.loads((STATE / 'accounts/local-player.json').read_text())
-                played = robot.play(intent, NAME, create=create, race=self.arguments.race, character_class=self.arguments.character_class)
+                played = robot.play(intent, NAME, create=create, race=self.arguments.race, character_class=self.arguments.character_class, stay=stay)
                 memory = server_memory()
             finally:
                 with contextlib.suppress(BrokenPipeError):
@@ -316,7 +323,7 @@ def main() -> int:
             for number in range(2 if index == 0 else 1):
                 if number:
                     row['endedWhileStarting'] = device.ended_while_starting(); say(step='ended-while-starting', result=row['endedWhileStarting'])
-                visit = device.visit(create=stood is None)
+                visit = device.visit(create=stood is None, stay=WARDEN_PATIENCE + 20 if stood is None else 0)
                 row['visits'].append(visit)
                 if stood is not None:
                     same_place(stood, visit['play']['entered'], 'after the restart' if len(row['visits']) > 1 else 'after the update')
