@@ -19,7 +19,6 @@ import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -37,31 +36,33 @@ public final class WindowsClientOnAndroid {
 
     public static void main(String[] args) throws Exception {
         if (Looper.myLooper() == null) Looper.prepareMainLooper();
-        Class<?> thread = Class.forName("android.app.ActivityThread");
-        Context system = (Context) thread.getMethod("getSystemContext").invoke(thread.getMethod("systemMain").invoke(null));
+        Class<?> thread = Class.forName("android.app.ActivityThread"), loaded = Class.forName("android.app.LoadedApk"), implementation = Class.forName("android.app.ContextImpl");
+        Object main = thread.getMethod("systemMain").invoke(null);
+        Context system = (Context) thread.getMethod("getSystemContext").invoke(main);
         Context installed = system.createPackageContext(io.github.russianranger.esteria.BuildConfig.APPLICATION_ID, 0);
         require(installed.getApplicationInfo().uid == android.os.Process.myUid(), "installed UID required");
-        // System services ask the context for its package: the installed app's, as in the app's own process.
-        Context context = new ContextWrapper(installed) {
-            @Override public Context getApplicationContext() { return this; }
-            @Override public String getOpPackageName() { return getPackageName(); }
-        };
-        java.lang.reflect.Method outer = installed.getClass().getDeclaredMethod("setOuterContext", Context.class);
-        outer.setAccessible(true); outer.invoke(installed, context);
+        // System services check the caller's package: a context of the app's own, as its process has, not one made from the system's.
+        java.lang.reflect.Field information = implementation.getDeclaredField("mPackageInfo"); information.setAccessible(true);
+        java.lang.reflect.Method create = implementation.getDeclaredMethod("createAppContext", thread, loaded); create.setAccessible(true);
+        Context own = (Context) create.invoke(null, main, information.get(installed));
+        require(io.github.russianranger.esteria.BuildConfig.APPLICATION_ID.equals(own.getOpPackageName()), "own package context required");
+        Context context = new ContextWrapper(own) { @Override public Context getApplicationContext() { return this; } };
         System.load(installed.getApplicationInfo().nativeLibraryDir + "/libesteria_process.so");
-        FutureTask<Void> task = new FutureTask<>(() -> { run(context, Paths.get(args[0])); return null; });
-        new Thread(task, "windows-client-observer").start();
-        try { task.get(); }
-        catch (Exception failure) {
-            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-                System.out.println("AZM_ERROR " + cause);
-                for (StackTraceElement frame : cause.getStackTrace())
-                    if (frame.getClassName().startsWith("io.github.russianranger.esteria.")) System.out.println("AZM_FRAME " + frame);
+        // The main thread keeps its message loop, as in the app; the work runs beside it.
+        new Thread(() -> {
+            try { run(context, Paths.get(args[0])); }
+            catch (Throwable failure) {
+                for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                    System.out.println("AZM_ERROR " + cause);
+                    for (StackTraceElement frame : cause.getStackTrace())
+                        if (frame.getClassName().startsWith("io.github.russianranger.esteria.")) System.out.println("AZM_FRAME " + frame);
+                }
+                System.out.flush(); System.exit(1);
             }
-            System.exit(1);
-        }
-        System.out.println("AZM_RESULT windows-client success");
-        System.exit(0);
+            System.out.println("AZM_RESULT windows-client success"); System.out.flush();
+            System.exit(0);
+        }, "windows-client-observer").start();
+        Looper.loop();
     }
 
     private static void run(Context context, Path folder) throws Exception {
