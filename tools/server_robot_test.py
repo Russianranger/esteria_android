@@ -175,10 +175,12 @@ class Device:
                 code = servers.wait(timeout=90)
             stopped = {event['server']: event['exitCode'] for event in rest if event['event'] == 'stopped'}
             say(servers='stopped', exitCode=code, programs=stopped)
-            require(code == 0 and stopped == {'authserver': 0, 'worldserver': 0}, f'the servers did not stop cleanly: {code} {stopped}')
+            # The helper answers for the save: 0 also when worldserver crashed after its last database was closed.
+            require(code == 0 and stopped.get('authserver') == 0 and 'worldserver' in stopped, f'the servers did not stop cleanly: {code} {stopped}')
             row = self.character_row()
         require(row['online'] == 0, 'the character was not saved as logged out')
-        return dict(readySeconds=ready, play=played, saved=row, memoryMiB=memory, undoCopyRemoved='undo-copy-removed' in phases)
+        return dict(readySeconds=ready, play=played, saved=row, memoryMiB=memory, undoCopyRemoved='undo-copy-removed' in phases,
+                    worldserverExit=stopped['worldserver'])
 
     def serve(self, shared: Path, seconds: float) -> dict:
         """Hold the servers open for a real client; say what the database knows about its session, over and over."""

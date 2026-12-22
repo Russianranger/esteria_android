@@ -13,13 +13,26 @@
   "world": {"dbc": ["folder", "client"], "terrain": ["folder", "client"]},
   "database": {"collation": "utf8mb4_unicode_ci"},
   "configuration": {
+    "worldserver.conf": {
+      "MapUpdate.Threads": "2",
+      "MapUpdateInterval": "50",
+      "NpcBot.WanderingBots.Continents.Count": "300"
+    },
     "modules/mod_ale.conf": {
       "ALE.Enabled": "true",
       "ALE.ScriptPath": "\"{content}/lua_scripts\""
+    },
+    "modules/mod_auctionator.conf": {
+      "Auctionator.AllianceSeller.MaxAuctions": "1500",
+      "Auctionator.AllianceSeller.CycleMinutes": "5",
+      "Auctionator.HordeSeller.MaxAuctions": "1500",
+      "Auctionator.HordeSeller.CycleMinutes": "5",
+      "Auctionator.NeutralSeller.MaxAuctions": "2000",
+      "Auctionator.NeutralSeller.CycleMinutes": "5"
     }
   },
   "notes": [
     "The database seed brings its own accounts (ADMIN, AHBOT, BILLY, BILLY2) and characters; the app adds one account of its own and leaves these alone, because server functions use them.",
-    "NPC bots and the auction house are set for a desktop server; the app starts them lower and Server settings raises them."
+    "The server is set for a desktop computer (3,000 wandering NPC bots, 38,000 auctions, 4 map threads). The app starts it with 300 bots, 5,000 auctions and 2 map threads; Server settings raises them."
   ]
 }

@@ -461,7 +461,8 @@ public final class GameSession {
                         throw retained("World/auth shutdown needs a fresh close budget; live services and database retained",error);
                     // The servers save and stop on request; the owner forces them only after the budget.
                     try{esteriaServer.stop(permit.remaining());}catch(IOException issue){error=add(error,issue);recovery=true;}
-                    if(!esteriaServer.isAlive()&&esteriaServer.wasForced()){recovery=true;error=add(error,new IOException("Esteria servers did not stop on request and were terminated"));}
+                    if(!esteriaServer.isAlive()&&esteriaServer.wasForced()){recovery=true;error=add(error,new IOException("The servers did not stop on request and were terminated"));}
+                    else if(!esteriaServer.isAlive()&&!esteriaServer.saved()){recovery=true;error=add(error,new IOException("The world server ended before it had saved everything; the last minutes of play may be missing"));}
                 }
                 if(esteriaServer!=null&&esteriaServer.isAlive())throw retained("Local server cleanup remains active",error);
                 if(database!=null&&database.isAlive()&&permit.remaining().compareTo(Duration.ofSeconds(5))<0)

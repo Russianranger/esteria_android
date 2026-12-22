@@ -499,6 +499,10 @@ public final class EsteriaServer {
                 case "restore": return "Restoring";
                 case "update": return "Updating the database for the new server version";
                 case "dbimport": return "Applying the server's database updates";
+                case "dbimport-again": return "Applying the updates that had to wait for others";
+                case "updates-out-of-order": return "Applied after the others, because they needed what later ones bring";
+                case "update-left-out": return "Left out, because it does not fit this server's own data";
+                case "sql-corrections": return "Corrections to the server's database files";
                 case "restarting-interrupted-import": return "The first import was interrupted; starting it over";
                 case "realm-and-account": return "Checking the realm and your account";
                 case "content": return "Unpacking the server's database files and scripts";
@@ -514,6 +518,8 @@ public final class EsteriaServer {
         public void stop(Duration timeout) throws IOException { process.stop(timeout); }
         /** True when the servers had to be terminated instead of stopping on request. */
         public boolean wasForced() { return process.wasForced(); }
+        /** After a stop: false when the servers had been ready and the helper did not see worldserver save everything (it then ends with another code than 0). */
+        public boolean saved() { return !ready || !process.isAlive() && process.exitCode() == 0; }
     }
 
     public static Session startServers(Context context, Path root, ServerRuntimeSetup runtime, ServerPackage server,

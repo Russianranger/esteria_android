@@ -426,14 +426,14 @@ def error_lines(log: Path, limit: int = 1500) -> str:
     return text[-limit:]
 
 
-def sql_source(selection, run: Path) -> Path:
+def sql_source(selection, run: Path, *, view: bool = False) -> Path:
     """The folder dbimport reads: the server's content, or a view of its SQL with the recipe's corrections.
 
     The view is folders of links to the content's own files. A file that names one of the recipe's database
     aliases is written out with the app's name in its place (always the same bytes, because the updater
     remembers each file by its hash), and a file the recipe skips is not there."""
     recipe = selection.recipe
-    if not recipe.aliases and not recipe.skip:
+    if not recipe.aliases and not recipe.skip and not view:
         return CONTENT
     view, rewritten, skipped = run / 'source', [], []
     names = {name.encode(): target.encode() for name, target in recipe.aliases.items()}
@@ -456,44 +456,165 @@ def sql_source(selection, run: Path) -> Path:
                     rewritten.append(name)
                 else:
                     (view / name).symlink_to(source)
-    emit(event='phase', phase='sql-corrections', detail=f'{len(rewritten)} files name another database, {len(skipped)} left out',
-         rewritten=rewritten[:32], skipped=skipped[:32])
+    if rewritten or skipped:
+        emit(event='phase', phase='sql-corrections', detail=f'{len(rewritten)} files name another database, {len(skipped)} left out',
+             rewritten=rewritten[:32], skipped=skipped[:32])
     return view
 
 
-def run_dbimport(state: Path, password: str, timeout: float, selection) -> dict:
-    """AzerothCore's own updater over the profile's three databases, from the mounted content."""
+# MySQL's words for "that is not there": a column, a key's column, a table, a routine. Another file may bring it.
+MISSING_OBJECT = frozenset({'1054', '1072', '1146', '1305'})
+MAX_PASSES = 8
+
+
+def statements(text: str) -> list[str]:
+    """The SQL statements of a file, comments removed; enough of a splitter to see what each begins with."""
+    found, current, delimiter = [], [], ';'
+    token = re.compile(r"""(?P<comment>(?:--(?=\s|$)|\#)[^\n]*|/\*(?!!).*?\*/)|(?P<quoted>'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`[^`]*`)|"""
+                       r"""(?P<delimiter>^[ \t]*DELIMITER[ \t]+(?P<word>\S+)[^\n]*$)""", re.S | re.M | re.I)
+    position = 0
+
+    def add(plain: str) -> None:
+        *whole, rest = plain.split(delimiter)
+        for part in whole:
+            found.append(''.join(current) + part); current.clear()
+        current.append(rest)
+    for match in token.finditer(text):
+        add(text[position:match.start()]); position = match.end()
+        if match['quoted']: current.append(match['quoted'])
+        elif match['delimiter']: delimiter = match['word']
+        else: current.append(' ')
+    add(text[position:]); found.append(''.join(current))
+    return [' '.join(part.split()) for part in found if part.strip()]
+
+
+def repeatable(text: str) -> bool:
+    """Whether running these statements a second time leaves what the first run left.
+
+    A failed update has run up to its failing statement, for good: the updater uses no transaction. It may
+    only be run again when everything before that clears or replaces what it writes."""
+    cleared = set()
+    for statement in statements(text):
+        head = statement[:400]
+        if re.match(r'(SET|USE|SELECT|SHOW|DO|LOCK|UNLOCK|START|BEGIN|COMMIT)\b', head, re.I):
+            continue
+        name = re.match(r'(?:TRUNCATE(?: TABLE)?|DELETE(?: IGNORE)? FROM|DROP (?:TEMPORARY )?(?:TABLE|VIEW|PROCEDURE|FUNCTION|TRIGGER) IF EXISTS) `?(\w+)', head, re.I)
+        if name:
+            cleared.add(name[1].lower()); continue
+        if re.match(r'(REPLACE|INSERT IGNORE|CREATE (TEMPORARY )?TABLE IF NOT EXISTS)\b', head, re.I):
+            continue
+        name = re.match(r'(?:INSERT INTO|CREATE (?:DEFINER ?= ?\S+ )?(?:TEMPORARY )?(?:TABLE|VIEW|PROCEDURE|FUNCTION|TRIGGER)) `?(\w+)', head, re.I)
+        if name and (name[1].lower() in cleared or re.search(r'\bON DUPLICATE KEY UPDATE\b', statement, re.I)):
+            continue
+        # An assignment of plain values; "x = x + 1" and joins are not.
+        if re.match(r'UPDATE `?\w+`?(?: AS)?(?: `?\w+`?)? SET ', head, re.I) and \
+                not re.search(r"=\s*[`\w.]*[A-Za-z_`][\w`.]*\s*[-+*/|&]", statement.split(' WHERE ')[0], re.I):
+            continue
+        return False
+    return True
+
+
+def failed_updates(log: Path, source: Path) -> list[dict]:
+    """The files dbimport could not apply, in order: where each lies, its database, and MySQL's error."""
+    text = re.sub(r'\x1b\[[0-9;]*m', '', tail(log, 8 << 20))
+    # The mysql client writes its error straight to the log, in the middle of the updater's buffered text.
+    pattern = re.compile(r"ERROR (\d+)(?: \(\w+\))?(?: at line (\d+))?(?: in file: '[^']*')?: ([^\n]*)\n")
+    errors = pattern.findall(text)
+    rows = []
+    for path, database in re.findall(r"Applying of file '([^'\n]+)' to database '(\w+)' failed", pattern.sub('', text)):
+        path = Path(path)
+        require(path.is_relative_to(source), 'the updater failed on a file outside the server\'s content')
+        rows.append(dict(file=path.relative_to(source).as_posix(), database=database, code='', line=0, error=''))
+    if len(errors) == len(rows):
+        for row, (code, line, message) in zip(rows, errors):
+            row.update(code=code, line=int(line or 0), error=message[:300])
+    return rows
+
+
+def may_run_again(row: dict, source: Path) -> bool:
+    """An update that may find what it misses once the others are in, and does no harm by starting over."""
+    if row['file'].startswith('data/sql/base/') or not row['line']:
+        return False
+    if row['code'] not in MISSING_OBJECT and not row['file'].startswith('modules/'):
+        return False
+    lines = (source / row['file']).read_text(encoding='utf-8', errors='replace').split('\n')
+    # MySQL names the line the failed statement begins on; another one before it there would go unseen.
+    return row['line'] <= len(lines) and not re.search(r';\s*[^\s#-]', lines[row['line'] - 1]) and repeatable('\n'.join(lines[:row['line'] - 1]))
+
+
+def may_be_left_out(row: dict) -> bool:
+    """World content of a module: the server runs without it. Characters, accounts and the core never go without."""
+    return row['file'].startswith('modules/') and row['database'] == 'acore_world'
+
+
+def run_dbimport(state: Path, socket_path: Path | None, password: str, timeout: float, selection) -> dict:
+    """AzerothCore's own updater over the profile's three databases, from the mounted content.
+
+    It runs in its dry-run mode, which applies everything, carries on past a file that fails and reports the
+    failures at the end. Such a file often only came too early (it uses a table a later one creates), so the
+    failed ones run again once the others are in. A module's world content that still fails is left out and
+    recorded; anything else that fails ends the step, and the caller undoes it."""
     run = state / ('run/dbimport-' + uuid.uuid4().hex[:12])
     run.mkdir(mode=0o700, parents=True)
     logs = state / 'logs/servers'; logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source = sql_source(selection, run)
     settings = common_settings(state, logs, password) | {
-        'SourceDirectory': quoted(sql_source(selection, run)),
         'WorldDatabaseInfo': database_info(password, 'acore_world'),
         'CharacterDatabaseInfo': database_info(password, 'acore_characters'),
         'TempDir': quoted(run), 'Updates.EnableDatabases': 7, 'Updates.AutoSetup': 1, 'Updates.Redundancy': 1,
         'Updates.AllowRehash': 1, 'Updates.ArchivedRedundancy': 0, 'Updates.AllowedModules': '"all"',
-        'Updates.CleanDeadRefMaxCount': 3, 'Database.Reconnect.Attempts': 5}
+        'Updates.CleanDeadRefMaxCount': 3, 'Updates.ExceptionShutdownDelay': 0, 'Database.Reconnect.Attempts': 5}
     for label in ('Login', 'World', 'Character'):
         settings[label + 'Database.WorkerThreads'] = settings[label + 'Database.SynchThreads'] = 1
-    configuration = run / 'dbimport.conf'
-    write_private(configuration, overlay((PROGRAMS / 'etc/dbimport.conf.dist').read_text(), settings))
-    log = run / 'dbimport.log'
+    configuration, template = run / 'dbimport.conf', (PROGRAMS / 'etc/dbimport.conf.dist').read_text()
     environment = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'AC_DISABLE_INTERACTIVE': '1',
                    'MYSQL_TEST_LOGIN_FILE': os.devnull}
-    emit(event='phase', phase='dbimport')
-    started = time.monotonic()
-    code = run_logged([str(PROGRAMS / 'bin/dbimport'), '--config', str(configuration)], log, cwd=run, env=environment,
-                      timeout=timeout)
-    if code != 0:
-        # The last complete log stays for the support bundle; the run folder holds the credentials and goes.
-        with contextlib.suppress(OSError):
-            write_private(logs / 'dbimport-failed.log', tail(log, 1 << 20))
-        reason = error_lines(log)
+    started, digests, again, left_out, late, mode = time.monotonic(), hashlib.sha256(), None, [], set(), ['--dry-run']
+    try:
+        for number in range(MAX_PASSES):
+            write_private(configuration, overlay(template, settings | {'SourceDirectory': quoted(source)}))
+            log = run / f'dbimport-{number}.log'
+            emit(event='phase', phase='dbimport' if again is None else 'dbimport-again', detail='' if again is None else f'{len(again)} updates')
+            code = run_logged([str(PROGRAMS / 'bin/dbimport'), *mode, '--config', str(configuration)], log, cwd=run, env=environment,
+                              timeout=max(1, timeout - (time.monotonic() - started)))
+            digests.update(log.read_bytes())
+            if code != 0 and mode and re.search(r"unrecogni[sz]ed option", tail(log)):
+                mode = []  # an updater from before that mode: it stops at the first failure
+                continue
+            failures = failed_updates(log, source)
+            if code == 0 and not failures:
+                break
+            names = {row['file'] for row in failures}
+            require(all(re.fullmatch(r"[^'\\]+", name) for name in names), 'an update has a name the app cannot handle')
+            stopped = [row for row in failures if not may_be_left_out(row) and (names == again or not may_run_again(row, source))]
+            if stopped or not failures or number == MAX_PASSES - 1:
+                # The last complete log stays for the support bundle; the run folder holds the credentials and goes.
+                with contextlib.suppress(OSError):
+                    write_private(logs / 'dbimport-failed.log', tail(log, 1 << 20))
+                reason = '; '.join(f"{row['file']} line {row['line']}: {row['error']}" for row in stopped[:3]) or error_lines(log)
+                raise Failure(f"the server's database updater failed (exit {code}): {reason}")
+            # The updater notes a failed file as applied in this mode; it is not.
+            with connected(state, socket_path) as (connection, _, _):
+                for row in failures:
+                    connection.query(f"DELETE FROM `{row['database']}`.`updates` WHERE name='{PurePosixPath(row['file']).name}'")
+            late |= names
+            gone = failures if names == again else [row for row in failures if not may_run_again(row, source)]
+            left_out += [{key: row[key] for key in ('file', 'line', 'error')} for row in gone]
+            for row in gone:
+                emit(event='phase', phase='update-left-out', detail=f"{row['file']} (line {row['line']}: {row['error']})")
+            if gone and source == CONTENT:
+                source = sql_source(selection, run, view=True)
+            for row in gone:
+                (source / row['file']).unlink()
+            again = names - {row['file'] for row in gone}
+            if not again:
+                break
+    finally:
         shutil.rmtree(run, ignore_errors=True)
-        raise Failure(f"the server's database updater failed (exit {code}): {reason}")
-    row = identity(log)
-    shutil.rmtree(run, ignore_errors=True)
-    return dict(seconds=round(time.monotonic() - started, 1), logSha256=row['sha256'])
+    late = sorted(late - {row['file'] for row in left_out})
+    if late:
+        emit(event='phase', phase='updates-out-of-order', detail=', '.join(late)[:1000])
+    return dict(seconds=round(time.monotonic() - started, 1), logSha256=digests.hexdigest(), late=late[:64], leftOut=left_out[:64])
 
 
 def database_counts(connection) -> tuple[dict, dict]:
@@ -548,6 +669,7 @@ def record_database(state: Path, selection, receipt: dict, connection, imported:
                   sqlPolicy='azerothcore-dbimport-all-updates', programs=identity(PROGRAMS / 'bin/dbimport'),
                   contentInventory=identity(inventory) if inventory.is_file() else None,
                   dbimportSeconds=imported['seconds'], dbimportLogSha256=imported['logSha256'], history=history[-32:],
+                  updatesOutOfOrder=imported['late'], updatesLeftOut=imported['leftOut'],
                   backup=backup_id, gameplayQualified=False)
     atomic_json(state / DATABASE_RECEIPT, result)
     return result
@@ -576,7 +698,7 @@ def setup_database(state: Path, socket_path: Path | None, version: str, timeout:
     with connected(state, socket_path) as (connection, options, password):
         saved = make_backup(state, connection, options, socket_path, receipt, reason='before-update', recipe=selection.recipe.id,
                             revision=previous['serverRevision'], version=version)
-    imported = run_dbimport(state, password, timeout, selection)
+    imported = run_dbimport(state, socket_path, password, timeout, selection)
     emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
     advance_account(state, receipt, previous['serverRevision'], revision)
     history = list(previous.get('history', [])) + [{'from': previous['serverRevision'], 'to': revision, 'at': int(time.time()), 'backup': saved['id'],
@@ -601,7 +723,7 @@ def first_setup(state: Path, socket_path: Path | None, version: str, timeout: fl
             for name in SQL_DATABASES:
                 connection.query(f'ALTER DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE {selection.recipe.collation}')
             atomic_json(marker, dict(formatVersion=1, phase='importing', serverRevision=selection.revision, startedAt=int(time.time())))
-    imported = run_dbimport(state, password, timeout, selection)
+    imported = run_dbimport(state, socket_path, password, timeout, selection)
     if marker.is_file():
         atomic_json(marker, dict(formatVersion=1, phase='imported', serverRevision=selection.revision))
     emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
@@ -658,7 +780,7 @@ def restore_backup(state: Path, socket_path: Path | None, version: str, timeout:
         atomic_json(state / backup.JOURNAL, document | dict(serverRevision=revision, mysqlUuid=receipt['uuid'], mysqlVersion=receipt['version']))
     else:
         (state / backup.JOURNAL).unlink(missing_ok=True)
-    imported = run_dbimport(state, password, timeout, selection)
+    imported = run_dbimport(state, socket_path, password, timeout, selection)
     emit(event='phase', phase='realm-and-account', importSeconds=imported['seconds'])
     with connected(state, socket_path) as (connection, _, _):
         result = record_database(state, selection, receipt, connection, imported, history=list(prepared.get('history', [])), backup_id=saved['id'])
@@ -991,6 +1113,8 @@ def listening(port: int) -> bool:
 class Server:
     def __init__(self, name: str, state: Path, environment: dict):
         self.name = name
+        self.started = time.time()
+        self.saved_log = state / 'logs/servers/Server.log'
         self.log = state / 'logs/servers' / f'{name}.console.log'
         self.output = self.log.open('ab')
         os.chmod(self.log, 0o600)
@@ -1010,6 +1134,16 @@ class Server:
             if code < 0:
                 return 'crashed: ' + signal.Signals(-code).name
         return f'exit code {code}'
+
+    def saved(self, code: int | None) -> bool:
+        """Whether everything was saved: a clean exit, or an end after worldserver had closed the characters
+        database, its last step. Some servers crash after that, while they tidy up their own memory."""
+        if code == 0 or self.name != 'worldserver':
+            return True
+        with contextlib.suppress(OSError):
+            return self.saved_log.stat().st_mtime >= self.started - 2 and \
+                "All connections on DatabasePool 'acore_characters' closed" in tail(self.saved_log)
+        return False
 
     def stop(self, timeout: float) -> int | None:
         if self.alive():
@@ -1052,6 +1186,7 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
          refused=refused[:world_settings.MAX_REPORTED])
     servers = []
     selector = selectors.DefaultSelector(); selector.register(sys.stdin, selectors.EVENT_READ)
+    outcome, unsaved = 1, []
     try:
         for name, port in (('authserver', AUTH_PORT), ('worldserver', WORLD_PORT)):
             emit(event='phase', phase=name + '-starting')
@@ -1065,7 +1200,8 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
                     line = sys.stdin.readline()
                     if not line or line.strip() == 'shutdown':
                         emit(event='stopping', reason='requested-during-startup')
-                        return 3
+                        outcome = 3
+                        return outcome
         # The servers run on this database, so the copy from before its last update is no longer needed.
         if backup.guard_discard(state):
             emit(event='phase', phase='undo-copy-removed')
@@ -1079,14 +1215,22 @@ def run_servers(state: Path, data: Path, timeout: float, selection, world_genera
         else:
             failed = [server.name for server in servers if not server.alive()]
             emit(event='failed', reason='server-exited', servers=failed)
-            return 4
-        return 0
+            outcome = 4
+            return outcome
+        outcome = 0
     finally:
         # The app allows a supervised process 30 seconds to stop before it is forced.
         for server in reversed(servers):
             code = server.stop(20 if server.name == 'worldserver' else 4)
-            emit(event='stopped', server=server.name, exitCode=code)
+            saved = server.saved(code)
+            emit(event='stopped', server=server.name, exitCode=code, saved=saved)
+            if not saved:
+                unsaved.append(server.name)
         selector.close()
+    if unsaved:
+        emit(event='failed', reason='stopped-without-saving', servers=unsaved)
+        return 5
+    return outcome
 
 
 def guard_command(state: Path, action: str, operation: str | None, target: str | None) -> dict:

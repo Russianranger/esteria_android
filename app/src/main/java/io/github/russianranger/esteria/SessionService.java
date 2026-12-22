@@ -1406,7 +1406,8 @@ public final class SessionService extends Service {
         log("Server database ready recipe="+server.recipe().id+" "+databaseFacts(database.result));
         EsteriaServer.configure(this,root,runtime,server,java.util.Collections.emptyMap(),this::preparationProgress,cancelled::get);
         Path world=EsteriaServer.currentWorld(root);
-        String prepared=label+" server prepared: programs, content, database ("+database.result.optJSONObject("appliedUpdates")+" updates) and configuration."+moved;
+        String prepared=label+" server prepared: programs, content, database ("+database.result.optJSONObject("appliedUpdates")+" updates) and configuration."
+            +leftOut(database.result)+moved;
         // The client side too, once this profile has a client: its runtime, translator and shaders, fully checked.
         String client="";
         if(!ownClientPackaged()) client="";
@@ -1427,7 +1428,20 @@ public final class SessionService extends Service {
     /** What a database record may say in the log: counts and revisions, never the account. */
     private static String databaseFacts(JSONObject record) {
         return "revision="+record.optString("serverRevision")+" updates="+record.optJSONObject("appliedUpdates")+" account="+record.optString("account")
-            +" realm="+record.optString("realm")+" importSeconds="+record.optDouble("dbimportSeconds",0)+" operation="+record.optString("operation","prepared");
+            +" realm="+record.optString("realm")+" importSeconds="+record.optDouble("dbimportSeconds",0)+" operation="+record.optString("operation","prepared")
+            +" outOfOrder="+record.optJSONArray("updatesOutOfOrder")+" leftOut="+record.optJSONArray("updatesLeftOut");
+    }
+    /** One sentence when some of the server's optional content did not fit its own database; "" otherwise. */
+    private static String leftOut(JSONObject record) {
+        org.json.JSONArray files=record.optJSONArray("updatesLeftOut");
+        if(files==null||files.length()==0)return "";
+        java.util.TreeSet<String> modules=new java.util.TreeSet<>();
+        for(int index=0;index<files.length();index++) {
+            JSONObject row=files.optJSONObject(index);String[] parts=row==null?new String[0]:row.optString("file").split("/");
+            if(parts.length>1)modules.add(parts[1]);
+        }
+        return " "+(files.length()==1?"One database file":files.length()+" database files")+" of "+String.join(", ",modules)
+            +" did not fit the server's own data and "+(files.length()==1?"was":"were")+" left out; the server runs without that content (the log names it).";
     }
     /**
      * The profile's server is another version than its database or world data were prepared for (an app
@@ -1452,7 +1466,8 @@ public final class SessionService extends Service {
             catch(EsteriaServer.Undone undone){rememberEsteriaLogs(undone.session);log("Server update undone: "+undone.getMessage());throw undone;}
             rememberEsteriaLogs(result.logs);
             log("Server update finished "+databaseFacts(result.result)+" backup="+result.result.optString("backup"));
-            done=" The database was updated from "+from.substring(0,Math.min(8,from.length()))+" to "+server.serverRevision().substring(0,8)
+            done=leftOut(result.result);
+            done+=" The database was updated from "+from.substring(0,Math.min(8,from.length()))+" to "+server.serverRevision().substring(0,8)
                 +"; a backup of your characters from before is in Options → Backups.";
         }
         if(EsteriaServer.worldRefreshNeeded(root,server)) {

@@ -174,7 +174,7 @@ class ServerDatabaseTests(unittest.TestCase):
             self.run_helper(helper.setup_database, self.state, None, VERSION, 300, self.selection)
         begun = self.guard('begin', 'update', NEW)
         self.assertEqual(begun['phase'], 'pending')
-        with self.assertRaisesRegex(helper.Failure, "Applying of file 'w2.sql'") as failed:
+        with self.assertRaisesRegex(helper.Failure, "db_world/w2.sql line 1: Table 'acore_world.missing_table' doesn't exist") as failed:
             self.database()
         self.assertNotIn('esteria;', str(failed.exception))
         self.assertIn('w2.sql', (self.state / 'logs/servers/dbimport-failed.log').read_text())
@@ -260,7 +260,7 @@ class ServerDatabaseTests(unittest.TestCase):
     def test_an_interrupted_first_import_starts_over_and_an_interrupted_undo_continues(self):
         good = (self.content / 'data/sql/base/db_world/all.sql').read_text()
         self.write(self.content / 'data/sql/base/db_world/all.sql', good + 'INSERT INTO missing_table VALUES (1);')
-        with self.assertRaisesRegex(helper.Failure, "Applying of file 'all.sql'"):
+        with self.assertRaisesRegex(helper.Failure, "db_world/all.sql line 6: Table 'acore_world.missing_table'"):
             self.database()
         self.assertEqual(json.loads((self.state / 'database-import.json').read_text())['phase'], 'importing')
         self.write(self.content / 'data/sql/base/db_world/all.sql', good)
@@ -290,6 +290,46 @@ class ServerDatabaseTests(unittest.TestCase):
         with self.mysql():
             self.assertEqual(self.rows("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_NAME='another'"), ['0'])
             self.assertEqual(self.rows('SELECT COUNT(*) FROM acore_characters.characters'), ['3'])
+
+    def test_updates_that_came_too_early_wait_and_broken_module_content_is_left_out(self):
+        module = 'modules/mod-one/data/sql/'
+        self.release(OLD, db_world__a1="-- uses what b1 brings\nDELETE FROM creature_template WHERE entry=5;\nINSERT INTO creature_template VALUES (5, 'early');\n"
+                                       "INSERT INTO later_table VALUES (1);",
+                     db_world__b1='CREATE TABLE later_table (id int);')
+        self.write(self.content / module / 'db-world/base/m1.sql', "DELETE FROM later_table WHERE id=2;\nINSERT INTO later_table VALUES (2);\nINSERT INTO creature_template VALUES (1, 'taken');")
+        self.write(self.content / module / 'db-world/base/m2.sql', "ALTER TABLE creature_template COMMENT='half';\nINSERT INTO nowhere VALUES (1);")
+        done = self.database()
+        self.assertEqual(done['updatesOutOfOrder'], ['data/sql/updates/db_world/a1.sql'])
+        self.assertEqual([(row['file'], row['line']) for row in done['updatesLeftOut']], [(module + 'db-world/base/m2.sql', 2), (module + 'db-world/base/m1.sql', 3)])
+        self.assertIn("Duplicate entry '1'", done['updatesLeftOut'][1]['error'])
+        with self.mysql():
+            self.assertEqual(self.rows('SELECT name FROM acore_world.updates ORDER BY name'), ['a1.sql', 'b1.sql', 'base_world'])
+            self.assertEqual(self.rows('SELECT entry, name FROM acore_world.creature_template ORDER BY entry'), ['1\tWaypoint', '5\tearly'])
+            self.assertEqual(self.rows('SELECT id FROM acore_world.later_table ORDER BY id'), ['1', '2'])
+        # A new version tries them again; characters never go without their update.
+        self.write(self.content / module / 'db-world/base/m1.sql', "INSERT INTO creature_template (entry, name) VALUES (8, 'repaired');")
+        self.release(NEW)
+        self.write(self.content / module / 'db-characters/c.sql', 'INSERT INTO nowhere VALUES (1);')
+        self.guard('begin', 'update', NEW)
+        with self.assertRaisesRegex(helper.Failure, 'db-characters/c.sql line 1'):
+            self.database()
+        self.guard('rollback')
+        (self.content / module / 'db-characters/c.sql').unlink()
+        self.guard('begin', 'update', NEW)
+        done = self.database()
+        self.assertEqual([row['file'] for row in done['updatesLeftOut']], [module + 'db-world/base/m2.sql'])
+        with self.mysql():
+            self.assertEqual(self.rows('SELECT name FROM acore_world.creature_template WHERE entry=8'), ['repaired'])
+
+    def test_what_may_run_twice(self):
+        for text in ('', '-- a; comment\nSET @x := 5;', "DELETE FROM `a` WHERE id=1; INSERT INTO `a` VALUES ('x;y', \"it's\");",
+                     'DROP TABLE IF EXISTS t; CREATE TABLE t (id int); INSERT INTO t SELECT 1;', 'REPLACE INTO t VALUES (1);',
+                     'INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a=1;', "UPDATE `t` SET `a` = 3, b='c - d' WHERE x = y + 1;",
+                     'DROP PROCEDURE IF EXISTS p;\nDELIMITER $$\nCREATE PROCEDURE p() BEGIN INSERT INTO z VALUES (1); END $$\nDELIMITER ;\n', 'CREATE TABLE IF NOT EXISTS t (id int);'):
+            self.assertTrue(helper.repeatable(text), text)
+        for text in ('ALTER TABLE t ADD COLUMN a int;', 'INSERT INTO t VALUES (1);', 'CREATE TABLE t (id int);', 'UPDATE t SET a = a * 2;', 'CALL p();',
+                     'DELETE FROM a; INSERT INTO b VALUES (1);', 'UPDATE t JOIN u ON t.a=u.a SET t.b=1;'):
+            self.assertFalse(helper.repeatable(text), text)
 
     def test_a_recipe_corrects_a_servers_sql(self):
         document = json.loads(json.dumps(self.recipe.document))

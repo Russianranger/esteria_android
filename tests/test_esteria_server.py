@@ -1,7 +1,9 @@
+import contextlib
 import hashlib
 import io
 import json
 import os
+import socket
 import struct
 import sys
 import tarfile
@@ -157,6 +159,43 @@ class EsteriaServerHelperTests(unittest.TestCase):
         write(self.programs, 'etc/modules/classless_wildcard.conf.dist', 'ClasslessWildcard.Enable = 1\nClasslessWildcard.MaxSpells = 40\n')
         return state
 
+    def test_a_crash_after_the_save_is_a_stop_and_one_before_it_is_not(self):
+        # Two stand-in servers that listen, then end the way the case says when asked to stop.
+        state = self.configured_state(); (state / 'run').mkdir(exist_ok=True)
+        program = ('#!' + sys.executable + '\nimport os, pathlib, signal, socket, sys, time\n'
+                   'name = pathlib.Path(sys.argv[0]).name; case = pathlib.Path(CASE).read_text(); log = pathlib.Path(LOG)\n'
+                   'if name == "worldserver": log.write_text("Halting process...\\n")\n'
+                   'server = socket.create_server(("127.0.0.1", PORTS[name]))\n'
+                   'def stop(*_):\n'
+                   '    if name == "worldserver" and case != "clean":\n'
+                   '        if case == "saved": log.write_text("Halting process...\\nAll connections on DatabasePool \'acore_characters\' closed.\\n")\n'
+                   '        signal.signal(signal.SIGSEGV, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGSEGV)\n'
+                   '    os._exit(0)\n'
+                   'signal.signal(signal.SIGTERM, stop)\nwhile True: time.sleep(0.1)\n')
+        ports = {}
+        for name in ('authserver', 'worldserver'):
+            with socket.create_server(('127.0.0.1', 0)) as probe: ports[name] = probe.getsockname()[1]
+        logs = state / 'logs/servers'; logs.mkdir(parents=True, exist_ok=True)
+        text = program.replace('CASE', repr(str(self.root / 'case'))).replace('LOG', repr(str(logs / 'Server.log'))).replace('PORTS', repr(ports))
+        for name in ports:
+            path = write(self.programs, 'bin/' + name, text); path.chmod(0o755)
+        for case, code, saved in (('clean', 0, True), ('saved', 0, True), ('lost', 5, False)):
+            (self.root / 'case').write_text(case); events = []
+            requests = io.StringIO('shutdown\n')
+            with contextlib.ExitStack() as stack:
+                for name, value in dict(check_programs=lambda *_: None, database_receipt=lambda _: dict(serverRevision=REVISION), AUTH_PORT=ports['authserver'],
+                                        verify_world=lambda *_: dict(generation='g'), configure=lambda *_: None, WORLD_PORT=ports['worldserver'],
+                                        owner_settings=lambda *_: ({}, [], []), emit=lambda **event: events.append(event)).items():
+                    stack.enter_context(unittest.mock.patch.object(helper, name, value))
+                stack.enter_context(unittest.mock.patch.object(helper.sys, 'stdin', requests))
+                selector = unittest.mock.Mock(); selector.select = lambda timeout: requests.tell() == 0 and any(event['event'] == 'ready' for event in events)
+                stack.enter_context(unittest.mock.patch.object(helper.selectors, 'DefaultSelector', lambda: selector))
+                self.assertEqual(helper.run_servers(state, Path('/esteria-data/data'), 20, self.selection), code, (case, events))
+            stopped = {event['server']: event for event in events if event['event'] == 'stopped'}
+            self.assertEqual((stopped['worldserver']['saved'], stopped['authserver']['saved']), (saved, True))
+            self.assertEqual(stopped['worldserver']['exitCode'], 0 if case == 'clean' else -11)
+            self.assertEqual(events[-1]['event'], 'failed' if case == 'lost' else 'stopped')
+
     def test_module_listeners_stay_on_this_device_and_stale_files_go(self):
         state = self.configured_state()
         write(state, 'config/modules/removed_module.conf', 'Removed.Enable = 1\n')
@@ -182,10 +221,15 @@ class EsteriaServerHelperTests(unittest.TestCase):
         written |= set(helper.module_settings_for(self.selection, 'playerbots.conf.dist', 'AiPlayerbot.Enabled = 1\n', self.root, data, 'ab' * 32))
         for name in ('fta', 'azerothcore'):
             other = recipes.Selection(recipes.repository_recipe(name), REVISION)
-            written |= set(helper.world_settings_for(other, 'ALE.ScriptPath = "x"\nEluna.ScriptPath = "x"\n', self.root, data, logs, 'ab' * 32))
-            for file in other.recipe.settings:
-                self.assertTrue(set(helper.recipe_settings(other, file, state=self.root, data=data, password='ab' * 32)) <= written | {
-                    'ALE.Enabled', 'ALE.ScriptPath'})
+            values = {key: text for file in other.recipe.settings.values() for key, text in file.items()}
+            # A value naming this installation is the app's; a plain one is a starting value the owner may change.
+            self.assertTrue(all(policy.protected(key) for key, text in values.items() if '{' in text))
+            defaults = {key for key in values if not policy.protected(key)}
+            self.assertEqual(defaults, {
+                'MapUpdate.Threads', 'MapUpdateInterval', 'NpcBot.WanderingBots.Continents.Count',
+                *(f'Auctionator.{house}Seller.{key}' for house in ('Alliance', 'Horde', 'Neutral') for key in ('MaxAuctions', 'CycleMinutes'))}
+                if name == 'fta' else set())
+            written |= set(helper.world_settings_for(other, 'ALE.ScriptPath = "x"\nEluna.ScriptPath = "x"\n', self.root, data, logs, 'ab' * 32)) - defaults
         written |= {'ALE.Enabled', 'ALE.ScriptPath'}
         listeners = helper.module_settings_for(self.selection, 'any.conf.dist', 'AzerothPlex.BindAddress = 0.0.0.0\nAzerothPlex.Port = 8086\n'
                                                'Battlemon.Sidecar.Bind = 0.0.0.0\n  LauncherApi.Bind = "127.0.0.1"\n'

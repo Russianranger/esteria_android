@@ -30,9 +30,10 @@
     "AiPlayerbot.RandomBotAccountCount", "AiPlayerbot.AddClassAccountPoolSize", "AiPlayerbot.MaxAddedBots",
     "AiPlayerbot.RandomBotMaps",
     "MapUpdate.Threads", "MinWorldUpdateTime", "MapUpdateInterval", "PreloadAllNonInstancedMapGrids",
-    "SetAllCreaturesWithWaypointMovementActive", "GridUnload"
+    "SetAllCreaturesWithWaypointMovementActive", "GridUnload", "NpcBot.WanderingBots.Continents.Count"
   ],
   "heavyPatterns": [
-    "^Visibility\\.Distance\\."
+    "^Visibility\\.Distance\\.",
+    "^Auctionator\\.[A-Za-z]+Seller\\.(MaxAuctions|CycleMinutes)$"
   ]
 }
