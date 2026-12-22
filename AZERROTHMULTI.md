@@ -541,7 +541,28 @@ Direct3D 9 through DXVK 1.10.3 (`runtime/windows-client/sources.lock.json`) in a
 asks once for each client program, by its SHA-256, and types the password on the login screen when the
 player chooses Log in from the gear.
 
-**Evidence, all on native ARM64 in CI (no Android, no PRoot, no graphics chip):**
+**On Android 13 ARM64 under PRoot, with the installed app's own code** (`azerrothmulti-android.yml`, run
+50970828720 on the signed build's package; no screen, no graphics chip):
+
+| What | Result |
+| --- | --- |
+| Esteria from the APK, public Data.zip | New database 188 s; servers ready in 20 s; played, restarted, updated from an older record behind the undo copy, backed up, restored; the same character in the same place each time |
+| From the Ashes from its stored source and a finished build, data folder outside the app | New database 91 s; servers ready in 20 s; the same steps; every stop saved |
+| A server's own Windows client (32-bit stand-in) | Windows set up in 27 s; two sessions: display, sound, controller mapping, typed login, saved settings, Alt+F4 |
+
+This test exists since v12 and runs before every release. It found faults that no Linux test could, all of
+which would have stopped v12 on the device:
+
+- 32-bit Windows programs crashed at once: FEX counts the processors in `/sys/devices/system/cpu`, which
+  the guest did not have.
+- Every step on the database ended in an error after it had succeeded: it asked for a longer orderly stop
+  than the process rules allow.
+- From the Ashes could not be prepared: its source and content folders were not among the mounts a guest
+  may have. Its data folder was refused for lying outside the app's storage.
+- World data from a server's own folder, or from the client, was refused for `CharVariations.dbc`, which is
+  an empty file in every 3.3.5a client (found by the new-server run 50965418821).
+
+**On native ARM64 Linux in CI (no Android, no PRoot, no graphics chip):**
 
 | What | Run | Result |
 | --- | --- | --- |
@@ -556,8 +577,8 @@ every run). `esteria_server.py run` therefore reports whether everything was sav
 stop that did not save a failed one.
 
 **Not proven:** a real `Wow.exe`. The public client's web server now refuses CI machines. The test for it
-is ready (`azerrothmulti-windows-client.yml`, `play`). On the device: everything above under PRoot, with
-Turnip, and beside the client's memory.
+is ready (`azerrothmulti-windows-client.yml`, `play`). On the device: graphics with Turnip, the client's
+memory beside the server, speed and heat.
 
 **From the Ashes' client (new finding, `c514f1f`).** FTA's players run a patched 32-bit `Wow.exe` with
 `WarcraftXL.dll` and an own `d3d9.dll`; the app runs its own ARM64 client instead. Glider movement,
