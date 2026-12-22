@@ -119,7 +119,7 @@ public final class WindowsClientOnAndroid {
                 display.start(); say("display ready");
                 process = display.startWindowsClient(launch, null, ACCOUNT);
                 Path output = display.diagnosticLogs().get("client.stdout.log");
-                await(process, display, () -> Files.exists(output) && Files.readString(output).contains("windows-client-started"), 180, "the client was not started");
+                await(process, display, () -> Files.exists(output) && text(output, StandardCharsets.UTF_8).contains("windows-client-started"), 180, "the client was not started");
                 say("client started");
                 // The app cannot see the login screen; the player's tap is stood in for by trying until the realm is asked.
                 long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
@@ -137,27 +137,27 @@ public final class WindowsClientOnAndroid {
                 await(null, null, () -> !child.isAlive(), 60, "the client did not close");
                 say("closed exit=" + process.exitCode() + " afterMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - closing) + " " + display.inputApplied());
                 require(process.exitCode() == 0 && !process.wasForced(), "the client did not close normally: " + display.windowsClientFailure());
-            } catch (Exception | AssertionError failure) {
+            } catch (Throwable failure) {
                 for (String name : List.of("client.stdout.log", "client.stderr.log")) {
                     Path log = display.diagnosticLogs().get(name);
-                    if (log != null && Files.exists(log)) { String text = Files.readString(log, StandardCharsets.ISO_8859_1); say(name + ": " + text.substring(Math.max(0, text.length() - 3000)).replace('\n', '|')); }
+                    if (log != null && Files.exists(log)) { String text = text(log, StandardCharsets.ISO_8859_1); say(name + ": " + text.substring(Math.max(0, text.length() - 3000)).replace('\n', '|')); }
                 }
-                throw failure;
-            } finally {
-                if (process != null && process.isAlive()) process.stop(Duration.ZERO);
-                display.close(Duration.ofSeconds(20));
+                try { if (process != null && process.isAlive()) process.stop(Duration.ZERO); } catch (IOException forced) { failure.addSuppressed(forced); }
+                try { display.close(Duration.ofSeconds(20)); } catch (IOException left) { failure.addSuppressed(left); }
+                throw failure instanceof Exception ? (Exception) failure : new IllegalStateException(failure);
             }
+            display.close(Duration.ofSeconds(20));
             Path work = lease.work.resolve("windows-client"), saved = work.resolve("state");
-            String report = Files.readString(saved.resolve("Logs/standin.json")).trim(); say("standin " + report);
+            String report = text(saved.resolve("Logs/standin.json"), StandardCharsets.UTF_8).trim(); say("standin " + report);
             for (String part : List.of("\"pointerBits\": 32", "\"archive\": true", "\"language\": true", "\"library\": true", "\"realm\": \"127.0.0.1\"",
                     "\"account\": \"" + ACCOUNT + "\"", "\"typed\": \"" + PASSWORD.toLowerCase(java.util.Locale.ROOT) + "\"", "\"entered\": true", "\"steps\": 5",
                     "\"written\": 6", "\"resolution\": \"1280x720\"")) require(report.contains(part), "the client saw something else than " + part);
-            String settings = Files.readString(saved.resolve("WTF/Config.wtf"));
+            String settings = text(saved.resolve("WTF/Config.wtf"), StandardCharsets.UTF_8);
             require(settings.split("Sound_MasterVolume", -1).length - 1 == number && settings.contains("SET realmList \"127.0.0.1\""), "the player's settings did not stay");
             require(Files.isRegularFile(saved.resolve("Cache/WDB/creaturecache.wdb")) && Files.isRegularFile(work.resolve("view/StandinExtras.log")), "the client's files are not in the app");
             require(!addOns || Files.isSymbolicLink(work.resolve("view/Interface/AddOns/ConsolePort")), "the app's AddOns are missing");
             Path layer = work.resolve("logs/Wow_d3d9.log");
-            require(Files.readString(layer).contains("DXVK: v1.10.3"), "Direct3D did not go through the app's layer");
+            require(text(layer, StandardCharsets.UTF_8).contains("DXVK: v1.10.3"), "Direct3D did not go through the app's layer");
         }
         say("session " + number + " passed");
     }
@@ -170,6 +170,8 @@ public final class WindowsClientOnAndroid {
         }
         display.input().keySequence(keys, down);
     }
+    /** Files.readString is newer than this Android. */
+    private static String text(Path file, java.nio.charset.Charset charset) throws IOException { return new String(Files.readAllBytes(file), charset); }
     private interface Condition { boolean met() throws Exception; }
     private static void await(OwnedProcess process, ClientPresentationSession display, Condition condition, int seconds, String reason) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
