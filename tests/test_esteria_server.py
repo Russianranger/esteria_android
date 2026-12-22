@@ -357,15 +357,17 @@ class EsteriaServerHelperTests(unittest.TestCase):
         for index in range(60):
             write(folder, f'DBC/Table{index}.dbc', b'WDBC' + bytes(16))
         write(folder, 'DBC/Map.dbc', map_dbc)
+        write(folder, 'DBC/CharVariations.dbc', b'')  # empty in every 3.3.5a client, and so in every server's folder
+        write(folder, 'DBC/component.wow-enUS.txt', b'x')
         write(folder, 'maps/0003238.map', map_header()); write(folder, 'vmaps/000.vmtree', b'VMAP_4.8' + bytes(8))
         write(folder, 'mmaps/0003238.mmtile', mmtile_header())
         store = self.root / 'world'
         receipt = helper.compose_world(store, fta, terrain_dir=folder, dbc='folder', dbc_dir=folder / 'dbc', source_kind='data-folder')
-        self.assertEqual((receipt['terrainFiles'], len(receipt['dbcFiles'])), (3, 61))
+        self.assertEqual((receipt['terrainFiles'], len(receipt['dbcFiles'])), (3, 63))
         self.assertTrue((store / 'current/data/dbc/Map.dbc').is_file())
         helper.verify_world((store / 'current').resolve(), fta)
         again = helper.refresh_world(store, recipes.Selection(fta.recipe, 'd' * 40))
-        self.assertEqual((again['inputs']['dbcSource'], len(again['dbcFiles'])), ('folder', 61))
+        self.assertEqual((again['inputs']['dbcSource'], len(again['dbcFiles'])), ('folder', 63))
         (folder / 'DBC/Table1.dbc').write_bytes(b'nope')
         with self.assertRaisesRegex(helper.Failure, 'not a DBC table'):
             helper.compose_world(self.root / 'other', fta, terrain_dir=folder, dbc='folder', dbc_dir=folder / 'dbc', source_kind='data-folder')

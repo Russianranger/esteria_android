@@ -931,8 +931,10 @@ def copy_dbc(source: Path, data: Path, link: bool = False) -> tuple[dict, dict]:
         require(path.stat().st_size <= 1 << 30 and len(inventory) < 4096, 'the dbc folder exceeds its bounds')
         if name.lower().endswith('.dbc'):
             with path.open('rb') as stream:
-                require(stream.read(4) == b'WDBC', f'{name}: not a DBC table')
-            tables += '/' not in name[4:]
+                head = stream.read(4)
+            # Every 3.3.5a client has an empty CharVariations.dbc, which the extractors copy as it is.
+            require(head in (b'WDBC', b''), f'{name}: not a DBC table')
+            tables += head == b'WDBC' and '/' not in name[4:]
         target = data / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         linked = False
         if link:
