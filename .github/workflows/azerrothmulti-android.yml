@@ -2,13 +2,15 @@ name: AzeRRothMulti on Android
 # The packaged app's own paths on Android 13 ARM64 under PRoot, before a release: the debug APK of a package run is
 # installed in an offline Android container and its classes run what the app does on the device.
 #   client: a server's own Windows client, with the stand-in program (runtime/windows-client-probe).
+#   screens: the app as its owner uses it: every page, a profile set up through the buttons, servers ended while they run,
+#           a never-seen server's source and build, and the support bundle; pictures of it all in the log.
 #   package: builds of the app's own client that come as a ZIP: imported, allowed, chosen per profile, installed and left again.
 #   source: a server the app has never seen, from its source and the plain AzerothCore recipe alone: the kit made here,
 #           the whole build under PRoot, playing on it, a newer version of it, going back and going on.
 #   server: installing a recipe's server, database, world data, both servers with the robot player, a server update
 #           behind its undo copy, a backup and a restore; for the server in the APK and for one built here (From the
 #           Ashes: programs the robot player's workflow built from its pinned kit, content from its stored source).
-# No screen and no graphics chip.
+# No graphics chip, and no real device's speed, heat or memory.
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +20,7 @@ on:
       tests:
         description: Which tests to run
         type: choice
-        options: [all, client, package, server, source]
+        options: [all, screens, client, package, server, source]
         default: all
       probe:
         description: Client test only, also run the small console probe
@@ -33,7 +35,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: azerrothmulti-android-${{ github.ref }}
+  group: azerrothmulti-android-${{ github.ref }}-${{ inputs.tests || 'all' }}
   cancel-in-progress: true
 env:
   DATA_URL: https://github.com/wowgaming/client-data/releases/download/v20.0/Data.zip
@@ -54,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [client, package, esteria, fta, source]
+        test: [screens, client, package, esteria, fta, source]
     env:
       GH_TOKEN: ${{ github.token }}
       PACKAGE_RUN: ${{ inputs.package_run }}
@@ -92,6 +94,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/tools.zip" -d "$ANDROID_HOME/cmdline-tools"; mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
           (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null)
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+          if [ "$TEST" = screens ]; then python3 -m pip install --break-system-packages --quiet pillow; exit 0; fi
           case "$TEST" in client) observer=WindowsClientOnAndroid ;; package) observer=ClientPackageOnAndroid ;; source) observer=SourceServerOnAndroid ;; *) observer=RecipeServerOnAndroid ;; esac
           bash tools/android_app/compile.sh "$RUNNER_TEMP/observer" "$observer" $([ "$TEST" = source ] && echo RecipeServerOnAndroid)
           echo "OBSERVER=$observer" >> "$GITHUB_ENV"
@@ -112,8 +115,13 @@ jobs:
           work=$(mktemp -d "$RUNNER_TEMP/android.XXXXXXXX"); input="$work/input"
           mkdir -p "$input" evidence
           cp "$(find "$RUNNER_TEMP/package" -name app-debug.apk)" "$input/app.apk"; rm -rf "$RUNNER_TEMP/package"
-          cp "$RUNNER_TEMP/observer/observer.jar" "$input/"
+          [ "$TEST" = screens ] || cp "$RUNNER_TEMP/observer/observer.jar" "$input/"
           case "$TEST" in
+          screens)
+            curl -fsSL --retry 3 -o "$input/Data.zip" "$DATA_URL"
+            echo "$DATA_SHA256  $input/Data.zip" | sha256sum -c -
+            curl -fsSL --retry 3 -o "$input/source.zip" "https://github.com/$SOURCE/archive/$FIRST.zip"
+            gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$TOOLCHAIN_ARTIFACT/zip" > "$input/toolchain.zip" ;;
           client)
             bash tools/windows_client_standin.sh "$input/standin" "$input/probe.exe" > evidence/standin.txt
             # The Wine runtime the app downloads on its first setup; the container has no network.
@@ -158,7 +166,8 @@ jobs:
           docker exec "$redroid_name" chmod 644 /data/local/tmp/app.apk
           docker exec "$redroid_name" pm install -t --user 0 /data/local/tmp/app.apk | grep -Fx Success
           docker exec "$redroid_name" rm /data/local/tmp/app.apk
-          python3 tools/android_app/device.py evidence/observer.txt "$OBSERVER" $arguments
+          if [ "$TEST" = screens ]; then python3 tools/android_app/screens.py evidence/screens
+          else python3 tools/android_app/device.py evidence/observer.txt "$OBSERVER" $arguments; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && env.WANTED == 'true'
         with:
