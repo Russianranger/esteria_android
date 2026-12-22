@@ -39,6 +39,12 @@ public final class SupportBundle {
     /** The service combines fixed launcher logs with individually validated owned roles.
      * Keep recent observations before static manifest/submodule inventory when the metadata budget fills. */
     public static void writeSession(OutputStream destination, Map<String,String> facts, Map<String,Path> logs) throws IOException {
+        writeSession(destination,facts,logs,text->text);
+    }
+    /** {@code owners}: takes the owner's own words, profile names, out of the facts and the launcher's log, older lines too. */
+    public static void writeSession(OutputStream destination, Map<String,String> given, Map<String,Path> logs, java.util.function.UnaryOperator<String> owners) throws IOException {
+        Map<String,String> facts = new java.util.LinkedHashMap<>(given);
+        facts.replaceAll((key,value) -> value == null ? "" : owners.apply(value));
         Map<String,String> selected = new java.util.LinkedHashMap<>();
         int bytes = 256; // Header and omitted-field count.
         for (boolean inventory : new boolean[]{false,true}) {
@@ -58,9 +64,12 @@ public final class SupportBundle {
         }
         int omitted = facts.size()-selected.size();
         selected.put("support.omittedFacts",Integer.toString(omitted));
-        write(destination,selected,logs);
+        write(destination,selected,logs,owners);
     }
     public static void write(OutputStream destination, Map<String, String> facts, Map<String, Path> logs) throws IOException {
+        write(destination, facts, logs, text -> text);
+    }
+    private static void write(OutputStream destination, Map<String, String> facts, Map<String, Path> logs, java.util.function.UnaryOperator<String> owners) throws IOException {
         if (facts.size() > MAX_FACTS || logs.size() > MAX_LOG_FILES) throw new IOException("Support bundle entry limit exceeded");
         // All packaged providers, source pins and Android observations exceed 64
         // fields. Bound both their count and total UTF-8 size before opening ZIP.
@@ -98,7 +107,8 @@ public final class SupportBundle {
                 // The missing beginning may contain the credential key. Never export an
                 // unclassifiable partial first line when taking a bounded log tail.
                 if (partialLine) { while (begin < tail.length && tail[begin++] != '\n') { } }
-                entry(zip, "logs/" + log.getKey(), redact(new String(tail, begin, tail.length - begin, StandardCharsets.UTF_8)));
+                String text = redact(new String(tail, begin, tail.length - begin, StandardCharsets.UTF_8));
+                entry(zip, "logs/" + log.getKey(), log.getKey().equals("launcher.log") ? owners.apply(text) : text);
             }
         }
     }

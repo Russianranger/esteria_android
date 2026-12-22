@@ -501,7 +501,17 @@ public final class BuildActivity extends Activity {
                     update();
                 }, on);
         }
-        setText(otherVersion, forProfile() && !all.isEmpty() && all.get(0).forProfile ? "Look for a newer version…" : "Choose the server's source…");
+        setText(otherVersion, !forProfile() || all.isEmpty() || !all.get(0).forProfile ? "Choose the server's source…"
+            : address().isEmpty() ? "Get another version…" : "Look for a newer version…");
+    }
+
+    /** Where the active profile's server comes from on GitHub, or "" when that is not known (an archive imported without its address). */
+    private String address() {
+        ProfileRegistry.Profile named = profile;
+        try {
+            String repository = forProfile() ? named.sourceRepository() : "";
+            return io.github.russianranger.esteria.core.source.GitHubSource.isImported(repository) ? "" : repository;
+        } catch (IOException unknown) { return ""; }
     }
 
     /** The version whose kit was built or chosen last (a running build keeps its page), else the first one. */
@@ -515,11 +525,8 @@ public final class BuildActivity extends Activity {
     /** Another version of the profile's server, or its first source: the sources page looks it up and stores it. */
     private void getVersion() {
         Intent intent = new Intent(this, SourcesActivity.class);
-        ProfileRegistry.Profile named = profile;
-        try {
-            if (forProfile() && !named.sourceRepository().isEmpty() && !io.github.russianranger.esteria.core.source.GitHubSource.isImported(named.sourceRepository()))
-                intent.putExtra(SourcesActivity.REPOSITORY, named.sourceRepository()).putExtra(SourcesActivity.COMMIT, SourcesActivity.NEWEST);
-        } catch (IOException unknown) { /* The page opens without a suggestion. */ }
+        // Without a known address the page opens without a suggestion.
+        if (!address().isEmpty()) intent.putExtra(SourcesActivity.REPOSITORY, address()).putExtra(SourcesActivity.COMMIT, SourcesActivity.NEWEST);
         startActivity(intent);
     }
 

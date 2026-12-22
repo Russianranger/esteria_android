@@ -166,7 +166,8 @@ public final class GitHubSource {
             String url = resolveUrl(repo, ref);
             reading.accept(url);
             String answer = fetch.get(url, SHA_ANSWER, MAX_JSON);
-            if (answer == null) throw new IOException(repo.label() + " has no branch or tag " + ref);
+            if (answer == null) throw new IOException("GitHub shows no " + (refName(ref).equals("HEAD") ? "repository " + repo.label() : "branch or tag " + ref + " in " + repo.label())
+                + ". The address may be mistyped, or the repository is private: then download its ZIP where you are signed in, and import that");
             commit = resolvedCommit(answer);
             resolvedFrom = refName(ref);
         }

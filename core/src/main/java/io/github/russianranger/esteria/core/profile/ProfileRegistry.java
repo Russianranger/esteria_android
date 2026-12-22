@@ -170,7 +170,7 @@ public final class ProfileRegistry {
      * A text as a log or a support bundle may hold it: a profile's name is its owner's own word, so its slot stands in
      * its place. A name that is only its server's label says nothing about the owner and stays.
      */
-    public static String withoutNames(String text, List<Profile> profiles) {
+    public static String withoutNames(String text, Iterable<Profile> profiles) {
         String result = text;
         for (Profile profile : profiles)
             if (result != null && result.contains(profile.name) && !profile.name.equals(profile.template().label))

@@ -24,7 +24,8 @@ final class SourceDownloads {
     private SourceDownloads() { }
 
     /** GitHub answered 404: the file or commit does not exist (for .gitmodules: the source has no submodules). */
-    static final class NotFound extends IOException { NotFound(String url) { super("GitHub has nothing at " + url); } }
+    static final class NotFound extends IOException { NotFound(String url) {
+        super("GitHub shows nothing at " + url + ". The commit may not exist there, or the repository is private: then download its ZIP where you are signed in, and import that"); } }
 
     /** An open answer from an allowed host. The caller reads and disconnects it. */
     static HttpURLConnection open(String url, String accept) throws IOException { return open(url, accept, false); }

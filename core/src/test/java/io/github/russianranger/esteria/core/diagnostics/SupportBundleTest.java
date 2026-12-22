@@ -116,6 +116,18 @@ public final class SupportBundleTest {
             int entries=0;while(zip.getNextEntry()!=null)entries++;
             if(entries!=1+sessionLogs.size())throw new AssertionError("session log roles lost");
         }
+        // The owner's own words leave the facts and the launcher's log, lines of older versions too; a server's log has none.
+        Files.writeString(log,"1 Zaphod now runs a build\n2 token=x\n");
+        ByteArrayOutputStream named=new ByteArrayOutputStream();
+        SupportBundle.writeSession(named,Map.of("status","Zaphod was created"),Map.of("launcher.log",log,"worldserver.log",log),text->text.replace("Zaphod","[p2]"));
+        if(!readMetadata(named).contains("status=[p2] was created\n"))throw new AssertionError("a name in the facts");
+        try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(named.toByteArray()))) {
+            for(ZipEntry entry;(entry=zip.getNextEntry())!=null;) {
+                String text=new String(zip.readAllBytes(),StandardCharsets.UTF_8);
+                if(entry.getName().startsWith("logs/") && !text.equals((entry.getName().equals("logs/launcher.log")?"1 [p2]":"1 Zaphod")+" now runs a build\n2 token=[redacted]\n"))
+                    throw new AssertionError(entry.getName()+": "+text);
+            }
+        }
         System.out.println("SupportBundle: complete provider metadata, UTF-8 bounds, credential redaction and traversal tests passed");
     }
     private static String readMetadata(ByteArrayOutputStream output) throws IOException {

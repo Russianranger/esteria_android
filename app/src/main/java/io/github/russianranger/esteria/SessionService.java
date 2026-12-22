@@ -522,7 +522,7 @@ public final class SessionService extends Service {
         status="Server load: "+(now.automatic()?"automatic, now ":"")+ServerLoad.label(now.level())+" ("+ServerLoad.meaning(now.level())+"). It applies from the next start.";
     }
     private void runOperation(Intent intent)throws Exception {
-        nameHolders=null;
+        namesChanged=true;
         String action=intent.getAction();
         if(!isRuntimeSetup(action)){dispatchOperation(intent);return;}
         runPreparation(action,()->dispatchOperation(intent));
@@ -1316,6 +1316,7 @@ public final class SessionService extends Service {
         requireTemplate(template);
         io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile created=profiles.create(name,template.id,
             io.github.russianranger.esteria.core.profile.ProfileRegistry.defaultClient(template));
+        namesChanged=true;
         log("Profile created slot="+created.slot+" template="+created.family);
         status=created.name+" was created from the "+template.label+" template. Switch to it to set it up; it starts with its own empty client, database and settings.";
         profileStatus=status;
@@ -1323,6 +1324,7 @@ public final class SessionService extends Service {
     private void renameProfile(String slot,String name) throws IOException {
         io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile renamed=profiles.rename(slot,name);
         if(activeNamed!=null&&activeNamed.slot.equals(slot))activeNamed=renamed;
+        namesChanged=true;
         log("Profile renamed slot="+slot);
         status="The profile is now called "+renamed.name+".";
         profileStatus=status;
@@ -2040,7 +2042,8 @@ public final class SessionService extends Service {
         activeNamed=versions().chooseSource(activeNamed,repo,commit);
         refreshReadiness();
         log("Server source chosen slot="+activeNamed.slot+" repo="+repo+" commit="+commit);
-        status=activeNamed.name+" is built from "+repo.replace("https://github.com/","")+" at "+commit.substring(0,12)+". Next: build it (Setup → step 1).";
+        status=activeNamed.name+" is built from "+(io.github.russianranger.esteria.core.source.GitHubSource.isImported(repo)?"the archive you imported, commit "
+            :repo.replace("https://github.com/","")+" at ")+commit.substring(0,12)+". Next: build it (Setup → step 1).";
     }
     /** Downloads a plan's archives the vault does not hold yet, then records the set (the plan waits until then). */
     private void downloadSource(String planJson)throws IOException {
@@ -2775,7 +2778,7 @@ public final class SessionService extends Service {
         String kernel = System.getProperty("os.version", "");
         facts.put("device.kernelRelease", kernel.matches("[0-9A-Za-z._+-]{1,96}") ? kernel : "unavailable");
         io.github.russianranger.esteria.runtime.SessionMemoryFlight.lowMemoryKillerFacts(this,facts);
-        facts.put("status", withoutNames(previousStatus)); facts.put("runtime.qualified", "false");
+        facts.put("status", previousStatus); facts.put("runtime.qualified", "false");
         facts.put("operation.busy", Boolean.toString(busy.get()));
         facts.put("operation.action", activeAction == null ? "none" : activeAction);
         facts.put("operation.id",operationIdForLog);
@@ -3072,7 +3075,7 @@ public final class SessionService extends Service {
         }
         try (OutputStream output = getContentResolver().openOutputStream(destination, "w")) {
             if (output == null) throw new IOException("Export destination could not be opened");
-            SupportBundle.writeSession(output, facts, logs);
+            SupportBundle.writeSession(output, facts, logs, this::withoutNames);
         }
         supportStatus = "Support bundle saved. It contains status and bounded, redacted logs; no game assets or databases.";
     }
@@ -3363,12 +3366,17 @@ public final class SessionService extends Service {
     static boolean gameSessionActive(){return gameSessionActive;}
     /** A line from the activities (display focus, the bottom-screen panel) for the launcher log. */
     void note(String line){log(line);}
-    /** The registered profiles for {@link #withoutNames}: read again whenever a profile operation has run. */
-    private volatile java.util.List<io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile> nameHolders;
+    /** Every profile seen since the app started, by slot and name: a name stays out of logs after its profile is renamed or removed too. */
+    private final Map<String,io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile> nameHolders=new LinkedHashMap<>();
+    private volatile boolean namesChanged=true;
     private String withoutNames(String text) {
-        java.util.List<io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile> holders=nameHolders;
-        if(holders==null){holders=namedProfiles();if(profiles!=null)nameHolders=holders;}
-        return io.github.russianranger.esteria.core.profile.ProfileRegistry.withoutNames(text,holders);
+        synchronized(nameHolders) {
+            if(namesChanged) {
+                for(io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile each:namedProfiles())nameHolders.put(each.slot+each.name,each);
+                namesChanged=profiles==null;
+            }
+            return io.github.russianranger.esteria.core.profile.ProfileRegistry.withoutNames(text,nameHolders.values());
+        }
     }
     private void log(String text) {
         if (root == null) return;
