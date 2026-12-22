@@ -103,7 +103,12 @@ public final class GuideActivity extends Activity {
                 + "client folder its players use. Step 3: Prepare, then maps: from the client, or from the server's data folder.",
             "Which client plays: this app's own client is native and logs in by itself. A server's own Windows client (the Wow.exe "
                 + "in your folder) brings everything that server added to it, needs more from the device, and asks you to log in. "
-                + "Where a recipe offers both, step 2 has the choice; you can change it at any time.");
+                + "Where a recipe offers both, step 2 has the choice; you can change it at any time.",
+            "Playing with a server's own Windows client: link its folder (step 2), then check and allow its program there; the app asks "
+                + "once, and again when the program changes. It runs inside the app, and your folder is only read: settings, caches and "
+                + "logs stay in the app. The first start sets up Windows for it, which takes a few minutes. When the login screen shows, "
+                + "tap the gear and choose Log in: the account name is filled in, and the app types your password.",
+            "The app adds its controller AddOns (ConsolePort) to either client, unless the client folder already has a ConsolePort.");
         section(page, index, PROCESS, "Setting up a profile, step by step",
             "1 · Server: the bundled server is ready by default; you can build your own instead.",
             "2 · Client: link your client folder on the SD card (read in place, no copy) or import a folder or ZIP, and choose its "

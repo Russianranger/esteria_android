@@ -88,9 +88,9 @@ public final class MainActivity extends Activity {
     /** Shown for every profile made from a recipe (all but the stock one), and what depends on the recipe itself. */
     private final List<View> esteriaOnly=new ArrayList<>();
     private TextView serverIntro,buildIntro,clientChoiceText;
-    private Button getSource,clientKind,mapsFromClient,mapsFromFolder,mapsFromStock,mapsFromArchive;
+    private Button getSource,clientKind,allowClient,mapsFromClient,mapsFromFolder,mapsFromStock,mapsFromArchive;
     private boolean resumed;
-    private static final String[] CLIENT_LOCALES={"enUS","enGB","ruRU","deDE","esES","esMX","frFR","koKR","zhCN","zhTW","enCN","enTW"};
+    static final String[] CLIENT_LOCALES={"enUS","enGB","ruRU","deDE","esES","esMX","frFR","koKR","zhCN","zhTW","enCN","enTW"};
     private final Runnable refresh = new Runnable() {
         public void run() {
             if (service != null) {
@@ -193,6 +193,8 @@ public final class MainActivity extends Activity {
         // Either/or, per profile: this app's native client, or the server's own Windows client from the folder.
         clientChoiceText=text("",13,Ui.MUTED);step.addView(clientChoiceText);
         clientKind=button(step,"Plays with",this::chooseClientKind);clientKind.setVisibility(View.GONE);
+        // The server's own client program runs only once its owner has said so, for exactly that program.
+        allowClient=button(step,"Check and allow the folder's client program",this::askAboutClientProgram);allowClient.setVisibility(View.GONE);
         stepPrimary[SetupReadiness.CLIENT]=button(step, "Link client folder · SD card, no copy", this::explainLinkedFolder);
         button(step, "Import client folder", () -> chooseFolder(BASE_FOLDER));
         button(step, "Import client ZIP", () -> chooseArchive(BASE));
@@ -366,8 +368,10 @@ public final class MainActivity extends Activity {
             String revision="";
             try{revision=profile.recipe().bundled()?BuildConfig.ESTERIA_SERVER_REVISION:named==null?"":named.serverRevision();}catch(IOException unknown){revision="";}
             server=profile.label+(revision.isEmpty()?" server":" "+shortRevision(revision)+" server");
+            boolean own=false,standard=false;
+            try{own=io.github.russianranger.esteria.runtime.ClientRuntimeSetup.packagedFor(profile.recipe());standard=profile.recipe().standardLayout();}catch(IOException unknown){own=false;}
             client=named!=null&&named.windowsClient()?"its own Windows client"
-                :BuildConfig.ESTERIA_CLIENT_PACKAGED?"client "+shortRevision(BuildConfig.ESTERIA_CLIENT_REVISION):"client not included";
+                :own?"client "+shortRevision(standard?BuildConfig.STANDARD_CLIENT_REVISION:BuildConfig.ESTERIA_CLIENT_REVISION):"client not included";
         }
         return server+" · "+client+(clientFiles==null||clientFiles.isEmpty()?"":" · "+clientFiles);
     }
@@ -468,6 +472,39 @@ public final class MainActivity extends Activity {
         }catch(IOException none){/* The sources screen opens without a suggestion. */}
         startActivity(intent);
     }
+    /** Reads the linked folder's client program off the UI thread, then asks whether it may run here. */
+    private void askAboutClientProgram() {
+        SessionService bound=service;
+        if(bound==null)return;
+        new Thread(()->{
+            String[] found=null;String problem=null;
+            try{found=bound.describeWindowsClient();}catch(IOException|RuntimeException error){problem=error.getMessage();}
+            String[] program=found;String why=problem;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this,R.style.RealmDialog);
+                if(program==null){dialog.setTitle("The client program").setMessage(why==null?"The linked folder cannot be read now.":why).setPositiveButton("OK",null).show();return;}
+                dialog.setTitle("May "+program[0]+" run here?")
+                    .setMessage(program[2]+"\n\nThis program and the libraries beside it run exactly as they are, inside the app's Wine, with the same "
+                        +"access the app has (its own storage, the folders you allowed it, the network). Allow it only if it comes from the people who run "
+                        +"the server. Your folder is only read. The app asks again if the program changes.")
+                    .setPositiveButton("Allow it",(view,which)->operation(new Intent(this,SessionService.class).setAction(SessionService.ALLOW_CLIENT)
+                        .putExtra(SessionService.CLIENT_DIGEST,program[1])))
+                    .setNegativeButton("Not now",null).show();
+            });
+        },"azm-client-program").start();
+    }
+    /** On the login screen of a server's own client: types this profile's password, by the player's own tap. */
+    private void typeLogin() {
+        GameSession.Handle owner=boundGame;
+        if(owner==null)return;
+        new Thread(()->{
+            String problem=null;
+            try{owner.typeLogin();}catch(IOException|RuntimeException error){problem="The login could not be typed: "+error.getMessage();}
+            String text=problem;
+            if(text!=null)runOnUiThread(()->android.widget.Toast.makeText(this,text,android.widget.Toast.LENGTH_LONG).show());
+        },"azm-type-login").start();
+    }
     private void chooseClientKind() {
         if(service==null)return;
         io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=service.activeNamedProfile();
@@ -523,6 +560,7 @@ public final class MainActivity extends Activity {
         if(useBundled!=null)useBundled.setVisibility(ready.deviceBuildInUse?View.VISIBLE:View.GONE);
         if(moveClient!=null)moveClient.setVisibility(ready.clientMisfit?View.VISIBLE:View.GONE);
         if(getSource!=null)getSource.setVisibility(ready.sourceMissing?View.VISIBLE:View.GONE);
+        if(allowClient!=null)allowClient.setVisibility(ready.clientNeedsWord?View.VISIBLE:View.GONE);
         if(extrasReviewed!=null)relabel(extrasReviewed,ready.steps[SetupReadiness.EXTRAS].done()?"Reviewed ✓ · tap to undo":"Mark the extras as reviewed");
         if(readyChecklist!=null){
             String[] names={"Server","Client","World"};
@@ -578,7 +616,8 @@ public final class MainActivity extends Activity {
         SetupReadiness ready=service.readiness();
         if(ready==null)return;
         // A client in the wrong profile: moving it is the step's main action.
-        Button target=ready.next==SetupReadiness.CLIENT&&ready.clientMisfit&&moveClient!=null?moveClient:stepPrimary[ready.next];
+        Button target=ready.next==SetupReadiness.CLIENT&&ready.clientMisfit&&moveClient!=null?moveClient
+            :ready.next==SetupReadiness.CLIENT&&ready.clientNeedsWord&&allowClient!=null?allowClient:stepPrimary[ready.next];
         if(target!=null&&target.isShown()&&target.isEnabled())target.requestFocus();
     }
     /** The status strip: a running build or operation, or a build Android stopped; tap opens it. */
@@ -673,6 +712,7 @@ public final class MainActivity extends Activity {
             immersive(true);
             applyGamePacing(true);
             if(resumed)gamePanel.resume();
+            if(owner.windowsClient())android.widget.Toast.makeText(this,"When the login screen shows, tap the gear and choose Log in.",android.widget.Toast.LENGTH_LONG).show();
         }
         if(owner.state()!=GameSession.State.CLIENT_STARTED&&gamePanel!=null)gamePanel.pause();
     }
@@ -846,6 +886,8 @@ public final class MainActivity extends Activity {
         if(gamePanel==null || gameSettings!=null)return;
         java.util.List<String> items=new ArrayList<>();
         java.util.List<Runnable> choices=new ArrayList<>();
+        // A server's own client asks for the password on its login screen; the account name is filled in.
+        if(boundGame.windowsClient()){items.add("Log in · types your password on the login screen");choices.add(this::typeLogin);}
         items.add("Frame limit · "+boundGame.presentation().frameCap()+" FPS this session");choices.add(this::showDisplaySettings);
         items.add("Open keyboard");choices.add(()->gamePanel.requestKeyboard());
         // The second screen (the Thor's bottom screen): show it again after it was closed, or close it.

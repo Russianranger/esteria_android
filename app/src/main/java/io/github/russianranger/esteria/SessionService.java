@@ -145,6 +145,8 @@ public final class SessionService extends Service {
     static final String RECIPE_ID = "recipeId";
     /** Which client the active profile plays with (CLIENT_KIND: a kind its recipe offers). */
     static final String CHOOSE_CLIENT = "io.github.russianranger.esteria.CHOOSE_CLIENT";
+    /** The owner allows the linked folder's own client program; its digest, as shown, comes along. */
+    static final String ALLOW_CLIENT = "io.github.russianranger.esteria.ALLOW_CLIENT", CLIENT_DIGEST = "clientDigest";
     static final String CLIENT_KIND = "clientKind";
     static final String KIT_ID = "kitId";
     static final String PROFILE_ID = "profileId";
@@ -534,6 +536,7 @@ public final class SessionService extends Service {
                 else if (RECIPE_IMPORT.equals(intent.getAction())) importRecipe(intent.getData());
                 else if (RECIPE_REMOVE.equals(intent.getAction())) removeRecipe(intent.getStringExtra(RECIPE_ID));
                 else if (CHOOSE_CLIENT.equals(intent.getAction())) chooseClient(intent.getStringExtra(CLIENT_KIND));
+                else if (ALLOW_CLIENT.equals(intent.getAction())) allowClient(intent.getStringExtra(CLIENT_DIGEST));
                 else throw new IOException("Unknown operation");
     }
     private void preparationProgress(String phase,String path,long completed,long total){
@@ -1356,6 +1359,18 @@ public final class SessionService extends Service {
         try {
             facts.put("server.recipe",profile.id+(profile.missing()?" (missing)":ServerRecipes.isShipped(this,profile.id)?" (shipped)":" (imported)"));
             facts.put("server.client",named==null?"unknown":named.client);
+            facts.put("client.ownBuild",profile.missing()?"unknown":!ClientRuntimeSetup.packagedFor(profile.recipe())?"none for this server's layout"
+                :profile.recipe().standardLayout()?"standard "+BuildConfig.STANDARD_CLIENT_REVISION:"esteria "+BuildConfig.ESTERIA_CLIENT_REVISION);
+            if(named!=null&&named.windowsClient()) {
+                // The program's digest, never its folder; the prefix is the Wine setup it runs in.
+                SetupReadiness.OwnProgram own=ownProgram();
+                io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.Allowed allowed=
+                    io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.allowed(root.resolve("state"));
+                facts.put("client.windows.program",own==null?"no client":!own.problem.isEmpty()?"unusable":own.allowed?"allowed":"not allowed yet");
+                facts.put("client.windows.allowedSha256",allowed.none()?"none":allowed.sha256);
+                facts.put("client.windows.prefixPrepared",String.valueOf(io.github.russianranger.esteria.runtime.WindowsClientSetup.prefixRecorded(root)));
+                facts.put("client.windows.layers",BuildConfig.WINDOWS_CLIENT_PACKAGED?BuildConfig.WINDOWS_CLIENT_LAYERS_SHA256:"not packaged");
+            }
             facts.put("server.databaseRevision",String.valueOf(EsteriaServer.databaseServerRevision(root)));
             facts.put("server.undoPending",String.valueOf(EsteriaServer.undoPending(root)));
             java.util.List<CharacterBackups.Backup> backups=new CharacterBackups(root).list();
@@ -1413,12 +1428,18 @@ public final class SessionService extends Service {
         if(!activeNamed.windowsClient()&&!ClientRuntimeSetup.packagedFor(server.recipe())) client="";
         else if(new GameDataImporter(root.resolve("game")).resolveCurrent()!=null) {
             String chosen=locale!=null?locale:getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS");
-            client=" "+prepareClient(chosen);
+            SetupReadiness.OwnProgram own=ownProgram();
+            client=" "+(own!=null&&!own.problem.isEmpty()?"The client: "+own.problem+".":own!=null&&!own.allowed
+                ?"Then check and allow the folder's client program (step 2) and prepare again for its side.":prepareClient(chosen));
         } else client=" Link the "+label+" client to prepare its side.";
         status=prepared+client+(world==null?" Next: Maps → install maps into the server.":" Maps are installed; Start local game launches "+label+".");
     }
     /** The client the profile plays with, prepared ahead of the first start; one sentence for the status. */
     private String prepareClient(String locale) throws IOException {
+        if(activeNamed.windowsClient()) {
+            prepareWindowsClient(locale);
+            return "The folder's own Windows client is ready to start; you log in yourself (gear → Log in).";
+        }
         ShaderSetup.Result shaders=prepareEsteriaClient(locale,true);
         String leftOut=esteriaShadersLeftOut(shaders);
         return "Client prepared with "+shaders.outputFiles+" shader files ("+shaders.locale+")"
@@ -1976,6 +1997,64 @@ public final class SessionService extends Service {
      * profile's own client), then its database, authserver, worldserver and client as one session, closed
      * as the stock session is.
      */
+    /** The program in the linked folder that is the server's own client. */
+    private io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder windowsClientFolder() throws IOException {
+        Path imported=new GameDataImporter(root.resolve("game")).resolveCurrent();
+        if(imported==null)throw new IOException("Link the server's client folder first (Setup → 2 Client).");
+        ImportedClientView view=ImportedClientView.of(imported);
+        if(!view.isLinked())throw new IOException("A server's own client runs from its linked folder, and this profile's client was copied into the app. Link the folder instead (Setup → 2 Client).");
+        if(!Files.isDirectory(view.linked.root))throw new IOException("The linked client folder is not there now. Is the SD card inserted?");
+        return io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.inspect(view.linked.root,null);
+    }
+    /** For the question to the owner: what the program is, with its digest; read off the UI thread. */
+    String[] describeWindowsClient() throws IOException {
+        io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder client=windowsClientFolder();
+        String digest=client.sha256();
+        return new String[]{client.name(),digest,client.describe(digest)};
+    }
+    private void allowClient(String digest) throws IOException {
+        io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder client=windowsClientFolder();
+        Path state=root.resolve("state");
+        if(!Files.isDirectory(state,java.nio.file.LinkOption.NOFOLLOW_LINKS))Files.createDirectory(state,java.nio.file.attribute.PosixFilePermissions
+            .asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+        io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.allow(state,client,digest);
+        readinessAt=0;
+        log("Windows client allowed sha256="+digest+" libraries="+client.libraries.size()+" programs="+client.programs.size());
+        status=client.name()+" may run in this profile. The app asks again if the program changes.";
+    }
+    /**
+     * The server's own Windows client, ready to start: the shared Wine, display and graphics support, the
+     * controller AddOns, the runner with its Direct3D layer, and the Wine prefix it runs in. The program must be
+     * the one the owner allowed.
+     */
+    private io.github.russianranger.esteria.runtime.WindowsClientSetup.Launch prepareWindowsClient(String locale) throws IOException {
+        if(!io.github.russianranger.esteria.runtime.WindowsClientSetup.packaged())
+            throw new IOException("This build does not include what servers' own Windows clients need. Install a build that includes it.");
+        if(locale==null||!java.util.Set.of(MainActivity.CLIENT_LOCALES).contains(locale))throw new IOException("Select the client language first");
+        io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder client=windowsClientFolder();
+        RuntimeSetup wine=new RuntimeSetup(this,root);
+        GuestBridgeSetup bridges=new GuestBridgeSetup(this,root);
+        TurnipSetup graphics=new TurnipSetup(this,root);
+        bridges.requireWineArchive(wine.archiveSha256());graphics.requireWineArchive(wine.archiveSha256());
+        installRuntime("Preparing the Wine runtime…",wine::prepare);
+        installRuntime("Preparing display, input and audio support…",bridges::prepare);
+        installRuntime("Preparing graphics support…",graphics::prepare);
+        io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns=null;
+        if(ControllerAddOnsSetup.packaged()) {
+            ControllerAddOnsSetup controller=new ControllerAddOnsSetup(this,root);
+            installRuntime("Preparing the controller AddOns ("+controller.label+")…",controller::prepare);
+            addOns=controller.bundled();
+        }
+        status="Preparing "+client.name()+" from the linked folder…";
+        io.github.russianranger.esteria.runtime.WindowsClientSetup.Launch launch=
+            new io.github.russianranger.esteria.runtime.WindowsClientSetup(this,root).prepare(client,locale,addOns,wine.archiveSha256(),cancelled::get);
+        GameSession.prepareWindowsClient(this,root,launch,graphics,(phase,path,completed,total)->{
+            keepAwake();preparationProgress(phase,path,completed,total);
+            status="Setting up Windows for this client. The first time this takes a few minutes…";
+        },cancelled::get);
+        log("Windows client prepared sha256="+launch.digest+" locale="+locale+" consolePort="+(addOns!=null));
+        return launch;
+    }
     private void startEsteriaGame(String locale) throws Exception {
         clearSelectedLogs("game.");
         ServerPackage server=serverPackage();
@@ -1989,6 +2068,8 @@ public final class SessionService extends Service {
         String chosen=locale!=null?locale:getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS");
         ServerRuntimeSetup runtime=new ServerRuntimeSetup(this,root);
         final ShaderSetup.Result[] shaders={null};
+        boolean windows=activeNamed.windowsClient();
+        final io.github.russianranger.esteria.runtime.WindowsClientSetup.Launch[] launch={null};
         runPreparation(START,()->{
             if(!runtimesCurrent) {
                 status="Installing the updated "+label+" server's programs, content and map tools…";
@@ -1996,10 +2077,24 @@ public final class SessionService extends Service {
                 server.prepare(this::preparationProgress,cancelled::get);
             }
             bringServerForward(server,runtime);
-            shaders[0]=prepareEsteriaClient(chosen,false);
+            if(windows)launch[0]=prepareWindowsClient(chosen);
+            else shaders[0]=prepareEsteriaClient(chosen,false);
         });
         if(cancelled.get())throw new RuntimeWork.CancelledException();
         Path world=requireMaps(label);
+        if(windows) {
+            log("Game starting recipe="+server.recipe().id+" server="+server.serverRevision()+" world="+world.getFileName()
+                +" client=windows sha256="+launch[0].digest+" locale="+launch[0].locale);
+            GameSession.Handle owner=GameSession.beginWindows(this,root,new GameSession.EsteriaSetup(new RuntimeSetup(this,root),runtime,server,world,launch[0]),
+                new GuestBridgeSetup(this,root),new TurnipSetup(this,root),sessionEvents());
+            try{playGame(owner);}
+            finally{
+                rememberEsteriaLogs(null);
+                String why=owner.windowsClientFailure();
+                if(!why.isEmpty()){log("Windows client ended early: "+why);status="The server's own client ended early: "+why;}
+            }
+            return;
+        }
         // ConsolePort and its setup join the client's own AddOns (prepareEsteriaClient installed them).
         io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns=
             ControllerAddOnsSetup.packaged()?new ControllerAddOnsSetup(this,root).bundled():null;
@@ -2824,11 +2919,12 @@ public final class SessionService extends Service {
                         if(busy.get()&&isProfileMove(activeAction))return;
                         boolean before=building();
                         SetupReadiness.ClientFit unrecorded=unrecordedClientFit();
+                        SetupReadiness.OwnProgram own=ownProgram();
                         SetupReadiness read=SetupReadiness.read(this,root,activeProfile,activeNamed,clientFiles,before,
                             BuildConfig.PROOT_PACKAGED&&BuildConfig.CLIENT_RUNTIME_PACKAGED&&BuildConfig.GUEST_BRIDGES_PACKAGED&&
                             BuildConfig.TURNIP_PACKAGED&&BuildConfig.SERVER_RUNTIME_PACKAGED&&BuildConfig.SERVER_PROGRAMS_PACKAGED&&
                             BuildConfig.SERVER_CONTENT_PACKAGED&&BuildConfig.SERVER_DATA_TOOLS_PACKAGED&&BuildConfig.SHADER_TOOLS_PACKAGED,
-                            busy.get()?activeAction:null,unrecorded);
+                            busy.get()?activeAction:null,unrecorded,own);
                         // A build that started or ended while this was read is read again next time.
                         if(building()==before){readiness=read;readinessAt=android.os.SystemClock.elapsedRealtime();}
                     } catch(RuntimeException unreadable) {
@@ -2848,6 +2944,17 @@ public final class SessionService extends Service {
     private volatile String unrecordedFitKey;
     private volatile SetupReadiness.ClientFit unrecordedFit;
     private volatile long unrecordedFitRetryAt;
+    /** The linked folder's own client program for the steps; null when the profile plays with this app's client. */
+    private SetupReadiness.OwnProgram ownProgram() {
+        io.github.russianranger.esteria.core.profile.ProfileRegistry.Profile named=activeNamed;
+        if(root==null||named==null||!named.windowsClient()||!"linked folder".equals(clientFiles)&&!"imported".equals(clientFiles))return null;
+        try{
+            io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder client=windowsClientFolder();
+            return new SetupReadiness.OwnProgram(client.name(),"",io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder
+                .allowed(root.resolve("state")).looksLike(client));
+        }catch(IOException problem){return new SetupReadiness.OwnProgram("",problem.getMessage(),false);}
+        catch(RuntimeException unreadable){return new SetupReadiness.OwnProgram("","The linked folder cannot be read now",false);}
+    }
     private SetupReadiness.ClientFit unrecordedClientFit() {
         io.github.russianranger.esteria.core.profile.ServerProfile profile=activeProfile;
         if(root==null||profile==null||!profile.isStock()||busy.get())return null;

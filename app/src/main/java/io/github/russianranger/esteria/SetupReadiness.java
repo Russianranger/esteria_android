@@ -52,10 +52,12 @@ final class SetupReadiness {
     final boolean clientMisfit, esteriaClient;
     /** Step 1 needs the server's source (its database files come from it), and the vault does not hold it. */
     final boolean sourceMissing;
+    /** Step 2 waits for the owner's word that the linked folder's own client program may run. */
+    final boolean clientNeedsWord;
 
     private SetupReadiness(Step[] steps, boolean stopped, long interruptions, String progress, String kitId, int resume, boolean deviceBuild,
-            boolean misfit, boolean esteria, boolean noSource) {
-        clientMisfit = misfit; esteriaClient = esteria; sourceMissing = noSource;
+            boolean misfit, boolean esteria, boolean noSource, boolean needsWord) {
+        clientMisfit = misfit; esteriaClient = esteria; sourceMissing = noSource; clientNeedsWord = needsWord;
         this.steps = steps;
         int highlight = READY;
         for (int index : new int[]{SERVER, CLIENT, WORLD}) if (!steps[index].done()) { highlight = index; break; }
@@ -73,12 +75,19 @@ final class SetupReadiness {
         ClientFit(boolean fits, String reason, boolean esteria) { this.fits = fits; this.reason = reason == null ? "" : reason; this.esteria = esteria; }
     }
 
+    /** The linked folder's own client program, for a profile that plays with it: its name, or what is wrong, and the owner's word. */
+    static final class OwnProgram {
+        final String name, problem;
+        final boolean allowed;
+        OwnProgram(String name, String problem, boolean allowed) { this.name = name; this.problem = problem == null ? "" : problem; this.allowed = allowed; }
+    }
+
     /**
      * {@code runningAction}: the session service's operation in progress, or null when idle.
      * {@code unrecordedFit}: the service's own check of a client linked or imported before fit records existed.
      */
     static SetupReadiness read(Context context, Path root, ServerProfile profile, ProfileRegistry.Profile named, String clientFiles, boolean building,
-            boolean runtimeComplete, String runningAction, ClientFit unrecordedFit) {
+            boolean runtimeComplete, String runningAction, ClientFit unrecordedFit, OwnProgram own) {
         Step server, client, world, extras, ready;
         boolean deviceBuild = false, stopped = false;
         long interruptions = 0;
@@ -149,6 +158,13 @@ final class SetupReadiness {
             case "no client yet": client = new Step(State.TODO, "No client yet: link a folder or import one"); break;
             case "client unreadable": client = new Step(State.ATTENTION, "The client cannot be read: is the SD card inserted?"); break;
             default: client = new Step(State.TODO, "Checking…");
+        }
+        // The server's own Windows client needs its program there, and the owner's word for exactly that program.
+        boolean ask = false;
+        if (own != null && client.done()) {
+            if (!own.problem.isEmpty()) client = new Step(State.ATTENTION, own.problem);
+            else if (!own.allowed) { ask = true; client = new Step(State.TODO, "Linked folder with its own " + own.name + ". Check and allow that program below; it then runs in the app"); }
+            else client = new Step(State.DONE, "Linked folder; plays with its own " + own.name);
         }
         // 3. World: the last preparation's recorded result; Esteria also needs its map pack.
         String result = "", action = "", failure = "";
@@ -244,7 +260,7 @@ final class SetupReadiness {
         if (building && all) all = false;
         ready = new Step(all ? State.DONE : State.TODO, all ? "Ready to play" : building ? "Waiting for the server build to finish" : missing);
         return new SetupReadiness(new Step[]{server, client, world, extras, ready}, stopped, interruptions, progress, kitId, resume, deviceBuild,
-            misfit, esteria, noSource);
+            misfit, esteria, noSource, ask);
     }
 
     /** The person answered the "Android stopped the build" prompt for this stop. */
