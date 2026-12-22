@@ -18,12 +18,32 @@ import shutil
 import sys
 import threading
 import time
+import urllib.request
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import qualify_stock_shader_corpus as corpus  # noqa: E402
 
+# Where the project publishes the archive (chromiecraft.com/en/downloads); it has moved before. The bytes are
+# held to the pinned torrent wherever they come from.
+SOURCES = ('https://btground.dedyn.io/chmi/ChromieCraft_3.3.5a.zip', corpus.URL)
 SKIPPED = re.compile(r'(^|/)(WTF|Cache|Logs|Errors|Screenshots|Interface/AddOns)/|\.(url|html?|pdf|avi)$', re.I)
+
+
+def locate() -> None:
+    """Point the shared range reader at the first source that serves the archive by range."""
+    for source in SOURCES:
+        try:
+            request = urllib.request.Request(source, headers={'Range': 'bytes=0-0', 'Accept-Encoding': 'identity'})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                length, tag = response.headers.get('Content-Range'), response.headers.get('ETag')
+                print(json.dumps(dict(source=source, status=response.status, range=length, tag=tag)), flush=True)
+                if response.status == 206 and length == f'bytes 0-0/{corpus.TOTAL}' and tag:
+                    corpus.URL, corpus.ETAG = response.geturl(), tag
+                    return
+        except OSError as error:
+            print(json.dumps(dict(source=source, error=str(error))), flush=True)
+    raise SystemExit('no source serves the public client archive now')
 
 
 class Archive(io.RawIOBase):
@@ -63,6 +83,7 @@ def main():
     parser.add_argument('--minutes', type=float, default=80)
     args = parser.parse_args()
     deadline = time.monotonic() + args.minutes * 60
+    locate()
     hashes = corpus.torrent_pieces(); local = threading.local()
 
     def archive():

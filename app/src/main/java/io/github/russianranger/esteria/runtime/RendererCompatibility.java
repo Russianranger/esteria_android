@@ -65,6 +65,21 @@ final class RendererCompatibility {
         return new RendererCompatibility(baseRevision, pair.getString("shaderToolManifestSha256"));
     }
 
+    /**
+     * A client build that uses another build's shader translator. The bundle was packaged only after both
+     * builds' translator sources proved identical, and names the tools it was checked against; shaders
+     * prepared with exactly those are this client's too.
+     */
+    static RendererCompatibility paired(JSONObject bundle, JSONObject client, String toolsRevision, String toolsPin) throws IOException, JSONException {
+        JSONObject tools = bundle.getJSONObject("shaderTools");
+        if (!bundle.getString("clientRevision").equals(client.get("sourceRevision")) || !bundle.getString("sourceLockSha256").equals(client.get("sourceLockSha256")))
+            throw new IOException("Reconstructed client does not match its bundle");
+        if (toolsPin.isEmpty() || !toolsRevision.equals(tools.getString("clientRevision")) || !toolsPin.equals(tools.getString("inputLockSha256")) ||
+                !tools.getString("toolManifestSha256").matches("[0-9a-f]{64}"))
+            throw new IOException("This client was checked against another shader translator");
+        return new RendererCompatibility(toolsRevision, tools.getString("toolManifestSha256"));
+    }
+
     void requirePreparedShaders(String receiptRevision, String receiptManifest) throws IOException {
         if (!preparedRevision.equals(receiptRevision) || (shaderManifest != null && !shaderManifest.equals(receiptManifest)))
             throw new IOException("Prepared shaders do not match this reconstructed client");

@@ -96,7 +96,8 @@ class CombinedPackageGuards(unittest.TestCase):
                 'owned_process_group.py', 'esteria_maps.py', 'server_data_generation.py', 'server_data_preflight.py',
                 'shader_generation.py', 'extractor_order.py', 'world_io.py', 'esteria_shaders.py',
                 'stock_content_inspection.py', 'stock_shader_translate.py', 'world_config_overrides.py',
-                'world-config-policy.json', 'server_backup.py', 'server_recipe.py')})
+                'world-config-policy.json', 'server_backup.py', 'server_recipe.py'),
+            'windows-client': ('windows_client.py',)})
         repository, path = self.helper_fixture()
         with patch.object(bundle, 'ROOT', repository), zipfile.ZipFile(path) as archive:
             bundle.verify_helpers(archive)

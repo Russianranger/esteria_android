@@ -11,6 +11,8 @@ import java.util.Map;
 /** Authenticated private X11 component commands. Does not launch a game or select a GPU. */
 public final class X11SessionPlan {
     private X11SessionPlan() { }
+    /** The private display's size, which a Windows client's window fills. */
+    public static final String GEOMETRY="1280x720";
     public static void checkDisplay(int display) {
         if (display<64 || display>16383) throw new IllegalArgumentException("Private X11 display is outside supported range");
     }
@@ -29,7 +31,7 @@ public final class X11SessionPlan {
     private static void field(DataOutputStream out,byte[] bytes) throws IOException { out.writeShort(bytes.length);out.write(bytes); }
     public static List<String> server(int display) {
         checkDisplay(display);
-        return Arrays.asList("/usr/bin/Xtigervnc",":"+display,"-geometry","1280x720","-depth","24",
+        return Arrays.asList("/usr/bin/Xtigervnc",":"+display,"-geometry",GEOMETRY,"-depth","24",
                 "-nolisten","tcp","-rfbport","-1","-auth","/session/Xauthority","-noreset");
     }
     public static List<String> frame() { return frame(30); }

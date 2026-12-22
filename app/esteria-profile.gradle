@@ -9,22 +9,30 @@ def esteriaHelpers = ['esteria_server.py', 'mysql_bootstrap.py', 'provision_loca
 def esteriaHelperInputs = esteriaHelpers.collectEntries { name -> [(name): rootProject.file('runtime/' + name)] }
 // The Esteria profile's server settings policy, read by the app and enforced again by esteria_server.py.
 esteriaHelperInputs['world-config-policy.json'] = rootProject.file('config/esteria-world-config-policy.json')
-def esteriaHelperAssets = layout.buildDirectory.dir('generated/esteriaServerHelpers')
-def packageEsteriaHelpers = tasks.register('packageEsteriaServerHelpers') {
-    inputs.files(esteriaHelperInputs.values()); outputs.dir(esteriaHelperAssets)
-    doLast {
-        def directory = new File(esteriaHelperAssets.get().asFile, 'esteria-server'); delete directory; directory.mkdirs()
-        def records = new TreeMap()
-        esteriaHelperInputs.each { name, source ->
-            byte[] bytes = source.bytes
-            if (bytes.length == 0 || bytes.length > 131072) throw new GradleException('Unexpected Esteria helper size: ' + name)
-            new File(directory, name).bytes = bytes
-            records[name] = [bytes: bytes.length, sha256: java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()]
+// One set of guest helpers as assets: the files and a manifest with each one's size and SHA-256.
+def packageHelpers = { String task, String directoryName, Map<String, File> helpers ->
+    def output = layout.buildDirectory.dir('generated/' + task)
+    def registered = tasks.register(task) {
+        inputs.files(helpers.values()); outputs.dir(output)
+        doLast {
+            def directory = new File(output.get().asFile, directoryName); delete directory; directory.mkdirs()
+            def records = new TreeMap()
+            helpers.each { name, source ->
+                byte[] bytes = source.bytes
+                if (bytes.length == 0 || bytes.length > 131072) throw new GradleException('Unexpected helper size: ' + name)
+                new File(directory, name).bytes = bytes
+                records[name] = [bytes: bytes.length, sha256: java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()]
+            }
+            new File(directory, 'manifest.json').text = groovy.json.JsonOutput.toJson([formatVersion: 1, files: records]) + '\n'
         }
-        new File(directory, 'manifest.json').text = groovy.json.JsonOutput.toJson([formatVersion: 1, files: records]) + '\n'
     }
+    android.sourceSets.main.assets.srcDir(output)
+    return registered
 }
-android.sourceSets.main.assets.srcDir(esteriaHelperAssets)
+def packageEsteriaHelpers = packageHelpers('packageEsteriaServerHelpers', 'esteria-server', esteriaHelperInputs)
+// The runner for a server's own Windows client (runs in the app's Wine filesystem).
+def packageWindowsClientHelpers = packageHelpers('packageWindowsClientHelpers', 'windows-client',
+    ['windows_client.py': rootProject.file('runtime/windows_client.py')])
 // The server recipes this version ships, exactly as they are in the repository.
 def serverRecipeAssets = layout.buildDirectory.dir('generated/serverRecipes')
 def packageServerRecipes = tasks.register('packageServerRecipes', Sync) {
@@ -32,7 +40,7 @@ def packageServerRecipes = tasks.register('packageServerRecipes', Sync) {
     into serverRecipeAssets.map { it.dir('server-recipes') }
 }
 android.sourceSets.main.assets.srcDir(serverRecipeAssets)
-tasks.named('preBuild').configure { dependsOn packageEsteriaHelpers, packageServerRecipes }
+tasks.named('preBuild').configure { dependsOn packageEsteriaHelpers, packageWindowsClientHelpers, packageServerRecipes }
 
 def esteriaBundle = providers.gradleProperty('esteriaProfileBundleDir').orNull
 def esteriaDescriptorHash = ''
@@ -128,6 +136,88 @@ android.defaultConfig.buildConfigField 'boolean', 'ESTERIA_CLIENT_PACKAGED', est
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_CLIENT_BUNDLE_SHA256', '"' + esteriaClientDescriptorHash + '"'
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_SHADER_TOOLS_PIN', '"' + esteriaShaderToolsPin + '"'
 android.defaultConfig.buildConfigField 'String', 'ESTERIA_SHADER_TOOLS_REVISION', '"' + esteriaShaderToolsRevision + '"'
+
+// This app's client in the ordinary 3.3.5a layout (25 quests, 36 container slots), when
+// -PstandardClientBundleDir names a bundle that tools/esteria_client_bundle.py --layout standard built
+// (profiles/standard-client/client-bundle.lock.json pins it). It uses the Esteria bundle's shader translator.
+def standardClientBundle = providers.gradleProperty('standardClientBundleDir').orNull
+def standardClientDescriptorHash = ''
+def standardClientRevision = ''
+if (standardClientBundle) {
+    def bundle = file(standardClientBundle)
+    def descriptorFile = new File(bundle, 'client-bundle.json')
+    if (!descriptorFile.isFile()) throw new GradleException('Standard client bundle has no client-bundle.json')
+    def descriptor = new groovy.json.JsonSlurper().parse(descriptorFile)
+    def lockFile = rootProject.file('profiles/standard-client/sources.lock.json')
+    def lock = new groovy.json.JsonSlurper().parse(lockFile)
+    def sha = { File file -> java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() }
+    if (descriptor.formatVersion != 1 || descriptor.scope != 'esteria-client-bundle' || descriptor.profile != 'standard-client' ||
+            descriptor.clientRevision != lock.sources.client.commit || descriptor.sourceLockSha256 != sha(lockFile) ||
+            descriptor.protocol.quest_slots != 25 || descriptor.protocol.container_slots != 36 ||
+            descriptor.androidRuntimeQualified != false || descriptor.gameplayQualified != false)
+        throw new GradleException('Unexpected standard client bundle descriptor')
+    if (!esteriaClientBundle || descriptor.shaderTools.clientRevision != esteriaShaderToolsRevision ||
+            descriptor.shaderTools.inputLockSha256 != esteriaShaderToolsPin)
+        throw new GradleException('The standard client was checked against another shader translator than the packaged one')
+    standardClientDescriptorHash = sha(descriptorFile)
+    standardClientRevision = descriptor.clientRevision
+    def standardAssets = layout.buildDirectory.dir('generated/standardClient')
+    def stageStandard = tasks.register('stageStandardClientBundle') {
+        inputs.dir(bundle); outputs.dir(standardAssets)
+        doLast {
+            def target = new File(standardAssets.get().asFile, 'profiles/standard-client'); delete target; target.mkdirs()
+            new File(target, 'client-bundle.json').bytes = descriptorFile.bytes
+            descriptor.files.each { name, pin ->
+                def source = new File(bundle, name)
+                if (!source.isFile() || source.length() != pin.bytes || sha(source) != pin.sha256)
+                    throw new GradleException('Standard client bundle file differs from its descriptor: ' + name)
+                def destination = new File(target, name); destination.parentFile.mkdirs()
+                java.nio.file.Files.copy(source.toPath(), destination.toPath())
+            }
+        }
+    }
+    android.sourceSets.main.assets.srcDir(standardAssets)
+    tasks.named('preBuild').configure { dependsOn stageStandard }
+}
+android.defaultConfig.buildConfigField 'boolean', 'STANDARD_CLIENT_PACKAGED', standardClientBundle ? 'true' : 'false'
+android.defaultConfig.buildConfigField 'String', 'STANDARD_CLIENT_BUNDLE_SHA256', '"' + standardClientDescriptorHash + '"'
+android.defaultConfig.buildConfigField 'String', 'STANDARD_CLIENT_REVISION', '"' + standardClientRevision + '"'
+
+// The Direct3D 9 layer servers' own Windows clients draw through, when -PwindowsClientLayersDir names what
+// tools/windows_client_bundle.py built from runtime/windows-client/sources.lock.json.
+def windowsClientLayers = providers.gradleProperty('windowsClientLayersDir').orNull
+def windowsClientLayersHash = ''
+if (windowsClientLayers) {
+    def folder = file(windowsClientLayers)
+    def descriptorFile = new File(folder, 'layers.json')
+    if (!descriptorFile.isFile()) throw new GradleException('The Windows client layers have no layers.json')
+    def descriptor = new groovy.json.JsonSlurper().parse(descriptorFile)
+    def pinned = new groovy.json.JsonSlurper().parse(rootProject.file('runtime/windows-client/sources.lock.json')).direct3d
+    def sha = { File file -> java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() }
+    if (descriptor.formatVersion != 1 || descriptor.scope != 'azerrothmulti-windows-client-layers' || descriptor.version != pinned.version ||
+            pinned.files.any { name, pin -> descriptor.files[name]?.sha256 != pin.sha256 })
+        throw new GradleException('The Windows client layers differ from their pins')
+    windowsClientLayersHash = sha(descriptorFile)
+    def layerAssets = layout.buildDirectory.dir('generated/windowsClientLayers')
+    def stageLayers = tasks.register('stageWindowsClientLayers') {
+        inputs.dir(folder); outputs.dir(layerAssets)
+        doLast {
+            def target = new File(layerAssets.get().asFile, 'windows-client-layers'); delete target; target.mkdirs()
+            new File(target, 'layers.json').bytes = descriptorFile.bytes
+            descriptor.files.each { name, pin ->
+                def source = new File(folder, name)
+                if (!source.isFile() || source.length() != pin.bytes || sha(source) != pin.sha256)
+                    throw new GradleException('Windows client layer differs from its descriptor: ' + name)
+                def destination = new File(target, name); destination.parentFile.mkdirs()
+                java.nio.file.Files.copy(source.toPath(), destination.toPath())
+            }
+        }
+    }
+    android.sourceSets.main.assets.srcDir(layerAssets)
+    tasks.named('preBuild').configure { dependsOn stageLayers }
+}
+android.defaultConfig.buildConfigField 'boolean', 'WINDOWS_CLIENT_PACKAGED', windowsClientLayers ? 'true' : 'false'
+android.defaultConfig.buildConfigField 'String', 'WINDOWS_CLIENT_LAYERS_SHA256', '"' + windowsClientLayersHash + '"'
 
 // The Esteria profile's controller AddOns (ConsolePortLK and the Esteria controller setup), when
 // -PesteriaControllerAddOnsDir names a bundle that tools/esteria_controller_addons.py built from

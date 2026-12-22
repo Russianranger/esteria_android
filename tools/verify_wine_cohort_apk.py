@@ -140,6 +140,30 @@ def complete(args):
         expected.update(client_members)
         proof['esteriaClient']=dict(clientRevision=described['clientRevision'],shaderTools=described['shaderTools'],
             descriptor=client_members['assets/profiles/esteria-custom/client-bundle.json'])
+    standard_client=getattr(args,'standard_client_bundle',None)
+    if standard_client is not None:
+        # This app's client in the ordinary 3.3.5a layout; its shader translator is the Esteria bundle's.
+        described=json.loads(release.client.small(standard_client/'client-bundle.json'))
+        members={'assets/profiles/standard-client/client-bundle.json':release.client.identity(standard_client/'client-bundle.json')}
+        members.update({'assets/profiles/standard-client/'+name:pin for name,pin in described['files'].items()})
+        client_members.update(members)
+        expected.update(members)
+        proof['standardClient']=dict(clientRevision=described['clientRevision'],protocol=described['protocol'],
+            shaderTools=described['shaderTools'],descriptor=members['assets/profiles/standard-client/client-bundle.json'])
+    windows_layers=getattr(args,'windows_client_layers',None)
+    if windows_layers is not None:
+        # The Direct3D 9 layer for servers' own Windows clients, with its licence.
+        described=json.loads(release.client.small(windows_layers/'layers.json'))
+        members={'assets/windows-client-layers/layers.json':release.client.identity(windows_layers/'layers.json')}
+        members.update({'assets/windows-client-layers/'+name:pin for name,pin in described['files'].items()})
+        client_members.update(members)
+        expected.update(members)
+        proof['windowsClientLayers']=dict(name=described['name'],version=described['version'],files=described['files'])
+    # The server recipes, byte for byte from the repository.
+    recipes={'assets/server-recipes/'+path.name:release.client.identity(path)
+        for path in sorted((release.ROOT/'config/server-recipes').glob('*.json'))}
+    client_members.update(recipes)
+    expected.update(recipes)
     controller_addons=getattr(args,'esteria_controller_addons',None)
     if controller_addons is not None:
         # The Esteria controller AddOns (ConsolePortLK and the setup AddOn): the descriptor and its archive, stored as pinned.
@@ -200,6 +224,8 @@ def main():
     parser.add_argument('--stock-renderer-provider',type=Path)
     parser.add_argument('--esteria-bundle',type=Path,help='Esteria profile bundle directory packaged with -PesteriaProfileBundleDir')
     parser.add_argument('--esteria-client-bundle',type=Path,help='Esteria client bundle directory packaged with -PesteriaClientBundleDir')
+    parser.add_argument('--standard-client-bundle',type=Path,help='standard client bundle directory packaged with -PstandardClientBundleDir')
+    parser.add_argument('--windows-client-layers',type=Path,help='Direct3D layer directory packaged with -PwindowsClientLayersDir')
     parser.add_argument('--esteria-controller-addons',type=Path,help='Esteria controller AddOn bundle packaged with -PesteriaControllerAddOnsDir')
     args=parser.parse_args();require(not args.output.exists(),'cohort-apk-evidence-output-exists')
     result=complete(args)

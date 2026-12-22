@@ -29,10 +29,20 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /** Installs the source-matched reconstructed PE files, separately from imported game data.
- * The stock client, or the Esteria profile's (its client revision's build with the 1000-slot quest
- * protocol, packaged under profiles/esteria-custom/ and pinned by its bundle descriptor). Both use
- * runtimes/client-arm64, which the profile store keeps with each profile. */
+ * The stock client, or a build of the newer client pinned by its bundle descriptor: the Esteria
+ * profile's with the 1000-slot quest protocol (profiles/esteria-custom/), or the one for servers that
+ * keep the ordinary 3.3.5a layout (profiles/standard-client/), which uses the Esteria build's shader
+ * translator. All use runtimes/client-arm64, which the profile store keeps with each profile. */
 public final class ClientRuntimeSetup {
+    /** A packaged client build: where it lies, its cache, and the protocol the server must speak. */
+    private enum Build {
+        STOCK("", "client-arm64", 25, 254), ESTERIA(ShaderToolsSetup.ESTERIA_ASSETS, "esteria-client-arm64", 1000, 254),
+        STANDARD("profiles/standard-client/", "standard-client-arm64", 25, 36);
+        final String assets, cache; final int quests, containers;
+        Build(String assets, String cache, int quests, int containers) {
+            this.assets = assets; this.cache = cache; this.quests = quests; this.containers = containers;
+        }
+    }
     private static final String ARCHIVE = "client-runtime/client-arm64.archive";
     private final AssetManager assets;
     private final Path store, cache;
@@ -42,16 +52,32 @@ public final class ClientRuntimeSetup {
     private final long freshFreeBytes;
     private final boolean localAccountHandoff;
 
-    public ClientRuntimeSetup(Context context, Path privateRoot) throws IOException { this(context, privateRoot, false); }
+    public ClientRuntimeSetup(Context context, Path privateRoot) throws IOException { this(context, privateRoot, Build.STOCK); }
 
-    /** The Esteria profile's client, for the Esteria server's 1000 quest slots. */
-    public static ClientRuntimeSetup esteria(Context context, Path privateRoot) throws IOException {
-        return new ClientRuntimeSetup(context, privateRoot, true);
+    /** This app's client for a recipe's server; an exception says why there is none. */
+    public static ClientRuntimeSetup forRecipe(Context context, Path privateRoot, io.github.russianranger.esteria.core.profile.ServerRecipe recipe) throws IOException {
+        Build build = build(recipe);
+        if (build == null) throw new IOException("This app's own client does not speak " + recipe.label + "'s layout ("
+                + recipe.questLogSlots + " quest slots, " + recipe.containerSlots + " container slots). Choose the Windows client in Setup → Client.");
+        if (!packaged(build)) throw new IOException("This build does not include the client " + recipe.label + " needs. Install a build that includes it.");
+        return new ClientRuntimeSetup(context, privateRoot, build);
+    }
+    /** Whether this installation carries a client of its own for the recipe's server. */
+    public static boolean packagedFor(io.github.russianranger.esteria.core.profile.ServerRecipe recipe) {
+        Build build = build(recipe); return build != null && packaged(build);
+    }
+    private static Build build(io.github.russianranger.esteria.core.profile.ServerRecipe recipe) {
+        for (Build build : new Build[]{Build.ESTERIA, Build.STANDARD})
+            if (build.quests == recipe.questLogSlots && build.containers == recipe.containerSlots) return build;
+        return null;
+    }
+    private static boolean packaged(Build build) {
+        // The standard build translates shaders with the Esteria bundle's tools, so it needs both.
+        return BuildConfig.ESTERIA_CLIENT_PACKAGED && (build == Build.ESTERIA || build == Build.STANDARD && BuildConfig.STANDARD_CLIENT_PACKAGED);
     }
 
-    private ClientRuntimeSetup(Context context, Path privateRoot, boolean esteria) throws IOException {
-        if (esteria && !BuildConfig.ESTERIA_CLIENT_PACKAGED) throw new IOException("This build does not include the Esteria client");
-        prefix = esteria ? ShaderToolsSetup.ESTERIA_ASSETS : "";
+    private ClientRuntimeSetup(Context context, Path privateRoot, Build build) throws IOException {
+        prefix = build.assets;
         assets = context.getApplicationContext().getAssets();
         byte[] raw = asset(prefix + "client-runtime/provider.json");
         try {
@@ -63,18 +89,21 @@ public final class ClientRuntimeSetup {
                 throw new IOException("Unexpected reconstructed client provider scope");
             revision = proof.getString("sourceRevision"); buildId = proof.getString("buildId");
             if (!buildId.matches("[A-Za-z0-9._-]{1,96}")) throw new IOException("Invalid client build identity");
-            if (esteria) {
+            if (build != Build.STOCK) {
                 // The descriptor this build compiled in pins the provider; its revision and source lock are the client's.
                 byte[] bundle = asset(prefix + "client-bundle.json");
-                if (BuildConfig.ESTERIA_CLIENT_BUNDLE_SHA256.isEmpty() || !hash(bundle).equals(BuildConfig.ESTERIA_CLIENT_BUNDLE_SHA256))
-                    throw new IOException("Esteria client bundle descriptor differs from this build");
+                String pinned = build == Build.ESTERIA ? BuildConfig.ESTERIA_CLIENT_BUNDLE_SHA256 : BuildConfig.STANDARD_CLIENT_BUNDLE_SHA256;
+                if (pinned.isEmpty() || !hash(bundle).equals(pinned))
+                    throw new IOException("Client bundle descriptor differs from this build");
                 JSONObject descriptor = new JSONObject(new String(bundle, StandardCharsets.UTF_8));
                 if (descriptor.getInt("formatVersion") != 1 || !"esteria-client-bundle".equals(descriptor.getString("scope")) ||
-                        !"esteria-custom".equals(descriptor.getString("profile")) ||
+                        !(build == Build.ESTERIA ? "esteria-custom" : "standard-client").equals(descriptor.getString("profile")) ||
                         !hash(raw).equals(descriptor.getJSONObject("files").getJSONObject("client-runtime/provider.json").getString("sha256")))
-                    throw new IOException("Esteria client provider differs from its bundle descriptor");
-                compatibility = RendererCompatibility.select(descriptor.getString("clientRevision"), descriptor.getString("sourceLockSha256"),
-                        io.github.russianranger.esteria.core.content.ContentProfile.CUSTOM_ID, proof, "", null, null);
+                    throw new IOException("Client provider differs from its bundle descriptor");
+                compatibility = build == Build.ESTERIA
+                    ? RendererCompatibility.select(descriptor.getString("clientRevision"), descriptor.getString("sourceLockSha256"),
+                        io.github.russianranger.esteria.core.content.ContentProfile.CUSTOM_ID, proof, "", null, null)
+                    : RendererCompatibility.paired(descriptor, proof, BuildConfig.ESTERIA_SHADER_TOOLS_REVISION, BuildConfig.ESTERIA_SHADER_TOOLS_PIN);
             } else {
                 String approved = BuildConfig.RENDERER_COMPATIBILITY_SHA256;
                 boolean hasDescriptor = Arrays.asList(assets.list("client-runtime")).contains("renderer-compatibility.json");
@@ -84,8 +113,8 @@ public final class ClientRuntimeSetup {
                         BuildConfig.CONTENT_PROFILE, proof, approved, compatibilityBytes, shaderTools);
             }
             JSONObject protocol = proof.getJSONObject("protocol");
-            if (protocol.length() != 4 || protocol.getInt("build") != 12340 || protocol.getInt("container_slots") != 254 ||
-                    protocol.getInt("quest_slots") != (esteria ? 1000 : 25) || protocol.getInt("max_class_id") != 32)
+            if (protocol.length() != 4 || protocol.getInt("build") != 12340 || protocol.getInt("container_slots") != build.containers ||
+                    protocol.getInt("quest_slots") != build.quests || protocol.getInt("max_class_id") != 32)
                 throw new IOException("Reconstructed client protocol does not match the selected server");
             localAccountHandoff = proof.has("capabilities");
             if (localAccountHandoff) requireLocalLoginCapability(proof.getJSONObject("capabilities"));
@@ -119,7 +148,7 @@ public final class ClientRuntimeSetup {
                     freshFreeBytes != plan.archiveBytes + plan.expectedFileBytes + limits.maxMetadataBytes + (64L << 20))
                 throw new IOException("Invalid client inventory or storage reserve");
             store = privateRoot.resolve("runtimes/client-arm64");
-            cache = privateRoot.resolve(esteria ? "runtime-embedded-cache/esteria-client-arm64" : "runtime-embedded-cache/client-arm64");
+            cache = privateRoot.resolve("runtime-embedded-cache/" + build.cache);
             try (AssetFileDescriptor descriptor = assets.openFd(prefix + ARCHIVE)) {
                 if (descriptor.getLength() != plan.archiveBytes) throw new IOException("Bundled client archive size differs");
             }
@@ -149,6 +178,7 @@ public final class ClientRuntimeSetup {
         compatibility.requirePreparedShaders(shaders.clientRevision, shaders.toolManifestSha256);
     }
     public String buildId() { return buildId; }
+    /** One of the newer client's builds (Esteria's or the standard one), not the stock profile's. */
     public boolean esteria() { return !prefix.isEmpty(); }
 
     /** The live session owner must establish the owned account and both local services first. */

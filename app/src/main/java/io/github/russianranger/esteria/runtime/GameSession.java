@@ -79,6 +79,13 @@ public final class GameSession {
         final io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns;
         /** The bottom-screen companion's port and token for the client; empty when the companion is off. */
         final java.util.Map<String,String> companion;
+        /** The server's own Windows client, when the profile plays with it instead of this app's; else null. */
+        final WindowsClientSetup.Launch windows;
+        /** A session that plays with the server's own Windows client: no shaders, no companion. */
+        public EsteriaSetup(RuntimeSetup wine,ServerRuntimeSetup server,ServerPackage profile,Path world,WindowsClientSetup.Launch windows) {
+            this.wine=wine;this.server=server;this.profile=profile;this.world=world;this.windows=windows;
+            this.shaderTools=null;this.shaders=null;this.addOns=windows.addOns;this.companion=java.util.Map.of();
+        }
         public EsteriaSetup(RuntimeSetup wine,ShaderToolsSetup shaderTools,ShaderSetup.Result shaders,ServerRuntimeSetup server,
                 ServerPackage profile,Path world) {
             this(wine,shaderTools,shaders,server,profile,world,null);
@@ -92,7 +99,7 @@ public final class GameSession {
                 ServerPackage profile,Path world,io.github.russianranger.esteria.core.runtime.install.ClientLaunchView.BundledAddOns addOns,
                 java.util.Map<String,String> companion) {
             this.wine=wine;this.shaderTools=shaderTools;this.shaders=shaders;this.server=server;this.profile=profile;this.world=world;
-            this.addOns=addOns;this.companion=companion==null?java.util.Map.of():java.util.Map.copyOf(companion);
+            this.addOns=addOns;this.companion=companion==null?java.util.Map.of():java.util.Map.copyOf(companion);this.windows=null;
         }
         /** The world pointer and database receipt the session was set up with are still current. */
         void requireUnchanged(Path root)throws IOException {
@@ -124,6 +131,40 @@ public final class GameSession {
             if(OWNERS.putIfAbsent(root,owner)!=null)throw new IOException("Previous game session ownership remains retained");
             return owner;
         }catch(IOException|RuntimeException error){try{leases.close();}catch(IOException cleanup){error.addSuppressed(cleanup);}throw error;}
+    }
+    /** A recipe profile's session with the server's own Windows client: the same servers, another client process. */
+    public static Handle beginWindows(Context context,Path root,EsteriaSetup setup,GuestBridgeSetup bridges,TurnipSetup turnip,Events events)throws IOException {
+        background();
+        if(context==null||root==null||setup==null||setup.windows==null||bridges==null||setup.world==null||
+                !root.equals(context.getFilesDir().getCanonicalFile().toPath()))
+            throw new IOException("Typed Windows client setup and private canonical application storage required");
+        bridges.requireWineArchive(setup.wine.archiveSha256());
+        if(turnip!=null){turnip.requireWineArchive(setup.wine.archiveSha256());if(turnip.current()==null)throw new IOException("Prepare the selected Turnip provider first");}
+        if(bridges.current()==null||setup.wine.current()==null)throw new IOException("Prepare Wine and the presentation providers first");
+        if(OWNERS.containsKey(root))throw new IOException("Previous game session ownership remains retained");
+        Leases leases=claim(root);
+        try {
+            setup.requireUnchanged(root);
+            Handle owner=new Handle(context.getApplicationContext(),root,null,null,bridges,turnip,events,leases,setup);
+            if(OWNERS.putIfAbsent(root,owner)!=null)throw new IOException("Previous game session ownership remains retained");
+            return owner;
+        }catch(IOException|RuntimeException error){try{leases.close();}catch(IOException cleanup){error.addSuppressed(cleanup);}throw error;}
+    }
+    /** The Wine prefix for Windows clients, made (or found complete) before a session; nothing of the client runs. */
+    public static void prepareWindowsClient(Context context,Path root,WindowsClientSetup.Launch launch,TurnipSetup turnip,
+            RuntimeWork.Progress progress,RuntimeWork.Cancellation cancelled)throws IOException {
+        background();
+        try(ClientLaunchSetup.Lease lease=ClientLaunchSetup.claim(root)) {
+            if(WindowsClientSetup.prefixPrepared(lease.work,launch))return;
+            ClientPresentationSession display=ClientPresentationSession.begin(context,ClientPresentationSession.Prepared.inspect(context,lease.work),null);
+            IOException failure=null;
+            try{display.prepareWindowsClient(lease.workLease(),launch,turnip,progress,cancelled);}
+            catch(IOException|RuntimeException error){failure=error instanceof IOException?(IOException)error:new IOException("Windows client preparation failed",error);}
+            try{display.close(Duration.ofSeconds(20));}
+            catch(IOException cleanup){if(failure==null)failure=cleanup;else failure.addSuppressed(cleanup);}
+            if(failure!=null)throw failure;
+            WindowsClientSetup.recordPrefix(lease.work,launch);
+        }
     }
     /** Known cleanup only; never steals an allocated/running caller's session. */
     public static void retryPendingCleanup(Context context,Path root,Duration timeout)throws IOException {
@@ -251,6 +292,9 @@ public final class GameSession {
             EsteriaServer.Session esteriaServer=esteriaServers;
             if(esteriaServer!=null)esteriaServer.diagnosticLogs().forEach((name,path)->result.put("game.server.esteria."+name+".log",path));
             if(display!=null)display.diagnosticLogs().forEach((name,path)->result.put("game.presentation."+name,path));
+            // The Direct3D layer's own log: the device, its features and the client's display modes.
+            if(esteria!=null&&esteria.windows!=null)
+                result.put("game.windowsClient.d3d9.log",leases.client.work.resolve("windows-client/logs/"+esteria.windows.client.name().replaceFirst("(?i)\\.exe$","")+"_d3d9.log"));
             return java.util.Collections.unmodifiableMap(result);
         }
         /** Observed native wrapper groups only. PRoot guest tracees can detach;
@@ -324,6 +368,7 @@ public final class GameSession {
             updates.update("game-database-starting","",0,-1);
             database=ServerDatabaseService.start(context,root,esteria.server);
             long databaseDeadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(3);
+            if(esteria.windows!=null){startWindows(updates,stop,databaseDeadline);return;}
             ShaderSetup.Result shaders=ShaderSetup.requireCurrent(context,root,esteria.wine,esteria.shaderTools,esteria.shaders,updates,stop);
             // Esteria's own UI includes AddOns kept loose in the client folder, as on Windows, and the
             // app's controller AddOns (ConsolePort and its setup) join them.
@@ -331,21 +376,7 @@ public final class GameSession {
             if(view==null||!view.plan.importedGeneration.equals(shaders.importGeneration))
                 throw new IOException("Current client data and shaders differ; prepare the Esteria client again");
             consolePort=view.plan.consolePort;
-            check(stop);updates.update("game-database-starting","",0,-1);
-            try{ServerDatabaseService.awaitReady(database,databaseDeadline,stop);}
-            catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Database startup interrupted; owner retained",error);}
-            check(stop);updates.update("server-session-starting","",0,-1);
-            esteriaServers=EsteriaServer.startServers(context,root,esteria.server,esteria.profile,esteria.world);
-            StartupCancellation serverStartup=new StartupCancellation(stop);
-            PresentationStart display=new PresentationStart(view.work);
-            Thread displayOwner=new Thread(display,"esteria-presentation-start");displayOwner.setDaemon(true);displayOwner.start();
-            try {
-                esteriaServers.awaitReady((phase,path,completed,total)->updates.update("server-session-esteria",phase,completed,total),
-                        serverStartup,TimeUnit.MINUTES.toNanos(20));
-                serverStartup.handOff();
-            } finally {display.join(displayOwner);}
-            display.rethrow();check(stop);
-            if(!esteriaServers.isReady()||!database.isAlive())throw new IOException("Owned local services exited before client startup");
+            startServices(view.work,updates,stop,databaseDeadline);
             handoff=esteriaLogin(view,database.instanceUuid());
             check(stop);esteria.requireUnchanged(root);
             rendererObservation=GameRendererObservation.beforeStart(view.work);
@@ -354,10 +385,70 @@ public final class GameSession {
             state=State.CLIENT_STARTED;updates.update("client-started-not-gameplay-qualified","",0,-1);
             monitor=new Thread(this::monitor,"esteria-game-session-owner");monitor.setDaemon(true);monitor.start();
         }
+        /** The same services, then the server's own Windows client in place of this app's. */
+        private void startWindows(RuntimeWork.Progress updates,RuntimeWork.Cancellation stop,long databaseDeadline)throws IOException {
+            startServices(leases.client.work,updates,stop,databaseDeadline);
+            String account;
+            try(OwnedLogin login=ownedLogin(database.instanceUuid())){account=new String(login.username);}
+            check(stop);esteria.requireUnchanged(root);
+            consolePort=esteria.addOns!=null;
+            process=presentation.startWindowsClient(esteria.windows,turnip,account);
+            state=State.CLIENT_STARTED;updates.update("client-started-not-gameplay-qualified","",0,-1);
+            monitor=new Thread(this::monitor,"esteria-game-session-owner");monitor.setDaemon(true);monitor.start();
+        }
+        /** Whether this session plays with the server's own Windows client, whose login the player does. */
+        public boolean windowsClient(){return esteria!=null&&esteria.windows!=null;}
+        /** Why a Windows client ended early, in its runner's words; empty otherwise. */
+        public String windowsClientFailure(){ClientPresentationSession display=presentation;return !windowsClient()||display==null?"":display.windowsClientFailure();}
+        /**
+         * The player's request on a Windows client's login screen: types this profile's password and Enter into the
+         * field that has the cursor (the account name is already filled in). The password goes only to the private display.
+         */
+        public void typeLogin()throws IOException {
+            background();
+            if(!windowsClient()||state!=State.CLIENT_STARTED||!isClientAlive())throw new IOException("The game's own client is not running");
+            try(OwnedLogin login=ownedLogin(database.instanceUuid())) {
+                int erase=24,count=erase+login.password.length+1;
+                int[] keys=new int[count*2];boolean[] down=new boolean[count*2];
+                for(int index=0;index<count;index++) {
+                    // Base-level keys: the client reads the password without regard to case.
+                    int key=index<erase?0xff08:index==count-1?0xff0d:Character.toLowerCase(login.password[index-erase]);
+                    keys[index*2]=keys[index*2+1]=key;down[index*2]=true;
+                }
+                try{presentation.input().keySequence(keys,down);}finally{Arrays.fill(keys,0);}
+            }
+        }
+        /** Database ready, both servers and the display started; every failure is thrown here. */
+        private void startServices(Path work,RuntimeWork.Progress updates,RuntimeWork.Cancellation stop,long databaseDeadline)throws IOException {
+            check(stop);updates.update("game-database-starting","",0,-1);
+            try{ServerDatabaseService.awaitReady(database,databaseDeadline,stop);}
+            catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Database startup interrupted; owner retained",error);}
+            check(stop);updates.update("server-session-starting","",0,-1);
+            esteriaServers=EsteriaServer.startServers(context,root,esteria.server,esteria.profile,esteria.world);
+            StartupCancellation serverStartup=new StartupCancellation(stop);
+            PresentationStart display=new PresentationStart(work);
+            Thread displayOwner=new Thread(display,"esteria-presentation-start");displayOwner.setDaemon(true);displayOwner.start();
+            try {
+                esteriaServers.awaitReady((phase,path,completed,total)->updates.update("server-session-esteria",phase,completed,total),
+                        serverStartup,TimeUnit.MINUTES.toNanos(20));
+                serverStartup.handOff();
+            } finally {display.join(displayOwner);}
+            display.rethrow();check(stop);
+            if(!esteriaServers.isReady()||!database.isAlive())throw new IOException("Owned local services exited before client startup");
+        }
         /** The account the Esteria database setup created (runtime/esteria_server.py, the shared account helper). */
         private LocalAccountHandoff esteriaLogin(ClientLaunchSetup.Prepared view,String uuid)throws IOException {
+            try(OwnedLogin login=ownedLogin(uuid)){return client.prepareLocalLogin(view.plan,view.view,login.username,login.password);}
+        }
+        /** The app's own account for this profile's database, erased when closed. */
+        private final class OwnedLogin implements AutoCloseable {
+            final char[] username,password;
+            OwnedLogin(char[] username,char[] password){this.username=username;this.password=password;}
+            @Override public void close(){Arrays.fill(username,'\0');Arrays.fill(password,'\0');}
+        }
+        private OwnedLogin ownedLogin(String uuid)throws IOException {
             Path state=EsteriaServer.work(root).resolve("state"),journal=state.resolve("accounts/local-player.json");
-            byte[] raw=null;char[] username=null,password=null;
+            byte[] raw=null;
             try {
                 JSONObject prepared=new JSONObject(new String(read(state.resolve("esteria-database.json"),1<<20),StandardCharsets.UTF_8));
                 String revision=esteria.profile.serverRevision();
@@ -376,10 +467,9 @@ public final class GameSession {
                         !intent.getString("username").matches("EST[0-9A-F]{14}")||!intent.getString("password").matches("[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{16}")||
                         !intent.getString("saltHex").matches("[0-9a-f]{64}")||!intent.getString("verifierHex").matches("[0-9a-f]{64}"))
                     throw new IOException("Owned account journal is not ready for this server's database");
-                username=intent.getString("username").toCharArray();password=intent.getString("password").toCharArray();
-                return client.prepareLocalLogin(view.plan,view.view,username,password);
+                return new OwnedLogin(intent.getString("username").toCharArray(),intent.getString("password").toCharArray());
             }catch(JSONException|ErrnoException error){throw new IOException("Invalid private owned account journal; preserved");}
-            finally{if(raw!=null)Arrays.fill(raw,(byte)0);if(username!=null)Arrays.fill(username,'\0');if(password!=null)Arrays.fill(password,'\0');}
+            finally{if(raw!=null)Arrays.fill(raw,(byte)0);}
         }
         /** Display startup on its own thread while the servers start; failures return to start(). */
         private final class PresentationStart implements Runnable {

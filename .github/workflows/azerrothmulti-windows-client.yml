@@ -38,6 +38,9 @@ jobs:
           mkdir -p out
           nohup python3 tools/public_client.py --output "$RUNNER_TEMP/client" > out/client.log 2>&1 &
           echo $! > "$RUNNER_TEMP/client.pid"
+          # A source that is gone shows at once; do not build a server for nothing.
+          sleep 60; cat out/client.log
+          kill -0 "$(cat "$RUNNER_TEMP/client.pid")"
       - name: The app's Wine filesystem and Direct3D layer
         run: |
           set -euo pipefail

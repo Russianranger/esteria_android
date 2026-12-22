@@ -1410,14 +1410,13 @@ public final class SessionService extends Service {
             +leftOut(database.result)+moved;
         // The client side too, once this profile has a client: its runtime, translator and shaders, fully checked.
         String client="";
-        if(!ownClientPackaged()) client="";
+        if(!activeNamed.windowsClient()&&!ClientRuntimeSetup.packagedFor(server.recipe())) client="";
         else if(new GameDataImporter(root.resolve("game")).resolveCurrent()!=null) {
             String chosen=locale!=null?locale:getSharedPreferences("world",MODE_PRIVATE).getString("locale","enUS");
             client=" "+prepareClient(chosen);
         } else client=" Link the "+label+" client to prepare its side.";
         status=prepared+client+(world==null?" Next: Maps → install maps into the server.":" Maps are installed; Start local game launches "+label+".");
     }
-    private static boolean ownClientPackaged(){return BuildConfig.ESTERIA_CLIENT_PACKAGED;}
     /** The client the profile plays with, prepared ahead of the first start; one sentence for the status. */
     private String prepareClient(String locale) throws IOException {
         ShaderSetup.Result shaders=prepareEsteriaClient(locale,true);
@@ -2021,7 +2020,7 @@ public final class SessionService extends Service {
     }
     /** This app's client in the build the profile's server needs. */
     private ClientRuntimeSetup ownClient() throws IOException {
-        return ClientRuntimeSetup.esteria(this,root);
+        return ClientRuntimeSetup.forRecipe(this,root,activeProfile.recipe());
     }
     /** The companion's link for an Esteria session, when the player chose it and the build bundles its add-on. */
     private CompanionLink startCompanion(boolean addOnsBundled) {
@@ -2042,7 +2041,6 @@ public final class SessionService extends Service {
      * runs, and a damaged generation is set aside and rebuilt.
      */
     private ShaderSetup.Result prepareEsteriaClient(String locale,boolean rebuild) throws IOException {
-        if(!BuildConfig.ESTERIA_CLIENT_PACKAGED)throw new IOException("This build does not include the Esteria client. Install a build that includes it.");
         if(!BuildConfig.PROOT_PACKAGED||!BuildConfig.GUEST_BRIDGES_PACKAGED||!BuildConfig.TURNIP_PACKAGED)
             throw new IOException("This build does not include the complete local game profile");
         if(locale==null||!java.util.Set.of("deDE","enGB","enUS","esES","frFR","koKR","zhCN","zhTW","enCN","enTW","esMX","ruRU").contains(locale))

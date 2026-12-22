@@ -299,6 +299,15 @@ tasks.register('serverRecipeTest', JavaExec) {
 }
 check.dependsOn serverRecipeTest
 
+// A server's own Windows client in a linked folder: which program, what comes with it, and the owner's word.
+tasks.register('windowsClientFolderTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.russianranger.esteria.core.windowsclient.WindowsClientFolderTests'
+    maxHeapSize = '64m'
+}
+check.dependsOn windowsClientFolderTest
+
 // The one line Setup shows for a recorded failure, from every record format the app has written.
 tasks.register('recordedFailureTest', JavaExec) {
     dependsOn testClasses

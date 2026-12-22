@@ -80,6 +80,9 @@ on:
       - 'tools/acquire_esteria_bundle.py'
       - 'profiles/esteria/client-bundle.lock.json'
       - 'tools/esteria_client_bundle.py'
+      - 'profiles/standard-client/client-bundle.lock.json'
+      - 'tools/windows_client_bundle.py'
+      - 'runtime/windows-client/**'
       - 'profiles/esteria/controller-addons.lock.json'
       - 'profiles/esteria/addons/**'
       - 'tools/esteria_controller_addons.py'
@@ -423,6 +426,20 @@ jobs:
           set -euo pipefail
           python3 tools/esteria_client_bundle.py acquire --output "$RUNNER_TEMP/esteria-client-bundle" | tee out/coherent-evidence/esteria-client-bundle.json
           echo "ESTERIA_CLIENT_BUNDLE_DIR=$RUNNER_TEMP/esteria-client-bundle" >> "$GITHUB_ENV"
+      - name: Acquire the pinned standard-layout client bundle
+        if: github.ref == 'refs/heads/azerrothmulti' && hashFiles('profiles/standard-client/client-bundle.lock.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/esteria_client_bundle.py acquire --layout standard --output "$RUNNER_TEMP/standard-client-bundle" | tee out/coherent-evidence/standard-client-bundle.json
+          echo "STANDARD_CLIENT_BUNDLE_DIR=$RUNNER_TEMP/standard-client-bundle" >> "$GITHUB_ENV"
+      - name: Fetch the pinned Direct3D layer for servers' own Windows clients
+        if: github.ref == 'refs/heads/azerrothmulti'
+        run: |
+          set -euo pipefail
+          python3 tools/windows_client_bundle.py build --output "$RUNNER_TEMP/windows-client-layers" | tee out/coherent-evidence/windows-client-layers.json
+          echo "WINDOWS_CLIENT_LAYERS_DIR=$RUNNER_TEMP/windows-client-layers" >> "$GITHUB_ENV"
       - name: Build the pinned Esteria controller AddOns (ConsolePortLK and its setup)
         if: (github.ref == 'refs/heads/multi-profile' || github.ref == 'refs/heads/azerrothmulti') && hashFiles('profiles/esteria/controller-addons.lock.json') != ''
         run: |
@@ -462,7 +479,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"}
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${STANDARD_CLIENT_BUNDLE_DIR:+-PstandardClientBundleDir="$STANDARD_CLIENT_BUNDLE_DIR"} ${WINDOWS_CLIENT_LAYERS_DIR:+-PwindowsClientLayersDir="$WINDOWS_CLIENT_LAYERS_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"}
       - name: Exercise actual SDK signing and isolated package identities with an explicit disposable fixture key
         run: |
           umask 077
@@ -537,6 +554,12 @@ jobs:
           fi
           if [ -n "${ESTERIA_CONTROLLER_ADDONS_DIR:-}" ]; then
             renderer_args+=(--esteria-controller-addons "$ESTERIA_CONTROLLER_ADDONS_DIR")
+          fi
+          if [ -n "${STANDARD_CLIENT_BUNDLE_DIR:-}" ]; then
+            renderer_args+=(--standard-client-bundle "$STANDARD_CLIENT_BUNDLE_DIR")
+          fi
+          if [ -n "${WINDOWS_CLIENT_LAYERS_DIR:-}" ]; then
+            renderer_args+=(--windows-client-layers "$WINDOWS_CLIENT_LAYERS_DIR")
           fi
           python3 tools/verify_wine_cohort_apk.py "${renderer_args[@]}" \
             --apk app/build/outputs/apk/debug/app-debug.apk \
@@ -684,7 +707,7 @@ jobs:
             -PserverDataToolsProviderDir="$SERVER_DATA_TOOLS_PROVIDER" \
             -PserverContentProviderDir="$SERVER_STOCK_PROVIDERS/content" \
             -PclientRuntimeArtifact="$BUILD_CLIENT_ARTIFACT" \
-            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"}
+            -PclientRuntimeSource="$BUILD_CLIENT_SOURCE" ${ESTERIA_BUNDLE_DIR:+-PesteriaProfileBundleDir="$ESTERIA_BUNDLE_DIR"} ${ESTERIA_CLIENT_BUNDLE_DIR:+-PesteriaClientBundleDir="$ESTERIA_CLIENT_BUNDLE_DIR"} ${STANDARD_CLIENT_BUNDLE_DIR:+-PstandardClientBundleDir="$STANDARD_CLIENT_BUNDLE_DIR"} ${WINDOWS_CLIENT_LAYERS_DIR:+-PwindowsClientLayersDir="$WINDOWS_CLIENT_LAYERS_DIR"} ${ESTERIA_CONTROLLER_ADDONS_DIR:+-PesteriaControllerAddOnsDir="$ESTERIA_CONTROLLER_ADDONS_DIR"}
       - name: Verify release provider bytes and nondebug unsigned APK identity without a key
         id: release_verified
         run: |
@@ -701,6 +724,12 @@ jobs:
           fi
           if [ -n "${ESTERIA_CONTROLLER_ADDONS_DIR:-}" ]; then
             renderer_args+=(--esteria-controller-addons "$ESTERIA_CONTROLLER_ADDONS_DIR")
+          fi
+          if [ -n "${STANDARD_CLIENT_BUNDLE_DIR:-}" ]; then
+            renderer_args+=(--standard-client-bundle "$STANDARD_CLIENT_BUNDLE_DIR")
+          fi
+          if [ -n "${WINDOWS_CLIENT_LAYERS_DIR:-}" ]; then
+            renderer_args+=(--windows-client-layers "$WINDOWS_CLIENT_LAYERS_DIR")
           fi
           python3 tools/verify_wine_cohort_apk.py "${renderer_args[@]}" \
             --apk app/build/outputs/apk/release/app-release-unsigned.apk \

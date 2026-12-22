@@ -24,6 +24,7 @@ import io.github.russianranger.esteria.runtime.ShaderSetup;
 import io.github.russianranger.esteria.runtime.TurnipSetup;
 import io.github.russianranger.esteria.runtime.ProotProcess;
 import io.github.russianranger.esteria.runtime.RuntimeSetup;
+import io.github.russianranger.esteria.runtime.WindowsClientSetup;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -344,6 +345,91 @@ public final class ClientPresentationSession implements AutoCloseable {
                 prepared.work,process,command,prepared.runtime.wineEnvironment(environment),mounts,bindings);
             return client;
         });
+    }
+    /**
+     * A server's own Windows client, by its runner (runtime/windows_client.py), as this owner's client process.
+     * The runner ends when the client does, with 0 when the client closed normally. {@code account} is the name
+     * filled in on the login screen; the password is typed by the player's own action, never passed here.
+     */
+    public OwnedProcess startWindowsClient(WindowsClientSetup.Launch launch,TurnipSetup turnip,String account)throws IOException {
+        background();return operations.run(()->{
+            check();if(!ready||clientStartAttempted)throw new IOException("Client presentation launch is unavailable or already attempted");
+            clientStartAttempted=true;providersUnchanged(prepared);
+            client=windowsRunner(launch,turnip,account,directory(session.resolve("client")),false);
+            return client;
+        });
+    }
+    /**
+     * Sets up the Wine prefix a Windows client runs in, on a private display of its own, under the caller's
+     * client-work lease; nothing of the client runs. The runner starts over whatever an interruption left.
+     */
+    public void prepareWindowsClient(ExclusiveFileLease lease,WindowsClientSetup.Launch launch,TurnipSetup turnip,
+            RuntimeWork.Progress progress,RuntimeWork.Cancellation cancelled)throws IOException {
+        background();
+        operations.run(()->{
+            check();
+            if(started)throw new IOException("Windows client preparation requires a fresh presentation owner");
+            started=true;providersUnchanged(prepared);
+            if(!lease.owns(prepared.work.resolve(".client-launch-setup.lock")))throw new IOException("The retained client work lease is required");
+            checkCancellation(cancelled);
+            progress.update("windows-client-display","",0,-1);
+            OwnedProcess server=launch("xserver",X11SessionPlan.server(display));
+            await(server,()->{checkCancellation(cancelled);return x11Socket();},null,null);
+            progress.update("windows-client-prefix","",0,-1);
+            Path process=directory(session.resolve(PREFIX_UPDATE_LEAF));
+            long startedAt=System.nanoTime(),deadline=startedAt+Duration.ofMinutes(20).toNanos();
+            prefixUpdater=windowsRunner(launch,turnip,"",process,true);
+            while(prefixUpdater.isAlive()) {
+                checkCancellation(cancelled);
+                if(!server.isAlive())throw new IOException("The private display ended while Windows was being set up for the client");
+                if(System.nanoTime()>=deadline)throw new IOException("Setting up Windows for the client took longer than 20 minutes");
+                try{Thread.sleep(200);}
+                catch(InterruptedException error){Thread.currentThread().interrupt();throw new IOException("Windows client preparation interrupted",error);}
+            }
+            if(prefixUpdater.wasForced()||prefixUpdater.exitCode()!=0||prefixUpdater.failure()!=null)
+                throw new IOException("Windows could not be set up for this client: "+runnerFailure(process.resolve("logs/stdout.log"),prefixUpdater.exitCode()),prefixUpdater.failure());
+            return null;
+        });
+    }
+    private OwnedProcess windowsRunner(WindowsClientSetup.Launch launch,TurnipSetup turnip,String account,Path process,boolean prepareOnly)throws IOException {
+        List<String> command=new ArrayList<>(List.of("/usr/bin/python3","-B","-s","-E",
+            io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_HELPERS+"/windows_client.py"));
+        command.addAll(launch.client.arguments(launch.digest,account,launch.locale,X11SessionPlan.GEOMETRY,frameCap,
+            launch.addOns==null?null:ClientLaunchView.BundledAddOns.GUEST,launch.addOns==null?List.of():launch.addOns.folders));
+        if(prepareOnly)command.add("--prepare-only");
+        List<ProotLaunch.Mount> mounts=new ArrayList<>();
+        mounts.add(new ProotLaunch.Mount(launch.helpers,io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_HELPERS));
+        mounts.add(new ProotLaunch.Mount(launch.layers,io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_LAYERS));
+        mounts.add(new ProotLaunch.Mount(prepared.bridgeRoot,GuestBridgeSetup.guestMount()));
+        if(launch.addOns!=null)mounts.add(new ProotLaunch.Mount(launch.addOns.root,ClientLaunchView.BundledAddOns.GUEST));
+        mounts.add(ProotLaunch.Mount.clientFolder(launch.client.folder));
+        Map<String,String> environment=new java.util.TreeMap<>(X11SessionPlan.environment(display));
+        if(turnip!=null) {
+            turnip.requireWineArchive(prepared.runtime.archiveSha256());Path driver=turnip.current();
+            if(driver==null)throw new IOException("Selected Turnip generation is not prepared");
+            mounts.add(new ProotLaunch.Mount(driver,TurnipSetup.guestMount()));
+            environment.putAll(turnip.selectedEnvironment(prepared.runtime.archiveSha256()));
+        }
+        return ProotProcess.startPresentation(context,prepared.runtime.installer(),prepared.runtime.packagePlan(),
+            prepared.work,process,command,prepared.runtime.wineEnvironment(environment),mounts,bindings);
+    }
+    /** The runner's own last word (it names files inside the client folder, never where that is). */
+    private static String runnerFailure(Path stdout,int exitCode) {
+        try {
+            if(Files.isRegularFile(stdout,LinkOption.NOFOLLOW_LINKS)&&Files.size(stdout)<=1<<20) {
+                List<String> lines=Files.readAllLines(stdout,StandardCharsets.UTF_8);
+                for(int index=lines.size()-1;index>=0;index--)if(lines.get(index).startsWith("{")) {
+                    org.json.JSONObject event=new org.json.JSONObject(lines.get(index));
+                    if("failed".equals(event.optString("event")))return event.optString("detail","unknown reason");
+                }
+            }
+        }catch(IOException|org.json.JSONException|java.io.UncheckedIOException unreadable){/* The exit code remains. */}
+        return "exit "+exitCode;
+    }
+    /** Why the Windows client's runner ended early; empty when it has nothing to say. */
+    public String windowsClientFailure() {
+        OwnedProcess child=client;
+        return child==null||child.isAlive()||child.exitCode()==0?"":runnerFailure(session.resolve("client/logs/stdout.log"),child.exitCode());
     }
     public int frameCap(){return frameCap;}
     public Map<String,String> presentationFacts(){return surface == null ? Map.of() : surface.presentationFacts();}
