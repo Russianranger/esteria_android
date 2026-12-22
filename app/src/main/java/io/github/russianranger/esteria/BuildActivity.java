@@ -80,6 +80,8 @@ public final class BuildActivity extends Activity {
     private volatile String databaseRevision;
     private String wanted, choicesShown = "";
     private volatile String choicesError = "";
+    private static final String BANNER = "Close other apps and games and keep the device charging. While a build runs, " + BuildConfig.APP_NAME
+        + " runs no servers, game or preparation.";
     private Path root;
     private Typeface display;
     private TextView banner, choicesIntro, kitDetails, kitState, workers, live, serviceStatus, programs, comebackText, failureTitle, failureText, measureNote, historyText;
@@ -127,8 +129,7 @@ public final class BuildActivity extends Activity {
             14, RealmLauncher.PAPER));
         button(page, "Guide · building on this device", () -> GuideActivity.open(this, GuideActivity.BUILD), false);
 
-        banner = text("Building now: close other apps and games and keep the device charging. While a build runs, "
-            + BuildConfig.APP_NAME + " runs no servers, game or preparation.", 15, 0xff201608);
+        banner = text(BANNER, 15, 0xff201608);
         banner.setBackground(Ui.plate(this, 0xffe0a86a, 0xffe0a86a, 1, 6));
         banner.setPadding(dp(12), dp(10), dp(12), dp(10));
         page.addView(banner, margins(0, 10, 0, 4));
@@ -271,7 +272,12 @@ public final class BuildActivity extends Activity {
         SessionService bound = service;
         boolean busy = bound != null && bound.busy();
         boolean building = bound != null && bound.building();
-        banner.setVisibility(building || BuildStatus.CURRENT.active ? View.VISIBLE : View.GONE);
+        BuildStatus running = BuildStatus.CURRENT;
+        banner.setVisibility(building || running.active ? View.VISIBLE : View.GONE);
+        // How far it is, where the page opens; the details are further down.
+        int percent = running.percent();
+        String left = running.etaText();
+        setText(banner, (!running.active ? "Building now" : running.step + (percent >= 0 ? " · " + percent + "%" : "") + (left.isEmpty() ? "" : " · " + left)) + ". " + BANNER);
         // Keep this screen on while a build runs here; the device sleeps normally otherwise. Setting a flag lays the window out again.
         if (building != ((getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0)) {
             if (building) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
