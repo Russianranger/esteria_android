@@ -131,23 +131,8 @@ class Device:
         return self.helper('world', '--recipe', STATE / 'server-recipe.json', '--store', WORLD, '--terrain-zip', arguments.data_zip, '--dbc', arguments.dbc)
 
     def stand_ins(self) -> dict:
-        """Give every creature model of the server that the public game data does not know a stand-in display.
-
-        AzerothCore does not survive a creature_model_info row whose display is missing from its data. On a
-        device the server's own Data folder or the player's client has them; a CI machine has neither. The
-        stand-ins go where servers add such rows themselves: the *_dbc tables."""
-        raw = ((WORLD / 'current').resolve() / 'data/dbc/CreatureDisplayInfo.dbc').read_bytes()
-        magic, records, fields, size, _ = struct.unpack_from('<4s4I', raw)
-        require(magic == b'WDBC' and fields == 16 and size == 64, 'the display table has another format')
-        known = dict(struct.unpack_from('<2I', raw, 20 + index * size) for index in range(records))
         with self.mysql():
-            wanted = {int(row) for row in self.query('SELECT DisplayID FROM acore_world.creature_model_info')}
-            present = {int(row) for row in self.query('SELECT ID FROM acore_world.creaturedisplayinfo_dbc')}
-            missing = sorted(wanted - set(known) - present)
-            for first in range(0, len(missing), 500):
-                rows = ','.join(f'({display},{known[49]},1,255)' for display in missing[first:first + 500])
-                self.query(f'INSERT INTO acore_world.creaturedisplayinfo_dbc (ID,ModelID,CreatureModelScale,CreatureModelAlpha) VALUES {rows}')
-        return dict(models=len(wanted), standIns=len(missing))
+            return add_stand_ins(self.query)
 
     def visit(self, *, create: bool, minimum_level: int = 1) -> dict:
         """One game session: database, servers, the player, and everything stopped as the app stops it."""
@@ -217,10 +202,9 @@ class Device:
             after = self.character_row()
         return dict(exitCode=code, reached=seen, before=before, after=after, walked=round(robot.distance(before, after), 1))
 
-    def query(self, sql: str) -> list[str]:
-        password = db.read_secret(STATE / 'accounts/database-secret')
-        with db.option_file(STATE, 'esteria', password) as options, db.Mysql(Path('/usr/bin/mysql'), options) as connection:
-            return connection.query(sql)
+    @staticmethod
+    def query(sql: str) -> list[str]:
+        return query(sql)
 
     def character_row(self) -> dict:
         rows = self.query(f"SELECT map,position_x,position_y,position_z,level,online,money FROM acore_characters.characters WHERE name='{NAME}'")
@@ -228,6 +212,31 @@ class Device:
         values = rows[0].split('\t')
         return dict(map=int(values[0]), x=float(values[1]), y=float(values[2]), z=float(values[3]), level=int(values[4]), online=int(values[5]),
                     money=int(values[6]))
+
+
+def query(sql: str) -> list[str]:
+    password = db.read_secret(STATE / 'accounts/database-secret')
+    with db.option_file(STATE, 'esteria', password) as options, db.Mysql(Path('/usr/bin/mysql'), options) as connection:
+        return connection.query(sql)
+
+
+def add_stand_ins(query) -> dict:
+    """Give every creature model of the server that the public game data does not know a stand-in display.
+
+    AzerothCore does not survive a creature_model_info row whose display is missing from its data. On a
+    device the server's own Data folder or the player's client has them; a CI machine has neither. The
+    stand-ins go where servers add such rows themselves: the *_dbc tables."""
+    raw = ((WORLD / 'current').resolve() / 'data/dbc/CreatureDisplayInfo.dbc').read_bytes()
+    magic, records, fields, size, _ = struct.unpack_from('<4s4I', raw)
+    require(magic == b'WDBC' and fields == 16 and size == 64, 'the display table has another format')
+    known = dict(struct.unpack_from('<2I', raw, 20 + index * size) for index in range(records))
+    wanted = {int(row) for row in query('SELECT DisplayID FROM acore_world.creature_model_info')}
+    present = {int(row) for row in query('SELECT ID FROM acore_world.creaturedisplayinfo_dbc')}
+    missing = sorted(wanted - set(known) - present)
+    for first in range(0, len(missing), 500):
+        rows = ','.join(f'({display},{known[49]},1,255)' for display in missing[first:first + 500])
+        query(f'INSERT INTO acore_world.creaturedisplayinfo_dbc (ID,ModelID,CreatureModelScale,CreatureModelAlpha) VALUES {rows}')
+    return dict(models=len(wanted), standIns=len(missing))
 
 
 def server_memory() -> dict:

@@ -134,6 +134,14 @@ public final class ProotMountTests {
             check(windows.indexOf("/sys/devices/system/cpu")>0&&windows.get(windows.indexOf("/sys/devices/system/cpu")-1).equals("-b")&&
                 windows.indexOf("/sys/devices/system/cpu")<windows.indexOf("/usr/bin/env"),"Windows programs see the processor's layout");
             check(!spec.arguments.contains("/sys/devices/system/cpu"),"Other guests keep the bindings they had");
+            // A server built on this device: its stored source is read and its content written through these.
+            List<String> content=fixture.create(List.of(new ProotLaunch.Mount(fixture.data,"/azm-vault"),new ProotLaunch.Mount(fixture.binary,"/azm-content"))).arguments;
+            List<String> folder=fixture.create(List.of(ProotLaunch.Mount.dataFolder(fixture.data))).arguments;
+            check(ProotLaunch.Mount.dataFolder(fixture.data).linked&&folder.contains(fixture.data+":/esteria-terrain!"),"The owner's data folder is read where it is");
+            rejects(()->ProotLaunch.Mount.dataFolder(Path.of("relative")));
+            rejects(()->fixture.create(List.of(ProotLaunch.Mount.dataFolder(fixture.work))));
+            rejects(()->fixture.create(List.of(ProotLaunch.Mount.dataFolder(fixture.base.resolve("not there")))));
+            check(content.contains(fixture.data+":/azm-vault!")&&content.contains(fixture.binary+":/azm-content!"),"Stored sources and server content are mounted");
             rejects(()->fixture.create(null));
         }
         System.out.println("PRoot provider mount isolation and argv checks passed; no guest execution claimed");

@@ -47,11 +47,17 @@ public final class ProotLaunch {
                 throw new IllegalArgumentException("Unsupported linked client folder");
             return new Mount(source, CLIENT_FOLDER, true);
         }
+        /** The server data folder the owner chose (a downloads folder, an SD card), read in place while its files are copied. */
+        public static Mount dataFolder(Path source) {
+            if (source == null || !source.isAbsolute() || !source.normalize().equals(source) || source.toString().indexOf(':') >= 0)
+                throw new IllegalArgumentException("Unsupported data folder");
+            return new Mount(source, DATA_FOLDER, true);
+        }
         public Mount(Path source, String destination) {
             this.linked = false;
             if (source == null || destination == null || !Arrays.asList("/esteria-client", "/esteria-data",
                     "/esteria-data-admission", "/esteria-content", "/esteria-server", "/esteria-server-programs", "/esteria-server-content", "/esteria-server-extractors", "/esteria-bridges", "/esteria-shaders", "/esteria-shader-tools", "/esteria-stock-client", "/esteria-shader-repair", "/esteria-turnip",
-                    "/esteria-world", "/esteria-terrain", "/esteria-navigation", "/esteria-addons", "/azm-kit",
+                    "/esteria-world", "/esteria-terrain", "/esteria-navigation", "/esteria-addons", "/azm-kit", "/azm-vault", "/azm-content",
                     io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_HELPERS,
                     io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_LAYERS).contains(destination))
                 throw new IllegalArgumentException("Unsupported runtime provider mount");
@@ -60,6 +66,7 @@ public final class ProotLaunch {
     }
     /** Where Linux describes its processors; every Android app may read it. */
     static final String PROCESSOR_LAYOUT = "/sys/devices/system/cpu";
+    private static final String DATA_FOLDER = "/esteria-terrain";
     private static final String CLIENT_FOLDER = io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_FOLDER;
     /** At most this many linked-client binds in one process, beside the eight provider mounts. */
     public static final int MAX_LINKED_MOUNTS = io.github.russianranger.esteria.core.importer.LinkedClient.MAX_BINDS;
@@ -216,7 +223,7 @@ public final class ProotLaunch {
         // PRoot substitutes nested bindings deterministically: the most specific guest path wins.
         for (Mount mount : linkedViews) {
             if (!destinations.add(mount.destination)) throw new IOException("Duplicate linked client mount");
-            boolean underProvider=mount.destination.equals(CLIENT_FOLDER);
+            boolean underProvider=mount.destination.equals(CLIENT_FOLDER)||mount.destination.equals(DATA_FOLDER);
             for (Mount provider : providers) if (mount.destination.startsWith(provider.destination+"/")) underProvider=true;
             if (!underProvider) throw new IOException("Linked client mount requires its data mount");
             linkedSource(mount.source, mount.destination);

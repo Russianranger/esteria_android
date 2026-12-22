@@ -1,8 +1,6 @@
 package io.github.russianranger.esteria.runtime;
 
 import android.content.Context;
-import android.content.ContextWrapper;
-import android.os.Looper;
 import io.github.russianranger.esteria.core.runtime.install.ClientLaunchView;
 import io.github.russianranger.esteria.core.runtime.install.RuntimeWork;
 import io.github.russianranger.esteria.core.runtime.process.OwnedProcess;
@@ -30,43 +28,15 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class WindowsClientOnAndroid {
     private static final String ACCOUNT = "EST0123456789ABCD", PASSWORD = "ABCDEFGH23456789";
-    private static final long BEGAN = System.nanoTime();
-    private static void require(boolean ok, String reason) throws IOException { if (!ok) throw new IOException(reason); }
-    private static void say(String line) { System.out.println("AZM_CLIENT " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - BEGAN) + " " + line); }
+    private static void require(boolean ok, String reason) throws IOException { InstalledApp.require(ok, reason); }
+    private static void say(String line) { InstalledApp.say(line); }
+    private static String text(Path file, java.nio.charset.Charset charset) throws IOException { return InstalledApp.text(file, charset); }
 
     public static void main(String[] args) throws Exception {
-        if (Looper.myLooper() == null) Looper.prepareMainLooper();
-        Class<?> thread = Class.forName("android.app.ActivityThread"), loaded = Class.forName("android.app.LoadedApk"), implementation = Class.forName("android.app.ContextImpl");
-        Object main = thread.getMethod("systemMain").invoke(null);
-        Context system = (Context) thread.getMethod("getSystemContext").invoke(main);
-        Context installed = system.createPackageContext(io.github.russianranger.esteria.BuildConfig.APPLICATION_ID, 0);
-        require(installed.getApplicationInfo().uid == android.os.Process.myUid(), "installed UID required");
-        // System services check the caller's package: a context of the app's own, as its process has, not one made from the system's.
-        java.lang.reflect.Field information = implementation.getDeclaredField("mPackageInfo"); information.setAccessible(true);
-        java.lang.reflect.Method create = implementation.getDeclaredMethod("createAppContext", thread, loaded); create.setAccessible(true);
-        Context own = (Context) create.invoke(null, main, information.get(installed));
-        require(io.github.russianranger.esteria.BuildConfig.APPLICATION_ID.equals(own.getOpPackageName()), "own package context required");
-        Context context = new ContextWrapper(own) { @Override public Context getApplicationContext() { return this; } };
-        System.load(installed.getApplicationInfo().nativeLibraryDir + "/libesteria_process.so");
-        // The main thread keeps its message loop, as in the app; the work runs beside it.
-        new Thread(() -> {
-            try { run(context, Paths.get(args[0]), args.length > 1 ? Paths.get(args[1]) : null); }
-            catch (Throwable failure) {
-                for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-                    System.out.println("AZM_ERROR " + cause);
-                    for (StackTraceElement frame : cause.getStackTrace())
-                        if (frame.getClassName().startsWith("io.github.russianranger.esteria.")) System.out.println("AZM_FRAME " + frame);
-                }
-                System.out.flush(); System.exit(1);
-            }
-            System.out.println("AZM_RESULT windows-client success"); System.out.flush();
-            System.exit(0);
-        }, "windows-client-observer").start();
-        Looper.loop();
+        InstalledApp.main("windows-client", (context, root) -> run(context, root, Paths.get(args[0]), args.length > 1 ? Paths.get(args[1]) : null));
     }
 
-    private static void run(Context context, Path folder, Path probe) throws Exception {
-        Path root = context.getFilesDir().getCanonicalFile().toPath();
+    private static void run(Context context, Path root, Path folder, Path probe) throws Exception {
         RuntimeSetup wine = new RuntimeSetup(context, root);
         GuestBridgeSetup bridges = new GuestBridgeSetup(context, root);
         // The container is offline: the runtime's pinned archive, which the app downloads once, is handed to its own cache.
@@ -215,8 +185,6 @@ public final class WindowsClientOnAndroid {
         }
         display.input().keySequence(keys, down);
     }
-    /** Files.readString is newer than this Android. */
-    private static String text(Path file, java.nio.charset.Charset charset) throws IOException { return new String(Files.readAllBytes(file), charset); }
     private interface Condition { boolean met() throws Exception; }
     private static void await(OwnedProcess process, ClientPresentationSession display, Condition condition, int seconds, String reason) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);

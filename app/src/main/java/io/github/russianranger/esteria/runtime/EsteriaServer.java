@@ -236,7 +236,7 @@ public final class EsteriaServer {
             catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException("Database start interrupted", error); }
             return step.run();
         } finally {
-            database.stop(Duration.ofSeconds(60));
+            database.stop(Duration.ofSeconds(30));
         }
     }
 
@@ -344,7 +344,9 @@ public final class EsteriaServer {
         mounts.add(new ProotLaunch.Mount(worldStore(root), "/esteria-world"));
         List<String> command = new ArrayList<>(Arrays.asList("world", "--store", "/esteria-world", "--dbc", dbc));
         if (terrainDirectory != null) {
-            mounts.add(new ProotLaunch.Mount(terrainDirectory.toRealPath(), "/esteria-terrain"));
+            // The owner's data folder lies outside app storage; prepared terrain is the app's own.
+            Path terrain = terrainDirectory.toRealPath();
+            mounts.add(terrain.startsWith(root) ? new ProotLaunch.Mount(terrain, "/esteria-terrain") : ProotLaunch.Mount.dataFolder(terrain));
             command.addAll(Arrays.asList("--terrain-dir", "/esteria-terrain"));
             if (link) command.add("--link");
             if ("folder".equals(dbc) || "client".equals(dbc)) command.addAll(Arrays.asList("--dbc-dir", "/esteria-terrain/dbc"));

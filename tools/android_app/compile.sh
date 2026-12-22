@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
+# compile.sh WORK CLASS: one of this folder's tests as WORK/observer.jar, a DEX that holds nothing of the app's.
 set -euo pipefail
-work=$1
+work=$1 observer=$2
 mkdir -p "$work/classes" "$work/generated/io/github/russianranger/esteria"
 python3 - "$work" <<'PY'
 from pathlib import Path
@@ -15,8 +16,8 @@ stub.write_text('package io.github.russianranger.esteria; public final class Bui
 PY
 platform="$ANDROID_HOME/platforms/android-35/android.jar"
 javac --release 17 -implicit:none -cp "$platform" -sourcepath "app/src/main/java:core/src/main/java:$work/generated" \
-    -d "$work/classes" tools/android_windows_client/WindowsClientOnAndroid.java
-if find "$work/classes" -type f ! -name 'WindowsClientOnAndroid*.class' | grep -q .; then
+    -d "$work/classes" tools/android_app/InstalledApp.java "tools/android_app/$observer.java"
+if find "$work/classes" -type f ! -name "$observer*.class" ! -name 'InstalledApp*.class' | grep -q .; then
     echo "Unexpected product class in observer DEX" >&2
     exit 1
 fi

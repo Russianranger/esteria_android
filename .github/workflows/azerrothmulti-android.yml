@@ -1,0 +1,147 @@
+name: AzeRRothMulti on Android
+# The packaged app's own paths on Android 13 ARM64 under PRoot, before a release: the debug APK of a package run is
+# installed in an offline Android container and its classes run what the app does on the device.
+#   client: a server's own Windows client, with the stand-in program (runtime/windows-client-probe).
+#   server: installing a recipe's server, database, world data, both servers with the robot player, a server update
+#           behind its undo copy, a backup and a restore; for the server in the APK and for one built here (From the
+#           Ashes: programs the robot player's workflow built from its pinned kit, content from its stored source).
+# No screen, no graphics chip, no compile on Android.
+on:
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Package run to test (default is the newest successful one of this branch)
+        default: ''
+      tests:
+        description: Which tests to run
+        type: choice
+        options: [all, client, server]
+        default: all
+      probe:
+        description: Client test only, also run the small console probe
+        type: boolean
+        default: false
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - .github/workflows/azerrothmulti-android.yml
+      - tools/android_app/**
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azerrothmulti-android-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  DATA_URL: https://github.com/wowgaming/client-data/releases/download/v20.0/Data.zip
+  DATA_SHA256: a3d4df635ae6c2c8f08052c32a79e0f806955150ad36b014a823dd08a32a4610
+jobs:
+  android:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [client, esteria, fta]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PACKAGE_RUN: ${{ inputs.package_run }}
+      TEST: ${{ matrix.test }}
+      WANTED: ${{ inputs.tests == '' || inputs.tests == 'all' || (inputs.tests == 'client') == (matrix.test == 'client') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: previous-qa
+          ref: e9553fe7f0035a3336693046368c6ad7034ab344
+          sparse-checkout: tools/android_stock_shader
+          persist-credentials: false
+      - name: The package run's debug APK
+        if: env.WANTED == 'true'
+        run: |
+          set -euo pipefail
+          run=${PACKAGE_RUN:-$(gh run list -R "$GITHUB_REPOSITORY" --workflow android-local-game-profile.yml --branch azerrothmulti --status success --limit 1 --json databaseId --jq '.[0].databaseId')}
+          gh run view "$run" -R "$GITHUB_REPOSITORY" --json headSha,createdAt,conclusion
+          gh run download "$run" -R "$GITHUB_REPOSITORY" --pattern 'unqualified-local-game-profile-arm64-*' --dir "$RUNNER_TEMP/package"
+          find "$RUNNER_TEMP/package" -name '*.apk' -exec ls -la {} +
+      - name: The Android platform and the test's own classes
+        if: env.WANTED == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y openjdk-17-jdk-headless unzip > /dev/null
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64 PATH=/usr/lib/jvm/java-17-openjdk-arm64/bin:$PATH
+          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/tools.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/tools.zip" -d "$ANDROID_HOME/cmdline-tools"; mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+          if [ "$TEST" = client ]; then observer=WindowsClientOnAndroid; else observer=RecipeServerOnAndroid; fi
+          bash tools/android_app/compile.sh "$RUNNER_TEMP/observer" "$observer"
+          echo "OBSERVER=$observer" >> "$GITHUB_ENV"
+      - name: From the Ashes' programs, built from its pinned kit by the robot player's workflow
+        if: env.WANTED == 'true' && matrix.test == 'fta'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/in/fta-programs
+          key: fta-programs-${{ hashFiles('app/src/main/assets/build-kit/kits/fta.kit.json', 'app/src/main/assets/build-kit/guest/**') }}
+          fail-on-cache-miss: true
+      - name: Run it on Android
+        if: env.WANTED == 'true'
+        env:
+          PROBE: ${{ inputs.probe && '/esteria-qa/input/probe.exe' || '' }}
+        run: |
+          set -euo pipefail
+          source previous-qa/tools/android_stock_shader/redroid.sh
+          work=$(mktemp -d "$RUNNER_TEMP/android.XXXXXXXX"); input="$work/input"
+          mkdir -p "$input" evidence
+          cp "$(find "$RUNNER_TEMP/package" -name app-debug.apk)" "$input/app.apk"; rm -rf "$RUNNER_TEMP/package"
+          cp "$RUNNER_TEMP/observer/observer.jar" "$input/"
+          case "$TEST" in
+          client)
+            bash tools/windows_client_standin.sh "$input/standin" "$input/probe.exe" > evidence/standin.txt
+            # The Wine runtime the app downloads on its first setup; the container has no network.
+            read -r wine_url wine_sha < <(python3 -c 'import json; a=json.load(open("runtime/runtime-sources.lock.json"))["packages"]["wine-arm64"]["archive"]; print(a["url"], a["sha256"])')
+            curl -fsSL --retry 3 -o "$input/wine-arm64.tar.gz" "$wine_url"
+            echo "$wine_sha  $input/wine-arm64.tar.gz" | sha256sum -c -
+            arguments="/esteria-qa/input/standin $PROBE" ;;
+          *)
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/Data.zip" "$DATA_URL"
+            echo "$DATA_SHA256  $RUNNER_TEMP/Data.zip" | sha256sum -c -
+            mkdir -p "$input/robot/tools/android_app"
+            cp -r runtime "$input/robot/"
+            cp tools/robot_player.py tools/auth_protocol.py tools/server_robot_test.py "$input/robot/tools/"
+            cp tools/android_app/robot.py "$input/robot/tools/android_app/"
+            if [ "$TEST" = fta ]; then
+              revision=$(python3 -c 'import json; print(json.load(open("config/server-recipes/fta.json"))["source"]["commit"])')
+              curl -fsSL --retry 3 -o "$input/source.zip" "https://github.com/Russianranger/fta_server_android/archive/$revision.zip"
+              mv "$RUNNER_TEMP/in/fta-programs" "$input/programs"
+              mkdir "$input/data"; unzip -q "$RUNNER_TEMP/Data.zip" -d "$input/data"; rm "$RUNNER_TEMP/Data.zip"; ls "$input/data"
+            else
+              mv "$RUNNER_TEMP/Data.zip" "$input/Data.zip"
+            fi
+            arguments="$TEST /esteria-qa/input" ;;
+          esac
+          chmod -R a+rX "$input"; df -h / | tail -1; free -m | head -2
+          cleanup() {
+            docker exec "$redroid_name" logcat -d -t 400 > evidence/logcat.txt || true
+            redroid_stop "$work"
+          }
+          trap cleanup EXIT
+          redroid_start "$work"
+          docker exec "$redroid_name" cp /esteria-qa/input/app.apk /data/local/tmp/app.apk
+          docker exec "$redroid_name" chmod 644 /data/local/tmp/app.apk
+          docker exec "$redroid_name" pm install -t --user 0 /data/local/tmp/app.apk | grep -Fx Success
+          docker exec "$redroid_name" rm /data/local/tmp/app.apk
+          python3 tools/android_app/device.py evidence/observer.txt "$OBSERVER" $arguments
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && env.WANTED == 'true'
+        with:
+          name: azerrothmulti-android-${{ matrix.test }}-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: warn
