@@ -71,7 +71,10 @@ def start(pid):
         alive(pid)
         lines = app.log_since(moment)
         require(not any('Operation worker finished' in line for line in lines), 'the game ended at once: ' + ' | '.join(lines[-8:])[:2000])
-        if any(node.about.startswith('Advanced game settings') for node in nodes()):
+        shown = nodes()
+        if app.visible('Viewing full screen', found=shown):
+            tap('Got it')  # Android's own question, once
+        elif any(node.about.startswith('Advanced game settings') for node in shown):
             say('the game has the screen after', int(time.monotonic() - began), 's')
             time.sleep(12); return moment
         time.sleep(2)
