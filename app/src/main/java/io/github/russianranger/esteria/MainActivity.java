@@ -982,7 +982,8 @@ public final class MainActivity extends Activity {
         // A server's own client asks for the password on its login screen; the account name is filled in.
         if(boundGame.windowsClient()) {
             items.add("Log in · types your password on the login screen");choices.add(this::typeLogin);
-            items.add("Skip film · presses Esc");choices.add(this::skipFilm);
+            // On the login screen the same key would close the client.
+            items.add("Skip film · Esc, only while it plays");choices.add(this::skipFilm);
         }
         items.add("Frame limit · "+boundGame.presentation().frameCap()+" FPS this session");choices.add(this::showDisplaySettings);
         items.add("Open keyboard");choices.add(()->gamePanel.requestKeyboard());
