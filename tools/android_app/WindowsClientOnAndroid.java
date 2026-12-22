@@ -23,8 +23,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Runs the installed app's own Windows client path on Android, under PRoot, with the stand-in client
  * (runtime/windows-client-probe/standin.c): allow the program, prepare its Wine prefix, start the private
- * display, start the client, type the login, walk, close it, read what it saw. A separate observer DEX: only
- * the installed package supplies product classes and assets. No server, no graphics chip.
+ * display, start the client, type the login, walk, close it, read what it saw; then a client that crashes. A separate
+ * observer DEX: only the installed package supplies product classes and assets. No server, no graphics chip.
  */
 public final class WindowsClientOnAndroid {
     private static final String ACCOUNT = "EST0123456789ABCD", PASSWORD = "ABCDEFGH23456789", REALM = "From the Ashes";
@@ -66,6 +66,40 @@ public final class WindowsClientOnAndroid {
         GameSession.prepareWindowsClient(context, root, launch, null, (phase, path, completed, total) -> { throw new IllegalStateException("prepared again"); }, RuntimeWork.NEVER_CANCELLED);
         if (probe != null) probes(context, root, wine, launch, probe);
         for (int number = 1; number <= 2; number++) session(context, root, launch, addOns != null, number);
+        crash(context, root, launch);
+    }
+
+    /** A client that writes a crash report and waits behind a window: the runner ends it, the app knows why, and the report names nobody. */
+    private static void crash(Context context, Path root, WindowsClientSetup.Launch launch) throws Exception {
+        try (ClientLaunchSetup.Lease lease = ClientLaunchSetup.claim(root)) {
+            ClientPresentationSession display = ClientPresentationSession.begin(context, ClientPresentationSession.Prepared.inspect(context, lease.work),
+                new ClientPresentationSession.Events() {
+                    public void frameSize(int width, int height) { }
+                    public void failed(String reason) { say("presentation failed " + reason); }
+                });
+            OwnedProcess process = null;
+            try {
+                display.start();
+                process = display.startWindowsClient(launch, null, ACCOUNT, REALM);
+                long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+                while (process.isAlive()) {
+                    require(System.nanoTime() < deadline, "a client that crashed was not ended");
+                    Thread.sleep(8000);
+                    if (process.isAlive()) try { type(display, "crash"); } catch (IOException ended) { /* It crashed meanwhile. */ }
+                }
+                String why = display.windowsClientFailure(); say("crash: exit " + process.exitCode() + ", " + why);
+                require(process.exitCode() == 1 && why.equals("it crashed (ERROR #132 (0x85100084) Fatal Exception, 0xC000001D (ILLEGAL_INSTRUCTION) at 0023:02EE4360)"),
+                    "the crash was not understood");
+            } finally {
+                if (process != null && process.isAlive()) try { process.stop(Duration.ZERO); } catch (IOException forced) { /* The failure above says more. */ }
+                display.close(Duration.ofSeconds(20));
+            }
+            String report = text(lease.work.resolve("windows-client/logs/client-report.log"), StandardCharsets.UTF_8);
+            require(report.contains("ILLEGAL_INSTRUCTION") && report.contains("== direct3d"), "the crash has no report");
+            for (String name : List.of("hiddenname", "somebody", "somewhere", ACCOUNT.toLowerCase(java.util.Locale.ROOT)))
+                require(!report.toLowerCase(java.util.Locale.ROOT).contains(name), "the crash report names " + name);
+        }
+        say("crash passed");
     }
 
     /** Setting up a prefix and running a small 32-bit console program, to tell the translator's own trouble from a client's. */
@@ -141,7 +175,7 @@ public final class WindowsClientOnAndroid {
                 while (asked.get() == null) {
                     require(System.nanoTime() < deadline, "the realm was never asked");
                     Thread.sleep(8000);
-                    if (asked.get() == null) { type(display); Thread.sleep(3000); }
+                    if (asked.get() == null) { type(display, PASSWORD); Thread.sleep(3000); }
                     require(process.isAlive(), "the client ended: " + display.windowsClientFailure());
                 }
                 require(asked.get().equals("LOGIN " + ACCOUNT), "the realm heard " + asked.get()); say("logged in");
@@ -178,10 +212,10 @@ public final class WindowsClientOnAndroid {
         say("session " + number + " passed");
     }
     /** What GameSession.typeLogin sends, with this test's password. */
-    private static void type(ClientPresentationSession display) throws IOException {
-        int erase = 24, count = erase + PASSWORD.length() + 1; int[] keys = new int[count * 2]; boolean[] down = new boolean[count * 2];
+    private static void type(ClientPresentationSession display, String password) throws IOException {
+        int erase = 24, count = erase + password.length() + 1; int[] keys = new int[count * 2]; boolean[] down = new boolean[count * 2];
         for (int index = 0; index < count; index++) {
-            keys[index * 2] = keys[index * 2 + 1] = index < erase ? 0xff08 : index == count - 1 ? 0xff0d : Character.toLowerCase(PASSWORD.charAt(index - erase));
+            keys[index * 2] = keys[index * 2 + 1] = index < erase ? 0xff08 : index == count - 1 ? 0xff0d : Character.toLowerCase(password.charAt(index - erase));
             down[index * 2] = true;
         }
         display.input().keySequence(keys, down);

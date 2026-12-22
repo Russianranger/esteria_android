@@ -183,7 +183,12 @@ def standin(args, screen: Screen) -> None:
         if args.addons: require((view / 'Interface/AddOns/ConsolePort/ConsolePort.toc').is_file(), "the app's AddOns are missing")
         require('== crash' not in (args.work / 'logs/client-report.log').read_text(), 'a crash was reported for a client that closed normally')
     # One that crashes leaves a report and a window that waits; the runner ends it and says why, without names.
-    crashed = Client(args, username, ['--argument=-crash']); code = crashed.process.wait(timeout=300); time.sleep(0.5)
+    crashed = Client(args, username)
+    try:
+        require(crashed.wait('picture', lambda: crashed.phase('windows-client-started') and screen.busy(), 300), 'the client drew nothing')
+        time.sleep(2); screen.sign_in('crash'); code = crashed.process.wait(timeout=60); time.sleep(0.5)
+    finally:
+        crashed.end()
     failed = next((event for event in crashed.events if event.get('event') == 'failed'), {})
     require(code == 1 and 'ERROR #132' in failed.get('detail', '') and '02EE4360' in failed['detail'], f'the crash was not understood: {code} {crashed.events[-2:]}')
     report = (args.work / 'logs/client-report.log').read_text()

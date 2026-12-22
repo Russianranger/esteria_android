@@ -4,7 +4,7 @@
  * a library beside it and Direct3D through the folder's own d3d9.dll, reads its archives, realm list and
  * settings, draws all the time, takes typed text, connects to the realm, moves on a key, writes its settings,
  * logs and stray files, and leaves on Alt+F4. What it saw goes to Logs\standin.json; it prints nothing.
- * With "-crash" it dies the way such a client does once it drew: a report in Errors, then a window that waits.
+ * The password "crash" makes it die the way such a client does: a report in Errors, then a window that waits.
  */
 #define COBJMACROS
 #include <winsock2.h>
@@ -19,7 +19,7 @@ typedef IDirect3D9*(WINAPI* create_d3d9)(UINT);
 typedef int (*library_answer)(void);
 
 static char typed[64], realm[64], account[64], realm_answer[32];
-static int typed_count, width = 640, height = 480, steps, entered, closed, archive_ok, locale_ok, library_ok, frames;
+static int typed_count, width = 640, height = 480, steps, entered, closed, crash, archive_ok, locale_ok, library_ok, frames;
 
 static void read_file(const char* name, char* text, int size) {
     DWORD count = 0;
@@ -63,7 +63,7 @@ static LRESULT CALLBACK events(HWND window, UINT message, WPARAM key, LPARAM ext
     case WM_CHAR:
         if (entered) { if (key == 'w' || key == 'W') steps++; }
         else if (key == 8) { if (typed_count) typed[--typed_count] = 0; }
-        else if (key == 13) login();
+        else if (key == 13) { if (strcmp(typed, "crash") == 0) crash = 1; else login(); }
         else if (key >= 32 && typed_count < (int)sizeof typed - 1) { typed[typed_count++] = (char)key; typed[typed_count] = 0; }
         return 0;
     case WM_CLOSE: closed = 1; return 0;
@@ -79,8 +79,7 @@ int WINAPI WinMain(HINSTANCE self, HINSTANCE previous, LPSTR line, int show) {
     static char settings[65536], text[4096]; char resolution[32], frame_cap[16]; int i, stray;
     HMODULE library, direct3d; create_d3d9 make; IDirect3D9* d3d; IDirect3DDevice9* device = NULL; HRESULT made;
     WNDCLASSA kind; HWND window; D3DPRESENT_PARAMETERS mode; D3DADAPTER_IDENTIFIER9 adapter; MSG message;
-    const int crash = line && strstr(line, "-crash") != NULL;
-    (void)previous; (void)show;
+    (void)previous; (void)line; (void)show;
     library = LoadLibraryA("StandinExtras.dll");
     library_ok = library && GetProcAddress(library, "standin_extras") && ((library_answer)(void*)GetProcAddress(library, "standin_extras"))() == 335;
     read_file("Data\\common.MPQ", text, sizeof text); archive_ok = strcmp(text, "stand-in archive") == 0;
@@ -115,7 +114,7 @@ int WINAPI WinMain(HINSTANCE self, HINSTANCE previous, LPSTR line, int show) {
         if (entered) quad(device, width * 0.1f + (steps % 60) * width * 0.013f, height * 0.5f, width * 0.03f, height * 0.08f, 0xffe04040u, 0xff802020u);
         IDirect3DDevice9_EndScene(device); IDirect3DDevice9_Present(device, NULL, NULL, NULL, NULL);
         frames++; Sleep(15);
-        if (crash && frames == 60) {
+        if (crash) {
             write_file("Errors\\2026-01-02 03.04.05 Crash.txt", "World of WarCraft (build 12340)\r\n\r\nExe:      Z:\\view\\Wow.exe\r\nUser:     Somebody\r\nComputer: SOMEWHERE\r\n\r\n"
                 "This application has encountered a critical error:\r\n\r\nERROR #132 (0x85100084) Fatal Exception\r\nProgram:\tZ:\\view\\Wow.exe\r\n"
                 "Exception:\t0xC000001D (ILLEGAL_INSTRUCTION) at 0023:02EE4360\r\n\r\nLocal Player: Hiddenname, 0000000000000001, (1,2,3)\r\nEAX=00000001 hiddenname\r\n");
