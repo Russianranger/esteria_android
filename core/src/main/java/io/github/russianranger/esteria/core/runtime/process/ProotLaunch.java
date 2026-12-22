@@ -58,6 +58,8 @@ public final class ProotLaunch {
             this.source = source; this.destination = destination;
         }
     }
+    /** Where Linux describes its processors; every Android app may read it. */
+    static final String PROCESSOR_LAYOUT = "/sys/devices/system/cpu";
     private static final String CLIENT_FOLDER = io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_FOLDER;
     /** At most this many linked-client binds in one process, beside the eight provider mounts. */
     public static final int MAX_LINKED_MOUNTS = io.github.russianranger.esteria.core.importer.LinkedClient.MAX_BINDS;
@@ -204,6 +206,12 @@ public final class ProotLaunch {
             // Pinned PRoot binding.c interprets terminal ! as no dereference of
             // the guest destination. Never redirect a provider via a guest link.
             args.add("-b"); args.add(mount.source+":"+mount.destination+"!");
+        }
+        // Windows programs for x86 are translated, and the translator asks Wine for the processor's layout before
+        // anything else. Wine reads it here; without it every such program ends at its start with an exhausted
+        // stack (Android 13 ARM64, run 50962750033). The app's own guests do without the folder, as before.
+        if (destinations.contains(io.github.russianranger.esteria.core.windowsclient.WindowsClientFolder.GUEST_HELPERS)) {
+            args.add("-b"); args.add(PROCESSOR_LAYOUT);
         }
         // PRoot substitutes nested bindings deterministically: the most specific guest path wins.
         for (Mount mount : linkedViews) {

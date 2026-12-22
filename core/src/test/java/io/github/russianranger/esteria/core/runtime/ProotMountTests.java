@@ -129,6 +129,11 @@ public final class ProotMountTests {
                     List.of("/bin/true"),Map.of(),List.of(new ProotLaunch.Mount(endpoints,"/esteria-bridges")),shared));
             check(fixture.create(List.of(new ProotLaunch.Mount(fixture.binary,"/esteria-turnip"))).arguments
                     .contains(fixture.binary+":/esteria-turnip!"),"Optional Turnip mount only by explicit request");
+            // The runner of a server's own Windows client gets the processor's layout, which its translator needs; nobody else does.
+            List<String> windows=fixture.create(List.of(new ProotLaunch.Mount(fixture.binary,"/windows-helpers"))).arguments;
+            check(windows.indexOf("/sys/devices/system/cpu")>0&&windows.get(windows.indexOf("/sys/devices/system/cpu")-1).equals("-b")&&
+                windows.indexOf("/sys/devices/system/cpu")<windows.indexOf("/usr/bin/env"),"Windows programs see the processor's layout");
+            check(!spec.arguments.contains("/sys/devices/system/cpu"),"Other guests keep the bindings they had");
             rejects(()->fixture.create(null));
         }
         System.out.println("PRoot provider mount isolation and argv checks passed; no guest execution claimed");

@@ -94,40 +94,52 @@ public final class WindowsClientOnAndroid {
         GameSession.prepareWindowsClient(context, root, launch, null, (phase, path, completed, total) -> say("phase " + phase), RuntimeWork.NEVER_CANCELLED);
         say("prefix prepared");
         GameSession.prepareWindowsClient(context, root, launch, null, (phase, path, completed, total) -> { throw new IllegalStateException("prepared again"); }, RuntimeWork.NEVER_CANCELLED);
-        if (probe != null) probes(context, root, wine, probe);
+        if (probe != null) probes(context, root, wine, launch, probe);
         for (int number = 1; number <= 2; number++) session(context, root, launch, addOns != null, number);
     }
 
-    /** A small 32-bit console program in the prepared prefix, to tell the translator's own trouble from a client's. */
-    private static void probes(Context context, Path root, RuntimeSetup wine, Path program) throws Exception {
-        // The translator's first question is the processor's layout, which Wine reads below /sys: the guest had none.
-        String[][] variants = {{"as the app runs it"}, {"with the processor's folder", "-b", "/sys/devices/system/cpu"}, {"with /sys", "-b", "/sys"}};
+    /** Setting up a prefix and running a small 32-bit console program, to tell the translator's own trouble from a client's. */
+    private static void probes(Context context, Path root, RuntimeSetup wine, WindowsClientSetup.Launch launch, Path program) throws Exception {
         try (ClientLaunchSetup.Lease lease = ClientLaunchSetup.claim(root)) {
             Path place = lease.work.resolve("azm-probe");
             if (!Files.isDirectory(place)) Files.createDirectory(place, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
             Files.copy(program, place.resolve("probe.exe"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            for (int index = 0; index < variants.length; index++) {
-                java.util.Map<String, String> environment = new java.util.TreeMap<>(wine.wineEnvironment(new java.util.TreeMap<>(java.util.Map.of(
-                    "WINEPREFIX", "/work/windows-client/prefix", "WINEARCH", "win64", "FEX_X87REDUCEDPRECISION", "1", "FEX_DISABLETELEMETRY", "1",
-                    "WINEDLLOVERRIDES", "winemenubuilder,mshtml,mscoree=;winepulse.drv=", "WINEESYNC", "0", "WINEFSYNC", "0"))));
-                Path session = Files.createDirectory(root.resolve("probe-session-" + index), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-                long began = System.nanoTime();
-                OwnedProcess.Specification plan = ProotProcess.prepare(context, wine.installer(), wine.packagePlan(), lease.work, session,
-                    List.of("/opt/wine/bin/wine", "Z:\\work\\azm-probe\\probe.exe"), environment, List.of());
-                java.util.ArrayList<String> arguments = new java.util.ArrayList<>(plan.arguments);
-                arguments.addAll(arguments.indexOf("-w"), List.of(variants[index]).subList(1, variants[index].length));
-                OwnedProcess process = OwnedProcess.start(new NativeProcessBridge(), new OwnedProcess.Specification(plan.executable, arguments,
-                    plan.environment, plan.cwd, plan.stdout, plan.stderr), null);
-                while (process.isAlive() && System.nanoTime() - began < TimeUnit.SECONDS.toNanos(90)) Thread.sleep(200);
-                boolean finished = !process.isAlive();
-                if (!finished) try { process.stop(Duration.ZERO); } catch (IOException forced) { /* It is over either way. */ }
-                say("probe " + variants[index][0] + ": " + (finished ? "exit " + process.exitCode() : "still running after 90 s") + " in "
-                    + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began) + " ms " + text(session.resolve("logs/stdout.log"), StandardCharsets.ISO_8859_1).replace('\n', '|'));
-                String[] lines = text(session.resolve("logs/stderr.log"), StandardCharsets.ISO_8859_1).split("\n");
-                for (int line = 0; line < lines.length; line++)
-                    if (line < 60 || line >= lines.length - 60) say("probe " + index + " " + line + "/" + lines.length + " " + lines[line]);
+            for (List<String> folder : List.of(List.<String>of(), List.of("-b", "/sys/devices/system/cpu"))) {
+                String label = folder.isEmpty() ? "no processor folder" : "with it", work = "/work/azm-probe/" + (folder.isEmpty() ? "plain" : "cpu");
+                List<String> runner = new java.util.ArrayList<>(List.of("/usr/bin/python3", "-B", "-s", "-E", WindowsClientFolder.GUEST_HELPERS + "/windows_client.py"));
+                runner.addAll(launch.client.arguments(launch.digest, "", launch.locale, "1280x720", 0, null, List.of()));
+                runner.addAll(List.of("--work", work, "--prepare-only"));
+                probe(context, root, wine, lease.work, label + ", prefix", runner, java.util.Map.of(), List.of(
+                    new io.github.russianranger.esteria.core.runtime.process.ProotLaunch.Mount(launch.helpers, WindowsClientFolder.GUEST_HELPERS),
+                    new io.github.russianranger.esteria.core.runtime.process.ProotLaunch.Mount(launch.layers, WindowsClientFolder.GUEST_LAYERS),
+                    io.github.russianranger.esteria.core.runtime.process.ProotLaunch.Mount.clientFolder(launch.client.folder)), folder);
+                probe(context, root, wine, lease.work, label + ", files", List.of("/bin/sh", "-c", "cd " + work + "/prefix/drive_c/windows; ls syswow64 | wc -l; ls -la syswow64/kernel32.dll "
+                    + "syswow64/ntdll.dll system32/libwow64fex.dll; ls system32 | wc -l"), java.util.Map.of(), List.of(), folder);
+                probe(context, root, wine, lease.work, label + ", program", List.of("/opt/wine/bin/wine", "Z:\\work\\azm-probe\\probe.exe"), java.util.Map.of(
+                    "WINEPREFIX", work + "/prefix", "WINEARCH", "win64", "FEX_X87REDUCEDPRECISION", "1", "FEX_DISABLETELEMETRY", "1", "WINEDEBUG", "+loaddll"), List.of(), folder);
             }
         }
+    }
+    private static int probes;
+    private static void probe(Context context, Path root, RuntimeSetup wine, Path work, String label, List<String> command, java.util.Map<String, String> extra,
+            List<io.github.russianranger.esteria.core.runtime.process.ProotLaunch.Mount> mounts, List<String> folder) throws Exception {
+        java.util.Map<String, String> environment = new java.util.TreeMap<>(java.util.Map.of("WINEDLLOVERRIDES", "winemenubuilder,mshtml,mscoree=;winepulse.drv=",
+            "WINEESYNC", "0", "WINEFSYNC", "0"));
+        environment.putAll(extra);
+        Path session = Files.createDirectory(root.resolve("probe-session-" + probes++), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        long began = System.nanoTime();
+        OwnedProcess.Specification plan = ProotProcess.prepare(context, wine.installer(), wine.packagePlan(), work, session, command, wine.wineEnvironment(environment), mounts);
+        List<String> arguments = new java.util.ArrayList<>(plan.arguments); arguments.addAll(arguments.indexOf("-w"), folder);
+        OwnedProcess process = OwnedProcess.start(new NativeProcessBridge(), new OwnedProcess.Specification(plan.executable, arguments,
+            plan.environment, plan.cwd, plan.stdout, plan.stderr), null);
+        while (process.isAlive() && System.nanoTime() - began < TimeUnit.SECONDS.toNanos(120)) Thread.sleep(200);
+        boolean finished = !process.isAlive();
+        if (!finished) try { process.stop(Duration.ZERO); } catch (IOException forced) { /* It is over either way. */ }
+        say("probe " + label + ": " + (finished ? "exit " + process.exitCode() : "still running after 120 s") + " in "
+            + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began) + " ms " + text(session.resolve("logs/stdout.log"), StandardCharsets.ISO_8859_1).replace('\n', '|'));
+        String[] lines = text(session.resolve("logs/stderr.log"), StandardCharsets.ISO_8859_1).split("\n");
+        for (int line = 0; line < lines.length; line++)
+            if ((line < 30 || line >= lines.length - 30) && !lines[line].startsWith("ESTERIA_PRIVATE_PE_COPY")) say("  " + label + " " + line + "/" + lines.length + " " + lines[line]);
     }
 
     /** One game session without servers: the same presentation owner and client process a game start uses. */
