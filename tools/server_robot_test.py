@@ -66,8 +66,9 @@ class Release:
 
 class Device:
     def __init__(self, recipe: str, version: str, arguments):
-        self.recipe, self.version, self.arguments = recipes.repository_recipe(recipe), version, arguments
-        self.release, self.report = None, dict(recipe=recipe, releases=[])
+        self.recipe = recipes.Recipe.load(Path(recipe)) if recipe.endswith('.json') else recipes.repository_recipe(recipe)
+        self.version, self.arguments = version, arguments
+        self.release, self.report = None, dict(recipe=self.recipe.id, releases=[])
         for folder in ('mysql-sessions', 'setup-results', 'state'):
             (WORK / folder).mkdir(mode=0o700, parents=True, exist_ok=True)
         WORLD.mkdir(mode=0o700, exist_ok=True)

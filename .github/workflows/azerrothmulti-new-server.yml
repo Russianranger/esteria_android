@@ -1,0 +1,115 @@
+name: AzeRRothMulti new server
+# Servers the app has never seen, added by link and recipe alone: their sources are downloaded as the app
+# downloads them, the app's own helper makes the build kits, the app's guest scripts build them in the shared
+# toolchain, and the robot plays on them inside the server runtime the APK carries. The public AzerothCore is
+# taken at two versions, so the second is an update under a played character and shows what the cache of
+# compiled objects saves. Native ARM64, no Android and no PRoot. Nothing compiled here is kept or shipped.
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: Which server to test
+        type: choice
+        options: [all, azerothcore, playerbots]
+        default: all
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - .github/workflows/azerrothmulti-new-server.yml
+      - tools/robot_source_build.py
+      - tools/robot-servers/**
+      - runtime/source_kit.py
+      - runtime/source_archive.py
+      - config/server-recipes/azerothcore.json
+      - app/src/main/assets/build-kit/guest/**
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azerrothmulti-new-server-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MYSQL_VERSION: 8.0.46-0ubuntu0.24.04.4
+  RUNTIME_URL: https://github.com/Russianranger/esteria_android/releases/download/deps-server-arm64-b06de55-21a9e8020aac/server-runtime-arm64.tar.gz
+  DATA_URL: https://github.com/wowgaming/client-data/releases/download/v20.0/Data.zip
+  DATA_SHA256: a3d4df635ae6c2c8f08052c32a79e0f806955150ad36b014a823dd08a32a4610
+  # The kit pinned in the app (app/src/main/assets/build-kit/kits/toolchain.kit.json), run 50964989199.
+  TOOLCHAIN_ARTIFACT: 17507598011
+jobs:
+  play:
+    if: github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: azerothcore
+            recipe: config/server-recipes/azerothcore.json
+            repository: azerothcore/azerothcore-wotlk
+            versions: 46f7c899dc7688865030d23a2b308ccfde857d8e 9c50e518649bfe29cfed28fa54d033ae1b4fd77a
+          - server: playerbots
+            recipe: tools/robot-servers/azerothcore-playerbots.json
+            repository: mod-playerbots/azerothcore-wotlk
+            versions: 020e207d73eb66a1b69abce654df262aba905259
+    steps:
+      - name: Skip a server that was not asked for
+        id: wanted
+        run: echo "run=${{ github.event_name == 'push' || inputs.server == 'all' || inputs.server == matrix.server }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.wanted.outputs.run == 'true'
+        with:
+          persist-credentials: false
+      - name: The toolchain kit the app pins
+        if: steps.wanted.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$TOOLCHAIN_ARTIFACT/zip" > "$RUNNER_TEMP/toolchain.zip"
+          mkdir "$RUNNER_TEMP/toolchain"; unzip -q "$RUNNER_TEMP/toolchain.zip" -d "$RUNNER_TEMP/toolchain"; rm "$RUNNER_TEMP/toolchain.zip"
+          cmp "$RUNNER_TEMP/toolchain/kit.json" app/src/main/assets/build-kit/kits/toolchain.kit.json
+          docker import --platform linux/arm64 "$RUNNER_TEMP/toolchain/environment/build-environment-arm64.tar.gz" azm-build-env > /dev/null
+      - name: The app's server runtime and the public server data
+        if: steps.wanted.outputs.run == 'true'
+        run: bash tools/robot_inputs.sh "$RUNNER_TEMP/in"
+      - name: Build it from its stored sources with the device's steps
+        if: steps.wanted.outputs.run == 'true'
+        env:
+          RECIPE: ${{ matrix.recipe }}
+          REPOSITORY: ${{ matrix.repository }}
+        run: |
+          set -euo pipefail
+          releases=''
+          for commit in ${{ matrix.versions }}; do
+            short=${commit:0:8}
+            python3 tools/robot_source_build.py --recipe "$RECIPE" --repository "$REPOSITORY" --commit "$commit" --toolchain "$RUNNER_TEMP/toolchain" \
+              --ccache "$RUNNER_TEMP/ccache" --work "$RUNNER_TEMP/build-$short" --programs "$RUNNER_TEMP/in/programs-$short" \
+              --content "$RUNNER_TEMP/in/content-$short" --logs "out/build-$short"
+            revision=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["revision"])' "out/build-$short/result.json")
+            releases="$releases --release programs=/in/programs-$short,content=/in/content-$short,revision=$revision"
+          done
+          echo "RELEASES=$releases" >> "$GITHUB_ENV"
+          df -h / | tail -1
+      - name: Play on it, and through the update when there are two versions
+        if: steps.wanted.outputs.run == 'true'
+        env:
+          RECIPE: ${{ matrix.recipe }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/robot "$RUNNER_TEMP/work" "$RUNNER_TEMP/world"
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/app:ro" -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/out/robot:/out" \
+            -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/world:/esteria-world" azm-server-runtime \
+            /usr/bin/python3 -B /app/tools/server_robot_test.py --recipe "/app/$RECIPE" --mysql-version "$MYSQL_VERSION" \
+            $RELEASES --data-zip /in/Data.zip --dbc official-v20 --report /out/report.json | tee out/robot-progress.log
+      - name: Result
+        if: always() && steps.wanted.outputs.run == 'true'
+        run: bash tools/robot_result.sh out/robot
+      - name: Keep the logs
+        if: always() && steps.wanted.outputs.run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: new-server-${{ matrix.server }}-${{ github.sha }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,0 +1,23 @@
+{
+  "formatVersion": 1,
+  "scope": "azerrothmulti-server-recipe",
+  "id": "azerothcore-playerbots",
+  "label": "AzerothCore with playerbots",
+  "summary": "Public AzerothCore with computer-played characters (mod-playerbots), 25 quest slots",
+  "engine": "azerothcore",
+  "source": {
+    "repository": "mod-playerbots/azerothcore-wotlk",
+    "commit": "020e207d73eb66a1b69abce654df262aba905259",
+    "modules": [
+      {"name": "mod-playerbots", "repository": "mod-playerbots/mod-playerbots", "commit": "43b4ac6485330712854280fb476ba8fbf5188350"}
+    ]
+  },
+  "programs": {"from": "build"},
+  "content": {"from": "source", "include": ["data/sql", "lua_scripts", "modules/*/data/sql", "modules/*/sql"]},
+  "compatibility": {"clientBuild": 12340, "questLogSlots": 25, "containerSlots": 36},
+  "clients": {"kinds": ["own", "windows"], "default": "own"},
+  "world": {"dbc": ["client", "folder", "official-v20"], "terrain": ["client", "folder", "stock-profile", "official-v20"]},
+  "database": {"collation": "utf8mb4_general_ci"},
+  "configuration": {},
+  "notes": ["The module lives in a repository of its own; both are built from the exact commits named here."]
+}
