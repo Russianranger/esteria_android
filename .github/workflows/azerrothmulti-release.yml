@@ -1,8 +1,10 @@
 name: AzeRRothMulti public release
-# Puts one signed AzeRRothMulti APK on a public GitHub release, where it stays (owner decision, 2026-12-22; a run's own files go
-# after 30 days). Started by hand with the signing run. Without publish it checks everything and publishes nothing. It never
-# changes, replaces or removes a release. The push below only makes the workflow known to GitHub.
+# Puts one signed AzeRRothMulti APK, or the build tools the app imports, on a public GitHub release, where it stays (owner
+# decisions, 2026-12-22; a run's own files go after 30 or 90 days). Started by hand with the run that made it. Without publish it
+# checks everything and publishes nothing. It never changes, replaces or removes a release. The push below only makes the
+# workflow known to GitHub.
 #   gh workflow run azerrothmulti-release.yml --ref azerrothmulti -f signing_run=<id> [-f publish=true]
+#   gh workflow run azerrothmulti-release.yml --ref azerrothmulti -f toolchain_run=<id> [-f publish=true]
 on:
   push:
     branches: [azerrothmulti]
@@ -11,8 +13,13 @@ on:
   workflow_dispatch:
     inputs:
       signing_run:
-        description: Successful azerrothmulti-signing run id
-        required: true
+        description: Successful azerrothmulti-signing run id, for the app
+        required: false
+        default: ''
+      toolchain_run:
+        description: Successful azerrothmulti-toolchain-kit run id, for the build tools
+        required: false
+        default: ''
       publish:
         description: Publish it (otherwise only check)
         type: boolean
@@ -25,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    if: github.event_name == 'workflow_dispatch' && inputs.signing_run != '' && github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -98,3 +105,59 @@ jobs:
           python3 tools/release_azerrothmulti.py readback "$RUNNER_TEMP/release/release.json" "$RUNNER_TEMP/public.apk"
           latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$GITHUB_REPOSITORY/releases/latest"); echo "latest: $latest"
           test "${latest##*/}" = "$tag"
+  toolchain:
+    if: github.event_name == 'workflow_dispatch' && inputs.toolchain_run != '' && github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TOOLCHAIN_RUN: ${{ inputs.toolchain_run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch the ZIP as GitHub keeps it
+        id: kit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TOOLCHAIN_RUN" =~ ^[0-9]+$ ]]
+          read -r workflow branch conclusion < <(gh run view "$TOOLCHAIN_RUN" -R "$GITHUB_REPOSITORY" --json workflowName,headBranch,conclusion \
+            --jq '[(.workflowName|gsub(" ";"_")),.headBranch,.conclusion]|@tsv')
+          test "$workflow $branch $conclusion" = 'AzeRRothMulti_toolchain_kit azerrothmulti success'
+          read -r id name digest < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TOOLCHAIN_RUN/artifacts" \
+            --jq '[.artifacts[]|select(.expired|not)|select(.name|startswith("azerrothmulti-toolchain-kit-"))]|if length==1 then .[0]|[.id,.name,.digest]|@tsv else empty end')
+          sha="${name#azerrothmulti-toolchain-kit-}"; [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          mkdir "$RUNNER_TEMP/kit"; file="$RUNNER_TEMP/kit/AzeRRothMulti-build-tools.zip"
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$file"; ls -l "$file"
+          echo "${digest#sha256:}  $file" | sha256sum -c -
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"; echo "file=$file" >> "$GITHUB_OUTPUT"
+      - name: Check the ZIP, what is in it, and its page
+        run: |
+          set -euo pipefail
+          python3 tools/release_azerrothmulti.py toolchain "${{ steps.kit.outputs.file }}" --source-sha "${{ steps.kit.outputs.sha }}" \
+            --run "$TOOLCHAIN_RUN" --output "$RUNNER_TEMP/release"
+          echo '--- the page'; cat "$RUNNER_TEMP/release/notes.md"
+      - name: Publish it
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$RUNNER_TEMP/release/release.json" "$1"; }
+          # One release for each kit, and "latest" stays the app.
+          test -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' | grep -Fx "$(field tag)" || true)"
+          gh release create "$(field tag)" -R "$GITHUB_REPOSITORY" --target "$(field source)" --title "$(field title)" --notes-file "$RUNNER_TEMP/release/notes.md" --latest=false \
+            "${{ steps.kit.outputs.file }}"
+      - name: Download it as anyone would
+        if: inputs.publish
+        run: |
+          set -euo pipefail
+          read -r tag file < <(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["tag"], r["file"])' "$RUNNER_TEMP/release/release.json")
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/public.zip" "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file"
+          python3 tools/release_azerrothmulti.py readback "$RUNNER_TEMP/release/release.json" "$RUNNER_TEMP/public.zip"
+          latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$GITHUB_REPOSITORY/releases/latest"); echo "latest: $latest"
+          [[ "${latest##*/}" =~ ^azerrothmulti-v[0-9]+$ ]]

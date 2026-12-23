@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import io
 import json
+import lzma
 import tarfile
 import tempfile
 import unittest
@@ -84,6 +85,38 @@ class PublicRelease(unittest.TestCase):
             self.assertIn(part, page)
         self.assertTrue(all(tag in page for _, tag in release.SOURCES))
         self.assertIn('/releases/download/azerrothmulti-v14/AzeRRothMulti-v14-arm64.apk)** (605 MB)', page.splitlines()[0])
+
+    def test_the_build_tools_are_exactly_the_kit_the_app_pins(self):
+        files = {'environment/env.tar.gz': b'environment', 'downloads/lua-5.1.5.tar.gz': b'lua'}
+        pinned = json.dumps({'files': {name: {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()} for name, data in files.items()}}).encode()
+        path = self.root / 'kit.zip'
+
+        def kit(**changes):
+            with zipfile.ZipFile(path, 'w') as archive:
+                for name, data in (files | {'kit.json': pinned} | changes).items():
+                    archive.writestr(name, data)
+            return release.pinned_kit(path, pinned)
+        self.assertEqual(set(kit()['files']), set(files))
+        for changes in ({'extra.txt': b'x'}, {'kit.json': pinned + b' '}, {'environment/env.tar.gz': b'Environment'}):
+            with self.assertRaisesRegex(Exception, 'kit'):
+                kit(**changes)
+
+    def test_a_package_of_the_environment_has_its_source_in_the_same_days_archive(self):
+        binary = ('Package: gcc-13\nVersion: 13.3.0-6ubuntu2\nFilename: pool/g.deb\nSHA256: 00\nDescription: compiler\n more: text\n\n'
+                  'Package: libstdc++6\nSource: gcc-14 (14.2.0-4)\nVersion: 14.2.0-4build1\n\nPackage: orphan\nVersion: 1\n')
+        source = 'Package: gcc-13\nVersion: 13.3.0-6ubuntu2\nFormat: 3.0\n\nPackage: gcc-14\nVersion: 14.2.0-4\n'
+        ubuntu = release.Ubuntu('20261029T000000Z')
+        with mock.patch.object(ubuntu, 'fetch', lambda path: lzma.compress((binary if 'binary-arm64' in path else source).encode())):
+            ubuntu.read()
+        self.assertEqual([ubuntu.source('gcc-13', '13.3.0-6ubuntu2'), ubuntu.source('libstdc++6', '14.2.0-4build1')], [('gcc-13', '13.3.0-6ubuntu2'), ('gcc-14', '14.2.0-4')])
+        self.assertEqual([ubuntu.source('orphan', '1'), ubuntu.source('gcc-13', '13')], [None, None])
+
+    def test_the_page_of_the_build_tools(self):
+        kit = json.loads((release.ROOT / 'app/src/main/assets/build-kit/kits/toolchain.kit.json').read_text())
+        page = release.toolchain_notes(kit, 'AzeRRothMulti-build-tools.zip', 195113413, 'd' * 64, 'azerrothmulti-toolchain-' + kit['kitId'][:12], 'c' * 40)
+        for part in ('/releases/download/azerrothmulti-toolchain-21cc6ddeae40/AzeRRothMulti-build-tools.zip)** (195 MB)', 'd' * 64, kit['kitId'], 'about 1 GB', 'Ubuntu 24.04.5',
+                     '204 packages', '2026-10-29', 'Lua 5.1.5, 5.2.4, 5.3.6, 5.4.4', 'snapshot.ubuntu.com/ubuntu/20261029T000000Z/'):
+            self.assertIn(part, page)
 
     def test_the_public_file_must_be_the_checked_one(self):
         apk = self.root / 'public.apk'; apk.write_bytes(b'signed')
