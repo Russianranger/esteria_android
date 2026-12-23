@@ -1,5 +1,6 @@
 """The checks before an AzeRRothMulti APK goes public (tools/release_azerrothmulti.py)."""
 import gzip
+import hashlib
 import io
 import json
 import tarfile
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from tools import release_azerrothmulti as release
 
@@ -24,39 +26,56 @@ class PublicRelease(unittest.TestCase):
                 archive.writestr(name.replace('__', '/').replace('_dot_', '.'), data)
         return path
 
-    def found(self, path):
-        found, seen = [], {'files': 0, 'bytes': 0}
-        release.search(path, path.name, found, seen); return found, seen
+    @staticmethod
+    def search(path):
+        search = release.Search(); search.file(path, path.name); return search
 
     @staticmethod
     def tar(**files):
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode='w:gz') as archive:
             for name, data in files.items():
-                entry = tarfile.TarInfo(name.replace('_dot_', '.')); entry.size = len(data); archive.addfile(entry, io.BytesIO(data))
+                entry = tarfile.TarInfo(name.replace('__', '/').replace('_dot_', '.')); entry.size = len(data); archive.addfile(entry, io.BytesIO(data))
         return out.getvalue()
 
     def test_an_ordinary_package_passes_and_every_part_of_it_was_read(self):
         inner = self.tar(server=b'program', readme=b'see BEGIN PUBLIC KEY')
-        found, seen = self.found(self.package(assets__bundle=inner, assets__log=gzip.compress(b'plain'), classes_dot_dex=b'x' * 9))
-        self.assertEqual((found, seen['files']), ([], 1 + 3 + 2 + 1))
+        search = self.search(self.package(assets__bundle=inner, assets__log=gzip.compress(b'plain'), classes_dot_dex=b'x' * 9))
+        self.assertEqual((search.found, search.holders, search.files), ([], {}, 1 + 3 + 2 + 1))
 
     def test_a_key_a_token_a_keystore_and_a_game_file_are_found_however_deep(self):
         token = b'ghp_' + b'a' * 36
         inner = self.tar(id_rsa=b'x' * 100 + KEY, **{'patch_dot_MPQ': b'MPQ'})
-        found, _ = self.found(self.package(assets__bundle=inner, assets__config=b'token=' + token, owner_dot_jks=b'k'))
-        self.assertEqual(sorted(place.split(' ')[0] for place in found), ['game', 'keystore', 'secret', 'secret'])
-        self.assertTrue(any('assets/bundle!id_rsa' in place for place in found) and any('assets/config' in place for place in found))
-        self.assertFalse(any('a' * 10 in place for place in found), 'the token itself was printed')
+        search = self.search(self.package(assets__bundle=inner, assets__config=b'token=' + token, owner_dot_jks=b'k'))
+        self.assertEqual(sorted(search.found), [('game file', 'app.apk!assets/bundle!patch.MPQ'), ('keystore', 'app.apk!owner.jks'),
+                                                ('secret', 'app.apk!assets/bundle!id_rsa'), ('secret', 'app.apk!assets/config')])
+
+    def test_what_is_found_passes_only_when_anyone_can_already_get_it(self):
+        key, table, picture, mine = b'x' + KEY, b'WDBC table', b'BLP2 button', b'WDBC mine'
+        tables = self.tar(**{'dbc__Spell_dot_dbc': table}); runtime = self.tar(libgnutls=key)
+        content = self.tar(**{'data__server__tables_dot_tar_dot_gz': tables, 'data__server__New_dot_dbc': mine})
+        path = self.package(**{'assets__server-runtime': runtime, 'assets__profiles__esteria-custom__server-content_dot_archive': content,
+                               'assets__add-ons': self.tar(Button_dot_blp=picture), 'assets__other_dot_dbc': table})
+        search = self.search(path); public = release.Public('owner/server', 'c' * 40)
+        public.release('deps-server', [{'digest': 'sha256:' + hashlib.sha256(runtime).hexdigest()}, {'digest': None}, {}])
+        with zipfile.ZipFile(self.root / 'add-on.zip', 'w') as archive:
+            archive.writestr('Pad/Button.blp', picture)
+        public.add_on(self.root / 'add-on.zip', 'the add-on')
+        blob = hashlib.sha1(b'blob %d\0' % len(tables) + tables).hexdigest(); asked = []
+        with mock.patch.object(release, 'anyone', lambda url: asked.append(url) or [{'name': 'tables.tar.gz', 'sha': blob}, {'name': 'New.dbc', 'sha': 'f' * 40}]):
+            where = {place.rsplit('!', 1)[-1]: public.where(place, search.holders) for _, place in search.found}
+        self.assertEqual(where, {'libgnutls': 'deps-server', 'Button.blp': 'the add-on', 'dbc/Spell.dbc': 'owner/server at cccccccccccc',
+                                 'data/server/New.dbc': '', 'assets/other.dbc': ''})
+        self.assertEqual(asked, ['https://api.github.com/repos/owner/server/contents/data/server?ref=' + 'c' * 40])
 
     def test_a_secret_across_two_reads_is_found(self):
         path = self.root / 'large'; path.write_bytes(b'.' * ((4 << 20) - 12) + KEY)
-        self.assertEqual(len(self.found(path)[0]), 1)
+        self.assertEqual(self.search(path).found, [('secret', 'large')])
 
     def test_what_cannot_be_opened_is_refused(self):
         path = self.root / 'data.zst'; path.write_bytes(b'\x28\xb5\x2f\xfd' + b'x' * 20)
         with self.assertRaisesRegex(Exception, 'cannot-look-into'):
-            self.found(path)
+            self.search(path)
 
     def test_the_page_names_the_file_its_identity_and_its_sources(self):
         signed = dict(versionName='0.1.14', versionCode=14, apkBytes=605381435, apkSha256='a' * 64, certificateSha256='b' * 64)

@@ -2,9 +2,11 @@
 
 check SIGNED --build-tools DIR --source-sha SHA --signing-run N --output DIR
     SIGNED is the folder azerrothmulti-signing.yml uploaded. The APK is the one its receipt names: package, version, the owner's
-    certificate, not debuggable. There is a page about this version (release-notes/<versionCode>.md). Everything in the APK,
-    archives inside it included, is searched for what must never be public: private keys, access tokens, keystores, and files of
-    the game. The sources the page names can be read by anyone. Writes notes.md and release.json.
+    certificate, not debuggable. There is a page about this version (release-notes/<versionCode>.md). The sources the page names
+    can be read by anyone. Everything in the APK, archives inside it included, is searched for what must not become public by
+    accident: private keys, access tokens, keystores and files in the game's formats. What is found passes only when anyone can
+    already get it byte for byte from the kept dependency releases, the bundled server's repository or the pinned add-on.
+    Writes notes.md and release.json.
 readback RELEASE_JSON DOWNLOADED
     The file anyone gets from the release is that APK.
 
@@ -13,6 +15,7 @@ Publishing itself is azerrothmulti-release.yml's one step. Nothing here changes 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -54,50 +57,94 @@ def kind(path: Path) -> str:
     return ''
 
 
-def search(path: Path, name: str, found: list[str], seen: dict[str, int], depth: int = 0) -> None:
-    """Every byte of a file and of what is packed in it; {found} gets the places, never the text that was found."""
-    seen['files'] += 1; seen['bytes'] += path.stat().st_size
-    if KEYSTORES.search(name):
-        found.append(f'keystore {name}')
-    if GAME_FILES.search(name):
-        found.append(f'game file {name}')
-    with path.open('rb') as stream:
-        tail = b''
-        while block := stream.read(4 << 20):
-            for match in SECRETS.finditer(tail + block):
-                found.append(f'secret {match[0][:8].decode("ascii", "replace")}... in {name}')
-            tail = block[-OVERLAP:]
-    packed = kind(path)
-    if not packed or depth >= 4:
-        return
-    require(packed != 'zstd', f'cannot-look-into {name}')
+class Search:
+    """Every byte of a package and of what is packed in it: what was found where, and what each file is that holds a find."""
 
-    def member(stream, inner):
-        with tempfile.NamedTemporaryFile(dir=path.parent) as part:
-            shutil.copyfileobj(stream, part, 1 << 20); part.flush()
-            search(Path(part.name), f'{name}!{inner}', found, seen, depth + 1)
+    def __init__(self):
+        self.found: list[tuple[str, str]] = []; self.holders: dict[str, tuple[str, str]] = {}; self.files = self.bytes = 0
 
-    if packed == 'zip':
-        with zipfile.ZipFile(path) as archive:
-            for entry in archive.infolist():
-                if not entry.is_dir():
-                    with archive.open(entry) as stream:
-                        member(stream, entry.filename)
-        return
-    try:
-        with tarfile.open(path, 'r:*') as archive:
-            for entry in archive:
-                if entry.isfile():
-                    member(archive.extractfile(entry), entry.name)
-    except tarfile.ReadError:
-        import bz2, gzip, lzma  # noqa: E401  one compressed file, not an archive
+    def file(self, path: Path, name: str, depth: int = 0) -> None:
+        self.files += 1; self.bytes += path.stat().st_size; before = len(self.found)
+        if KEYSTORES.search(name):
+            self.found.append(('keystore', name))
+        if GAME_FILES.search(name):
+            self.found.append(('game file', name))
         with path.open('rb') as stream:
-            head = stream.read(6)
-        with (gzip if head[:2] == b'\x1f\x8b' else bz2 if head[:3] == b'BZh' else lzma).open(path) as stream:
-            member(stream, 'content')
+            tail = b''
+            while block := stream.read(4 << 20):
+                self.found += [('secret', name)] * len(SECRETS.findall(tail + block))
+                tail = block[-OVERLAP:]
+        packed = kind(path)
+        if packed and depth < 4:
+            require(packed != 'zstd', f'cannot-look-into {name}')
+            self.archive(path, packed, name, depth)
+        if len(self.found) > before:
+            data = path.read_bytes()
+            self.holders[name] = (hashlib.sha256(data).hexdigest(), hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest())
+
+    def archive(self, path: Path, packed: str, name: str, depth: int) -> None:
+        def member(stream, inner):
+            with tempfile.NamedTemporaryFile(dir=path.parent) as part:
+                shutil.copyfileobj(stream, part, 1 << 20); part.flush()
+                self.file(Path(part.name), f'{name}!{inner}', depth + 1)
+
+        if packed == 'zip':
+            with zipfile.ZipFile(path) as archive:
+                for entry in archive.infolist():
+                    if not entry.is_dir():
+                        with archive.open(entry) as stream:
+                            member(stream, entry.filename)
+            return
+        try:
+            with tarfile.open(path, 'r:*') as archive:
+                for entry in archive:
+                    if entry.isfile():
+                        member(archive.extractfile(entry), entry.name)
+        except tarfile.ReadError:
+            import bz2, gzip, lzma  # noqa: E401  one compressed file, not an archive
+            with path.open('rb') as stream:
+                head = stream.read(6)
+            with (gzip if head[:2] == b'\x1f\x8b' else bz2 if head[:3] == b'BZh' else lzma).open(path) as stream:
+                member(stream, 'content')
 
 
-def anyone(url: str) -> dict:
+class Public:
+    """What anyone can already get, by its SHA-256, and the folder of the bundled server's content that its public repository has."""
+    SERVER = 'assets/profiles/esteria-custom/server-content.archive'
+
+    def __init__(self, repository: str = '', commit: str = ''):
+        self.files: dict[str, str] = {}; self.repository, self.commit, self.folders = repository, commit, {}
+
+    def release(self, tag: str, assets: list[dict]) -> None:
+        for asset in assets:
+            if (asset.get('digest') or '').startswith('sha256:'):
+                self.files[asset['digest'][7:]] = tag
+
+    def add_on(self, archive: Path, name: str) -> None:
+        with zipfile.ZipFile(archive) as opened:
+            for entry in opened.infolist():
+                if not entry.is_dir():
+                    self.files[hashlib.sha256(opened.read(entry)).hexdigest()] = name
+
+    def in_repository(self, path: str, blob: str) -> bool:
+        folder, _, name = path.rpartition('/')
+        if folder not in self.folders:
+            self.folders[folder] = {entry['name']: entry['sha'] for entry in anyone(f'https://api.github.com/repos/{self.repository}/contents/{folder}?ref={self.commit}')}
+        return self.folders[folder].get(name) == blob
+
+    def where(self, name: str, holders: dict[str, tuple[str, str]]) -> str:
+        """Where anyone can get the file of this name, or one it is packed in; '' when nowhere."""
+        parts = name.split('!')
+        for end in range(2, len(parts) + 1):
+            sha256, blob = holders['!'.join(parts[:end])]
+            if sha256 in self.files:
+                return self.files[sha256]
+            if parts[1] == self.SERVER and end == 3 and self.in_repository(parts[2], blob):
+                return f'{self.repository} at {self.commit[:12]}'
+        return ''
+
+
+def anyone(url: str):
     """What GitHub says to somebody who is not signed in."""
     request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'azerrothmulti-release'})
     with urllib.request.urlopen(request, timeout=60) as response:
@@ -127,7 +174,7 @@ AzeRRothMulti runs a World of Warcraft 3.3.5a server and client together on one 
 
 **Install:** open the file on the device. It installs over an older AzeRRothMulti and keeps its data, and beside the Esteria apps. Android 8 or newer.
 
-**You need** your own 3.3.5a client folder: no files of the game are included. The first setup downloads Wine once ({round(wine['bytes'] / 1e6)} MB).
+**You need** your own 3.3.5a client folder. The game is not included, only the Esteria server's data tables as its repository has them. The first setup downloads Wine once ({round(wine['bytes'] / 1e6)} MB).
 
 {news.strip()}
 
@@ -159,12 +206,13 @@ def check(args) -> None:
     require(signing.verify(apk, signing.sdk_tools(args.build_tools), lock, signed['versionCode']) == signed, 'apk-differs-from-its-receipt')
     news = ROOT / 'release-notes' / f'{signed["versionCode"]}.md'
     require(news.is_file(), f'no-page-about-version-{signed["versionCode"]}')
+    public = Public(*built_from()[-1][1:])
     for what, repository, commit in built_from():
         seen = anyone(f'https://api.github.com/repos/{repository}/commits/{commit}')
         require(seen['sha'] == commit, f'source-not-public {what}'); print(f'public source: {what} {repository} {commit[:12]}')
     for what, tag in SOURCES:
         kept = anyone(f'https://api.github.com/repos/{REPOSITORY}/releases/tags/{tag}')
-        require(not kept['draft'] and kept['assets'], f'sources-not-public {what}'); print(f'public sources: {what} {tag}, {len(kept["assets"])} files')
+        require(not kept['draft'] and kept['assets'], f'sources-not-public {what}'); public.release(tag, kept['assets']); print(f'public sources: {what} {tag}, {len(kept["assets"])} files')
 
     with zipfile.ZipFile(apk) as archive:
         sizes: dict[str, int] = {}
@@ -173,17 +221,20 @@ def check(args) -> None:
             sizes[top] = sizes.get(top, 0) + entry.compress_size
         for top, size in sorted(sizes.items(), key=lambda row: -row[1])[:60]:
             print(f'in the package: {size:>12,} {top}')
-    found: list[str] = []; seen = {'files': 0, 'bytes': 0}
+    search = Search(); groups: dict[tuple[str, str, str], list[str]] = {}
     with tempfile.TemporaryDirectory(dir=args.output.parent) as space:
-        copy = Path(space) / name; shutil.copyfile(apk, copy); search(copy, name, found, seen)
-    print(f'searched {seen["files"]:,} files, {seen["bytes"]:,} bytes; {len(found)} places to look at')
-    groups: dict[str, list[str]] = {}
-    for place in found:
-        what, _, where = place.partition(' in ') if place.startswith('secret') else (place.split(' ')[0], '', place)
-        folder = '/'.join(where.rsplit('!', 1)[-1].split('/')[:-1][:4])
-        groups.setdefault(f'{what} {where.rsplit("!", 1)[0].split("game ")[-1]}!{folder} {Path(where).suffix.lower()}', []).append(place)
-    for group, places in sorted(groups.items(), key=lambda row: (not row[0].startswith(('secret', 'keystore')), row[0])):
-        print(f'FOUND {len(places)} x {group}: ' + ', '.join(place.rsplit('/', 1)[-1] for place in places[:6]))
+        pinned = json.loads((ROOT / 'profiles/esteria/controller-addons.lock.json').read_text())['consolePort']; add_on = Path(space) / 'add-on.zip'
+        with urllib.request.urlopen(pinned['url'], timeout=120) as response, add_on.open('wb') as out:
+            shutil.copyfileobj(response, out)
+        require(signing.digest(add_on) == pinned['sha256'], 'add-on-differs-from-its-pin'); public.add_on(add_on, f'{pinned["repository"]} {pinned["tag"]}')
+        copy = Path(space) / name; shutil.copyfile(apk, copy); search.file(copy, name)
+    for what, place in search.found:
+        outer = '!'.join(place.split('!')[1:3 if place.count('!') > 2 else 2]) or place
+        groups.setdefault((public.where(place, search.holders), what, outer), []).append(place)
+    print(f'searched {search.files:,} files, {search.bytes:,} bytes')
+    for (where, what, outer), places in sorted(groups.items()):
+        print(f'{"already public in " + where if where else "NOT PUBLIC YET"}: {len(places)} x {what} in {outer}: ' + ', '.join(sorted({place.rsplit("/", 1)[-1] for place in places})[:6]))
+    found = [places for (where, _, _), places in groups.items() if not where]
     require(not found, 'the-package-holds-what-must-not-be-public')
 
     args.output.mkdir(parents=True, exist_ok=True)
