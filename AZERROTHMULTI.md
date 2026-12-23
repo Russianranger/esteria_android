@@ -29,7 +29,12 @@ branch.
   own test keys (the kept server runtime), 564 pictures of the ConsolePort add-on, and 247 data tables of the Esteria
   server, which EsteriaWoW has in public at the bundled commit; the releases of the older Esteria app had no such tables,
   and the page says that this one does. Afterwards it downloads the published file as anyone would. First release: v14,
-  `azerrothmulti-v14`, run 51209615892. The newest version is always at
+  `azerrothmulti-v14`, run 51209615892. The build tools the app imports have a release of their own, with
+  `-f toolchain_run=<id>` in place of the signing run: `azerrothmulti-toolchain-21cc6ddeae40`, run 51215445258, the same
+  bytes as the artifact of run 50964989199 (195,113,413 bytes, SHA-256 `5b713764…`), with the license of each of its 204
+  Ubuntu packages inside and the source of each in Ubuntu's snapshot of the same day. From v15 on the app links to that
+  release, so a new kit has to be released before a version that pins it. CI still takes the kit from the artifact, which
+  goes on 2027-03-22. The newest version is always at
   `https://github.com/Russianranger/esteria_android/releases/latest`; the Esteria app's releases are prereleases, which
   GitHub never calls the latest.
 

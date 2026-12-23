@@ -132,8 +132,8 @@ public final class GuideActivity extends Activity {
             "Steps can be done in any order. The next one is highlighted, finished ones show ✓, and one that needs you shows ! "
                 + "with what to do.");
         section(page, index, BUILD, "Building the server on this device",
-            "1 · Get the build tools once: Setup → step 1 → Build the server on this device → Where to get the ZIP. Download the "
-                + "artifact named azerrothmulti-toolchain-kit-… from GitHub (signed in), keep it as a ZIP and import it. These tools build "
+            "1 · Get the build tools once: Setup → step 1 → Build the server on this device → Where to get the ZIP. Download "
+                + "AzeRRothMulti-build-tools.zip from the page it opens, keep it as a ZIP and import it. These tools build "
                 + "every server and version. The older kits, one per server, still work.",
             "2 · Choose the version: the build screen lists what is stored here for the profile's server. Look for a newer version "
                 + "asks GitHub for its latest commit and stores that version's source after you allow the download. Nothing is "

@@ -880,13 +880,12 @@ public final class BuildActivity extends Activity {
         KitManifest own = choice != null && choice.needsKit ? choice.kit : null, offered = tools != null ? tools : own;
         if (offered == null) return;
         String link = kitLink(offered);
-        StringBuilder text = new StringBuilder("The repository's CI makes these ZIPs and keeps them as downloads (signed in to GitHub). ")
-            .append(BuildConfig.APP_NAME).append(" checks every file against the list this version pins and downloads nothing itself.");
-        if (tools != null) text.append("\n\nBuild tools, one ZIP for every server (").append(BuildText.gib(tools.totalBytes)).append("), the artifact named azerrothmulti-toolchain-kit-…:\n")
+        StringBuilder text = new StringBuilder(BuildConfig.APP_NAME).append(" checks every file of a ZIP against the list this version pins and downloads nothing itself.");
+        if (tools != null) text.append("\n\nBuild tools, one ZIP for every server (").append(BuildText.gib(tools.totalBytes)).append("), AzeRRothMulti-build-tools.zip:\n")
             .append(kitLink(tools)).append("\nWith it, any version whose source is stored here can be built.");
         if (own != null) text.append("\n\nOr the kit of ").append(own.label).append(" (").append(BuildText.gib(own.totalBytes)).append("), the artifact named azerrothmulti-build-kit-")
-            .append(own.kit).append("-…:\n").append(kitLink(own));
-        text.append("\n\nOpen the link in a browser, download the artifact, then choose Import the build tools or a kit and pick that ZIP.");
+            .append(own.kit).append("-… (signed in to GitHub, while it is kept there):\n").append(kitLink(own));
+        text.append("\n\nOpen the link in a browser, download the ZIP, then choose Import the build tools or a kit and pick it.");
         TextView body = text(text.toString(), 14, RealmLauncher.PAPER);
         body.setPadding(dp(20), dp(8), dp(20), 0);
         body.setTextIsSelectable(true);
@@ -900,9 +899,11 @@ public final class BuildActivity extends Activity {
             .setNegativeButton("Close", null).show();
     }
 
+    /** The build tools have a public release of their own, which stays (azerrothmulti-release.yml); a server's kit is a file of the run that made it. */
     private static String kitLink(KitManifest kit) {
-        String run = kit.provenanceRun();
-        return "https://github.com/Russianranger/esteria_android/actions/" + (run.isEmpty() ? "workflows/azerrothmulti-" + (kit.toolchainOnly() ? "toolchain" : "build") + "-kit.yml" : "runs/" + run);
+        String page = "https://github.com/Russianranger/esteria_android/", run = kit.provenanceRun();
+        if (kit.toolchainOnly()) return page + "releases/tag/azerrothmulti-toolchain-" + kit.kitId.substring(0, 12);
+        return page + "actions/" + (run.isEmpty() ? "workflows/azerrothmulti-build-kit.yml" : "runs/" + run);
     }
 
     private void explainDownloads() {
