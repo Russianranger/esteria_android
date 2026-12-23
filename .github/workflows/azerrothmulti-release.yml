@@ -1,0 +1,98 @@
+name: AzeRRothMulti public release
+# Puts one signed AzeRRothMulti APK on a public GitHub release, where it stays (owner decision, 2026-12-22; a run's own files go
+# after 30 days). Started by hand with the signing run. Without publish it checks everything and publishes nothing. It never
+# changes, replaces or removes a release. The push below only makes the workflow known to GitHub.
+#   gh workflow run azerrothmulti-release.yml --ref azerrothmulti -f signing_run=<id> [-f publish=true]
+on:
+  push:
+    branches: [azerrothmulti]
+    paths:
+      - '.github/workflows/azerrothmulti-release.yml'
+  workflow_dispatch:
+    inputs:
+      signing_run:
+        description: Successful azerrothmulti-signing run id
+        required: true
+      publish:
+        description: Publish it (otherwise only check)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azerrothmulti-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Russianranger/esteria_android' && github.ref == 'refs/heads/azerrothmulti'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    env:
+      SIGNING_RUN: ${{ inputs.signing_run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/locked-java-gradle
+        with:
+          read_token: ${{ github.token }}
+      - name: Fetch what the signing run made
+        id: signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SIGNING_RUN" =~ ^[0-9]+$ ]]
+          read -r workflow branch conclusion < <(gh run view "$SIGNING_RUN" -R "$GITHUB_REPOSITORY" --json workflowName,headBranch,conclusion \
+            --jq '[(.workflowName|gsub(" ";"_")),.headBranch,.conclusion]|@tsv')
+          test "$workflow $branch $conclusion" = 'AzeRRothMulti_signed_APK azerrothmulti success'
+          name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SIGNING_RUN/artifacts" --jq '[.artifacts[]|select(.expired|not)|.name|select(startswith("signed-azerrothmulti-arm64-"))]|if length==1 then .[0] else empty end')
+          sha="${name#signed-azerrothmulti-arm64-}"; [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          # Everything a page about this version points at must be part of the branch.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$GITHUB_SHA" --jq .status)" != diverged
+          mkdir "$RUNNER_TEMP/signed"; gh run download "$SIGNING_RUN" -R "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/signed"; ls -l "$RUNNER_TEMP/signed"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Install the pinned Android build tools
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="$RUNNER_TEMP/esteria-android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl --fail --location --silent --show-error --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-commandline.zip"
+          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  '"$RUNNER_TEMP/android-commandline.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/android-commandline.zip" -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/12.0"
+          (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/12.0/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null)
+          "$ANDROID_HOME/cmdline-tools/12.0/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0' > /dev/null
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_ENV"
+      - name: Check the file, what is in it, and its page
+        run: |
+          set -euo pipefail
+          python3 tools/release_azerrothmulti.py check "$RUNNER_TEMP/signed" --build-tools "$BUILD_TOOLS" --source-sha "${{ steps.signed.outputs.sha }}" \
+            --signing-run "$SIGNING_RUN" --output "$RUNNER_TEMP/release"
+          echo '--- the page'; cat "$RUNNER_TEMP/release/notes.md"
+      - name: Publish it
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$RUNNER_TEMP/release/release.json" "$1"; }
+          tag=$(field tag); file=$(field file); version=$(field versionCode)
+          # Never twice, and never an older version after a newer one.
+          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name|select(test("^azerrothmulti-v[0-9]+$"))|ltrimstr("azerrothmulti-v")' | sort -n | tail -1)
+          test "$version" -gt "${newest:-0}"
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$(field source)" --title "$(field title)" --notes-file "$RUNNER_TEMP/release/notes.md" --latest \
+            "$RUNNER_TEMP/signed/$file"
+      - name: Download it as anyone would
+        if: inputs.publish
+        run: |
+          set -euo pipefail
+          read -r tag file < <(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["tag"], r["file"])' "$RUNNER_TEMP/release/release.json")
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/public.apk" "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file"
+          python3 tools/release_azerrothmulti.py readback "$RUNNER_TEMP/release/release.json" "$RUNNER_TEMP/public.apk"
+          latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$GITHUB_REPOSITORY/releases/latest"); echo "latest: $latest"
+          test "${latest##*/}" = "$tag"
