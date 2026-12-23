@@ -150,7 +150,12 @@ jobs:
           field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$RUNNER_TEMP/release/release.json" "$1"; }
           # One release for each kit, and "latest" stays the app.
           test -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' | grep -Fx "$(field tag)" || true)"
-          gh release create "$(field tag)" -R "$GITHUB_REPOSITORY" --target "$(field source)" --title "$(field title)" --notes-file "$RUNNER_TEMP/release/notes.md" --latest=false \
+          # The tag marks the source of the newest published app, which pins this same kit; the page names the commit that made
+          # it. That commit changes a workflow, and GitHub lets no job's token put a tag on such a commit.
+          app=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .target_commitish); [[ "$app" =~ ^[0-9a-f]{40}$ ]]
+          pinned=app/src/main/assets/build-kit/kits/toolchain.kit.json
+          gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$pinned?ref=$app" | cmp - "$pinned"
+          gh release create "$(field tag)" -R "$GITHUB_REPOSITORY" --target "$app" --title "$(field title)" --notes-file "$RUNNER_TEMP/release/notes.md" --latest=false \
             "${{ steps.kit.outputs.file }}"
       - name: Download it as anyone would
         if: inputs.publish
