@@ -177,8 +177,13 @@ def check(args) -> None:
     with tempfile.TemporaryDirectory(dir=args.output.parent) as space:
         copy = Path(space) / name; shutil.copyfile(apk, copy); search(copy, name, found, seen)
     print(f'searched {seen["files"]:,} files, {seen["bytes"]:,} bytes; {len(found)} places to look at')
-    for place in found[:200]:
-        print('FOUND', place)
+    groups: dict[str, list[str]] = {}
+    for place in found:
+        what, _, where = place.partition(' in ') if place.startswith('secret') else (place.split(' ')[0], '', place)
+        folder = '/'.join(where.rsplit('!', 1)[-1].split('/')[:-1][:4])
+        groups.setdefault(f'{what} {where.rsplit("!", 1)[0].split("game ")[-1]}!{folder} {Path(where).suffix.lower()}', []).append(place)
+    for group, places in sorted(groups.items(), key=lambda row: (not row[0].startswith(('secret', 'keystore')), row[0])):
+        print(f'FOUND {len(places)} x {group}: ' + ', '.join(place.rsplit('/', 1)[-1] for place in places[:6]))
     require(not found, 'the-package-holds-what-must-not-be-public')
 
     args.output.mkdir(parents=True, exist_ok=True)
