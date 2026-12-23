@@ -69,6 +69,8 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/12.0/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0' > /dev/null
           echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_ENV"
       - name: Check the file, what is in it, and its page
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 tools/release_azerrothmulti.py check "$RUNNER_TEMP/signed" --build-tools "$BUILD_TOOLS" --source-sha "${{ steps.signed.outputs.sha }}" \

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -145,8 +146,12 @@ class Public:
 
 
 def anyone(url: str):
-    """What GitHub says to somebody who is not signed in."""
-    request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'azerrothmulti-release'})
+    """What GitHub says to anyone. The job's token (GH_TOKEN) only lifts the limit for machines that share an address: it has
+    no rights outside this repository, so what it can read elsewhere is public, and here check() asks for what is not a draft."""
+    headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'azerrothmulti-release'}
+    if os.environ.get('GH_TOKEN'):
+        headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=60) as response:
         return json.load(response)
 
@@ -206,6 +211,7 @@ def check(args) -> None:
     require(signing.verify(apk, signing.sdk_tools(args.build_tools), lock, signed['versionCode']) == signed, 'apk-differs-from-its-receipt')
     news = ROOT / 'release-notes' / f'{signed["versionCode"]}.md'
     require(news.is_file(), f'no-page-about-version-{signed["versionCode"]}')
+    require(anyone(f'https://api.github.com/repos/{REPOSITORY}')['private'] is False, 'repository-not-public')
     public = Public(*built_from()[-1][1:])
     for what, repository, commit in built_from():
         seen = anyone(f'https://api.github.com/repos/{repository}/commits/{commit}')
