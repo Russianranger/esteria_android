@@ -15,12 +15,23 @@ branch.
   `refs/heads/azerrothmulti` in `android-local-game-profile.yml`); versionName is `0.1.<code>`.
 - Signed with the owner's persistent key, the same key as the Esteria apps, from the existing
   repository secrets. `app/azerrothmulti-signing.lock.json` pins that key's certificate
-  (`5e6921a0…b4d9fa`, the same pin as `app/stock-signing.lock.json`). Nothing is published, so
-  the lock has no published baseline; every build is signed on the pinned certificate, and
-  Android itself requires the same certificate and a higher versionCode to update.
+  (`5e6921a0…b4d9fa`, the same pin as `app/stock-signing.lock.json`). The lock has no published
+  baseline: every build is signed on the pinned certificate, the release job takes only a higher
+  versionCode than the last release, and Android itself requires both to update.
 - Sign a finished package run with
   `gh workflow run azerrothmulti-signing.yml --ref azerrothmulti -f package_run=<id>`.
-  Do not publish releases.
+- **Public releases** (owner decision, 2026-12-22; before that nothing was published): a run's own files go after 30 days,
+  a release stays. `azerrothmulti-release.yml` takes a signing run and the page `release-notes/<versionCode>.md`:
+  `gh workflow run azerrothmulti-release.yml --ref azerrothmulti -f signing_run=<id>` checks and publishes nothing, with
+  `-f publish=true` it publishes. It checks the APK against its receipt and the pinned certificate, makes sure that anyone
+  can read the sources the page names, and searches everything packed in it for private keys, tokens, keystores and files
+  in the game's formats. What it finds passes only when anyone can already get it byte for byte. In v14 that is GnuTLS's
+  own test keys (the kept server runtime), 564 pictures of the ConsolePort add-on, and 247 data tables of the Esteria
+  server, which EsteriaWoW has in public at the bundled commit; the releases of the older Esteria app had no such tables,
+  and the page says that this one does. Afterwards it downloads the published file as anyone would. First release: v14,
+  `azerrothmulti-v14`, run 51209615892. The newest version is always at
+  `https://github.com/Russianranger/esteria_android/releases/latest`; the Esteria app's releases are prereleases, which
+  GitHub never calls the latest.
 
 ## Approved plan
 
